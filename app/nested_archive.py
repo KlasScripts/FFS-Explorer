@@ -447,6 +447,26 @@ def extract_one(zip_path: str, case_dir: str, ui_path: str, physical_path: str,
         return False, None, msg
 
 
+_GZIP_CHUNK = 8 * 1024 * 1024
+
+
+def _read_gzip_capped(raw: bytes) -> bytes:
+    """The decompressed gzip, read in chunks and stopped once it passes
+    MAX_UNPACKED (a bomb then fails _check_unpacked_size). Not one
+    gz.read(MAX_UNPACKED + 1): that asks for a 20 GB buffer up front, and
+    four unpack threads at once ran out of memory on Windows (MemoryError
+    with no message on 753 of IOS17's archives, 2026-11-28)."""
+    parts, total = [], 0
+    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
+        while total <= MAX_UNPACKED:
+            chunk = gz.read(_GZIP_CHUNK)
+            if not chunk:
+                break
+            parts.append(chunk)
+            total += len(chunk)
+    return b''.join(parts)
+
+
 def unpack_to_disk(zip_path: str, case_dir: str, ui_path: str, physical_path: str,
                    file_size: int, get_file_type) -> dict:
     """The unpacking half of extract_one: read the entry, write the
@@ -483,9 +503,7 @@ def unpack_to_disk(zip_path: str, case_dir: str, ui_path: str, physical_path: st
 
     if raw[:2] == b'\x1f\x8b':
         # ── Gzip: decompress and store the raw decompressed file ──
-        # Read at most MAX_UNPACKED + 1 bytes: a bomb stops there.
-        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
-            decompressed = gz.read(MAX_UNPACKED + 1)
+        decompressed = _read_gzip_capped(raw)
         _check_unpacked_size(len(decompressed), len(raw), out_dir)
         with open(out_path, 'wb') as f:
             f.write(decompressed)

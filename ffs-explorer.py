@@ -4797,12 +4797,12 @@ class NestedArchiveWorker(QThread):
                 except CancelledError:
                     continue
                 except Exception as exc:
-                    res, file_size, msg = None, 0, str(exc)
+                    res, file_size, msg = None, 0, str(exc) or type(exc).__name__
                 if res is not None:
                     try:
                         nested_archive.record_extraction(db, ui_path, file_size, res)
                     except Exception as exc:
-                        res, msg = None, str(exc)
+                        res, msg = None, str(exc) or type(exc).__name__
                 done += 1
                 self.progress.emit(done, total, ui_path)
                 if res is not None:

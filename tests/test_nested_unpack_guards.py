@@ -39,3 +39,23 @@ def test_disk_space_is_kept(tmp_path, monkeypatch):
     monkeypatch.setattr(nested_archive, 'BOMB_RATIO', 10 ** 12)
     with pytest.raises(RuntimeError, match='free'):
         nested_archive._check_unpacked_size(usage.free, usage.free, str(tmp_path))
+
+
+def test_gzip_is_read_in_chunks_not_one_big_buffer(monkeypatch):
+    """gz.read(MAX_UNPACKED + 1) asked for 20 GB at once (MemoryError on
+    Windows with four unpack threads); reads are now chunked and capped."""
+    import gzip
+    data = b'abc' * 5000
+    asked = []
+    real_read = gzip.GzipFile.read
+
+    def spy(self, size=-1):
+        asked.append(size)
+        return real_read(self, size)
+    monkeypatch.setattr(gzip.GzipFile, 'read', spy)
+    monkeypatch.setattr(nested_archive, '_GZIP_CHUNK', 4096)
+    assert nested_archive._read_gzip_capped(gzip.compress(data)) == data
+    assert asked and max(asked) == 4096
+    monkeypatch.setattr(nested_archive, 'MAX_UNPACKED', 5000)
+    got = nested_archive._read_gzip_capped(gzip.compress(data))
+    assert 5000 < len(got) < len(data)            # stopped just past the cap

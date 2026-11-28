@@ -101,6 +101,7 @@ import research_store as _research
 from artifact_db import load_artifact_results
 from zip_reader import read_nested_entry
 from zip_cd_cache import (CachedZipView, is_valid as _cd_cache_valid,
+                          matches_archive as _cd_matches_archive,
                           save as _cd_cache_save, load as _cd_cache_load,
                           compute_data_offsets as _compute_data_offsets,
                           sidecar_hash as _cd_sidecar_hash,
@@ -2204,6 +2205,50 @@ def _collect_duplicate_candidates(ffs_adapter, ui_metadata: dict, z) -> list[tup
     return out
 
 
+class _OpenCancelled(Exception):
+    """The open was cancelled: a newer open replaced it (_retire_worker) or
+    the window is closing. ZipMetadataWorker.run ends without a tree and
+    without saving."""
+
+
+def _end_process_tree(proc, grace: float = 2.0) -> None:
+    """End a child process and every process it started. Terminating only
+    the child leaves its worker pool running on its own: a spawned
+    ProcessPoolExecutor's workers outlived their terminated owner (checked
+    2026-11-28, review of the first open), and they are then no longer
+    the app's. The child is paused first, so it cannot start another while
+    its processes are listed (psutil); without psutil only the child is
+    ended."""
+    kids = []
+    try:
+        import psutil
+        p = psutil.Process(proc.pid)
+        try:
+            p.suspend()
+        except Exception:
+            pass
+        kids = p.children(recursive=True)
+    except Exception:
+        pass
+    for k in kids:
+        try:
+            k.kill()
+        except Exception:
+            pass
+    try:
+        if proc.is_alive():
+            proc.kill()
+        proc.join(grace)
+    except Exception:
+        pass
+    if kids:
+        try:
+            import psutil
+            psutil.wait_procs(kids, timeout=grace)
+        except Exception:
+            pass
+
+
 class ZipMetadataWorker(QThread):
     """Background thread that loads and processes an FFS archive. Steps:
       1. Open the zip
@@ -2232,11 +2277,18 @@ class ZipMetadataWorker(QThread):
     # (None = not iOS / not checkable); is_new when it was made this open.
     system_check_ready   = Signal(object, bool)
     system_check_finished = Signal()    # the check thread ended (with or without a result)
+    # the zip at this path is not the one the case was made from
+    # (zip_cd_cache.matches_archive): the message to show; the open ends
+    archive_mismatch     = Signal(str)
 
     def __init__(self, zip_path: str, case_dir: str | None = None):
         super().__init__()
         self.zip_path = zip_path
         self.case_dir = case_dir
+
+    def _stop_if_cancelled(self) -> None:
+        if self.isInterruptionRequested():
+            raise _OpenCancelled()
 
     def _build_zip_index(self) -> None:
         """Build the zip index in a child process when the case has none
@@ -2267,8 +2319,10 @@ class ZipMetadataWorker(QThread):
             while proc.is_alive():
                 proc.join(0.2)
                 if self.isInterruptionRequested():
-                    proc.terminate()
-                    return
+                    # with the workers it started; the open stops here (the
+                    # caller tells an early parse child to stop)
+                    _end_process_tree(proc)
+                    raise _OpenCancelled()
             if proc.exitcode != 0:
                 # The index write is atomic, so nothing half-written is
                 # left; the first open_index builds it here instead. Said,
@@ -2277,6 +2331,8 @@ class ZipMetadataWorker(QThread):
                        "indexing in this process instead…")
                 startup_log.message('warning', msg)
                 self.status_update.emit(msg)
+        except _OpenCancelled:
+            raise
         except Exception as exc:
             self.status_update.emit(f"Indexing in this process instead ({exc})…")
 
@@ -2557,7 +2613,7 @@ class ZipMetadataWorker(QThread):
             try:
                 early[0].join(timeout=2)
                 if early[0].is_alive():
-                    early[0].terminate()
+                    _end_process_tree(early[0])
                 early[1].close()
             except Exception:
                 pass
@@ -2574,9 +2630,12 @@ class ZipMetadataWorker(QThread):
                 return False
         proc, recv_conn, _ready = started
 
-        done = False
+        done = cancelled = False
         try:
             while True:
+                if self.isInterruptionRequested():
+                    cancelled = True     # a newer open, or the window closing
+                    break
                 if not recv_conn.poll(0.2):
                     if not proc.is_alive():
                         break       # died without reporting
@@ -2608,10 +2667,15 @@ class ZipMetadataWorker(QThread):
                 # still counting the header-scan tiers (ffs_metadata
                 # _parse_child): not waited for here; the tier count waits
                 _PARSE_TAILS[self.case_dir] = proc
+            elif cancelled:
+                _end_process_tree(proc)
             else:
                 proc.join(timeout=10)
                 if proc.is_alive():
-                    proc.terminate()
+                    _end_process_tree(proc)
+        if cancelled:
+            # not False: that would start the parse again in this thread
+            raise _OpenCancelled()
         return done
 
     def _emit_and_persist_result(self, result: dict):
@@ -2673,10 +2737,31 @@ class ZipMetadataWorker(QThread):
                     self.status_update.emit(
                         f"Warning: {e}")
 
+            # Before anything of the case is used: is the zip at this path
+            # still the one the case was made from? (owner review
+            # 2026-11-28: a re-export saved under the same name opened as
+            # the old case.) Compared by content, not by date modified;
+            # about 128 KiB of reads, nothing written.
+            if (self.case_dir and _cd_cache_valid(self.zip_path, self.case_dir)
+                    and _cd_matches_archive(self.zip_path, self.case_dir) is False):
+                msg = ("The archive at this path is not the one this case folder was made "
+                       f"from:\n\n{self.zip_path}\n\nIts file list differs from the copy saved in "
+                       f"the case folder ({self.case_dir}). Nothing was opened. Open it with a "
+                       "new case folder, or put the original archive back at this path.")
+                try:
+                    startup_log.message('error', 'archive mismatch on open: ' + msg.replace('\n', ' '))
+                except Exception:
+                    pass
+                self.status_update.emit("Error: the archive does not match this case folder; "
+                                        "nothing was opened.")
+                self.archive_mismatch.emit(msg)
+                return
+
             if self.case_dir and _cd_cache_valid(self.zip_path, self.case_dir):
                 self._build_zip_index()
                 self._update_case_names()
                 self._start_system_check()
+            self._stop_if_cancelled()
 
             # Fast path: a previous load of this archive left a snapshot in the
             # cache DB — re-emit it and skip all archive I/O and derivations.
@@ -2711,11 +2796,13 @@ class ZipMetadataWorker(QThread):
                     try:
                         self._build_zip_index()
                         self._update_case_names()
+                        self._stop_if_cancelled()
                     except BaseException:
                         self._release_early_parse(False)
                         raise
                     self._release_early_parse(True)
                     self._start_system_check()
+                self._stop_if_cancelled()
 
                 # The one parse, parse_archive_metadata: in a child process
                 # (its own interpreter, so the window stays responsive), or in
@@ -2728,6 +2815,13 @@ class ZipMetadataWorker(QThread):
             # No case folder: unreachable from the UI (start_loading returns
             # before building this worker without one).
             raise RuntimeError("ZipMetadataWorker requires a case_dir")
+        except _OpenCancelled:
+            # nothing shown, nothing saved: the parse child and the index
+            # build were ended with the processes they started
+            early, self._early_parse = getattr(self, '_early_parse', None), None
+            if early is not None:          # told to go just before the cancel
+                _end_process_tree(early[0])
+            self.status_update.emit("Open cancelled.")
         except Exception as e:
             self.status_update.emit(f"Error: {str(e)}")
 
@@ -10736,6 +10830,20 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._clear_text_preview()
         self._maybe_load_structured_preview(ui_path, data)
 
+    def _clear_all_previews(self) -> None:
+        """Empty every tab of the preview panel (Hex, Text, Database, SEGB)
+        and stop their background readers; the tab shown stays as it is.
+        Called when another case is opened, so nothing from the previous
+        case stays on screen or open (the Database tab's connection and
+        temporary copy included)."""
+        for clear in (self._clear_hex_preview, self._clear_sqlite_preview,
+                      self._clear_segb_preview):
+            try:
+                clear()
+            except Exception as exc:     # said, never a reason to stop the open
+                startup_log.message('warning', f"clearing the preview ({clear.__name__}): {exc}")
+        self._fb_last_preview_path = None
+
     def _maybe_load_structured_preview(self, ui_path: str, data: bytes,
                                        segb_sidecar_reader=None) -> None:
         """Route a selected file to the Database or SEGB preview based on its
@@ -12997,6 +13105,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._selected_file_path = None
         self._selected_media_path = None
         self._pending_media_selection = None
+        # nothing of the previous case left in the preview panel (owner
+        # request 2026-11-28): its file's bytes, text, database or SEGB
+        # stream, with their background readers stopped
+        self._clear_all_previews()
         self._media_context = None
         self._media_showing_embedded = False
         self._media_showing_user_only = False
@@ -13032,6 +13144,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.worker = ZipMetadataWorker(zip_path, case_dir=self._case_dir)
         self.worker.status_update.connect(self.status_bar.showMessage)
         self.worker.metadata_ready.connect(self.on_metadata_ready)
+        self.worker.archive_mismatch.connect(
+            lambda msg: QMessageBox.critical(self, "Archive Mismatch", msg))
         self.worker.finished.connect(self._on_load_worker_finished)
         self._ios_system_check = None
         self._system_notice_pending = False

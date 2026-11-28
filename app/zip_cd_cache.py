@@ -73,6 +73,55 @@ def _read_chunks(fh, total: int, progress_cb=None) -> bytes:
     return bytes(buf)
 
 
+def _cd_location(fh) -> tuple:
+    """(is_zip64, version_made, version_needed, entries_this, entries_total,
+    cd_size, cd_offset) from the archive's end records, read from the open
+    handle *fh* (one read of at most 64 KiB at the end, plus the ZIP64
+    records when there are any). Raises zipfile.BadZipFile."""
+    fh.seek(0, 2)
+    file_size = fh.tell()
+    search_size = min(file_size, 65535 + _EOCD_SIZE)
+    fh.seek(file_size - search_size)
+    tail = fh.read()
+    pos = tail.rfind(_EOCD_SIG)
+    if pos < 0:
+        raise zipfile.BadZipFile("Cannot find EOCD signature")
+
+    eocd_data   = tail[pos : pos + _EOCD_SIZE]
+    eocd_offset = file_size - search_size + pos
+
+    (_, _, _, entries_this, entries_total,
+     cd_size_raw, cd_offset_raw, _) = struct.unpack_from('<4sHHHHIIH', eocd_data)
+
+    is_zip64 = (cd_offset_raw == 0xFFFFFFFF
+                or entries_total == 0xFFFF
+                or cd_size_raw  == 0xFFFFFFFF)
+
+    version_made = version_needed = 0
+    cd_size   = cd_size_raw
+    cd_offset = cd_offset_raw
+
+    if is_zip64:
+        # ── ZIP64 EOCD locator ────────────────────────────────────────────
+        fh.seek(eocd_offset - _LOC64_SIZE)
+        loc_data = fh.read(_LOC64_SIZE)
+        if loc_data[:4] != _EOCD64_LOC:
+            raise zipfile.BadZipFile("Cannot find ZIP64 EOCD locator")
+        (_, _, zip64_eocd_offset, _) = struct.unpack_from('<4sIQI', loc_data)
+
+        # ── ZIP64 EOCD ────────────────────────────────────────────────────
+        fh.seek(zip64_eocd_offset)
+        if fh.read(4) != _EOCD64_SIG:
+            raise zipfile.BadZipFile("Cannot find ZIP64 EOCD")
+        (zip64_rem,) = struct.unpack_from('<Q', fh.read(8))
+        rest = fh.read(zip64_rem)
+        (version_made, version_needed, _, _,
+         entries_this, entries_total,
+         cd_size, cd_offset) = struct.unpack_from('<HHIIQQQQ', rest)
+    return (is_zip64, version_made, version_needed, entries_this, entries_total,
+            cd_size, cd_offset)
+
+
 def _extract_cd_payload(zip_path: str, progress_cb=None) -> bytes:
     """Read the raw central directory and return .zcd payload bytes.
 
@@ -81,49 +130,9 @@ def _extract_cd_payload(zip_path: str, progress_cb=None) -> bytes:
     Raises zipfile.BadZipFile on truncated or non-seekable archives.
     """
     with open(zip_path, 'rb') as fh:
-        # ── Locate EOCD ──────────────────────────────────────────────────────
-        fh.seek(0, 2)
-        file_size = fh.tell()
-        search_size = min(file_size, 65535 + _EOCD_SIZE)
-        fh.seek(file_size - search_size)
-        tail = fh.read()
-        pos = tail.rfind(_EOCD_SIG)
-        if pos < 0:
-            raise zipfile.BadZipFile("Cannot find EOCD signature")
-
-        eocd_data   = tail[pos : pos + _EOCD_SIZE]
-        eocd_offset = file_size - search_size + pos
-
-        (_, _, _, entries_this, entries_total,
-         cd_size_raw, cd_offset_raw, _) = struct.unpack_from('<4sHHHHIIH', eocd_data)
-
-        is_zip64 = (cd_offset_raw == 0xFFFFFFFF
-                    or entries_total == 0xFFFF
-                    or cd_size_raw  == 0xFFFFFFFF)
-
-        version_made = version_needed = 0
-        entries_this64 = entries_this
-        entries_total64 = entries_total
-        cd_size   = cd_size_raw
-        cd_offset = cd_offset_raw
-
-        if is_zip64:
-            # ── ZIP64 EOCD locator ────────────────────────────────────────────
-            fh.seek(eocd_offset - _LOC64_SIZE)
-            loc_data = fh.read(_LOC64_SIZE)
-            if loc_data[:4] != _EOCD64_LOC:
-                raise zipfile.BadZipFile("Cannot find ZIP64 EOCD locator")
-            (_, _, zip64_eocd_offset, _) = struct.unpack_from('<4sIQI', loc_data)
-
-            # ── ZIP64 EOCD ────────────────────────────────────────────────────
-            fh.seek(zip64_eocd_offset)
-            if fh.read(4) != _EOCD64_SIG:
-                raise zipfile.BadZipFile("Cannot find ZIP64 EOCD")
-            (zip64_rem,) = struct.unpack_from('<Q', fh.read(8))
-            rest = fh.read(zip64_rem)
-            (version_made, version_needed, _, _,
-             entries_this64, entries_total64,
-             cd_size, cd_offset) = struct.unpack_from('<HHIIQQQQ', rest)
+        (is_zip64, version_made, version_needed, entries_this64, entries_total64,
+         cd_size, cd_offset) = _cd_location(fh)
+        entries_total = entries_total64
 
         # ── Read CD in chunks ─────────────────────────────────────────────────
         fh.seek(cd_offset)
@@ -187,9 +196,85 @@ def save(zip_path: str, case_dir: str, progress_cb=None) -> bool:
     except (zipfile.BadZipFile, OSError):
         return False
 
-    with open(cache_path(zip_path, case_dir), 'wb') as fh:
-        fh.write(_MAGIC)
-        fh.write(payload)
+    # Written beside it and moved into place: a .zcd cut short (a crash, a
+    # full disk) would still pass is_valid, and every later open would skip
+    # the save and fail to build the index from it.
+    final = cache_path(zip_path, case_dir)
+    tmp = final + '.tmp'
+    try:
+        with open(tmp, 'wb') as fh:
+            fh.write(_MAGIC)
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, final)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+# ── Same archive? ─────────────────────────────────────────────────────────────
+
+# How much of the directory is compared on every reopen (matches_archive):
+# _SAMPLES pieces of _SAMPLE_BYTES, spread over it, the first and last among
+# them. ~128 KiB of reads, so a reopen over the network stays quick.
+_SAMPLES = 32
+_SAMPLE_BYTES = 4096
+
+
+def _end_records_size(is_zip64: bool) -> int:
+    """Bytes _extract_cd_payload adds after the directory: the rebuilt end
+    records (ZIP64 EOCD 56 + locator 20 + EOCD 22, or the EOCD alone)."""
+    return 56 + _LOC64_SIZE + _EOCD_SIZE if is_zip64 else _EOCD_SIZE
+
+
+def matches_archive(zip_path: str, case_dir: str):
+    """Is the archive at *zip_path* still the one this case's .zcd was copied
+    from? True, False, or None when it cannot be told (no .zcd, or the
+    archive cannot be read: the open then goes on as before and fails where
+    it reads).
+
+    ASSUMPTIONS.md A-99 (owner, 2026-11-28): a different zip saved at the same path (a
+    re-export under the same name) was opened from the old case's saved
+    data, which never reads the zip. Checked by content, never by the zip's
+    date modified (copying evidence can change that date): the directory's
+    size, which fixes the .zcd's size, and _SAMPLES pieces of the
+    directory compared byte for byte with the .zcd's copy. Reads only;
+    nothing is written to the zip or the case folder."""
+    zcd = cache_path(zip_path, case_dir)
+    try:
+        zcd_size = os.path.getsize(zcd)
+    except OSError:
+        return None
+    try:
+        zf = open(zip_path, 'rb')
+    except OSError:
+        return None
+    with zf, open(zcd, 'rb') as cf:
+        if cf.read(4) != _MAGIC:
+            return None
+        try:
+            is_zip64, _vm, _vn, _et, _tot, cd_size, cd_offset = _cd_location(zf)
+        except (zipfile.BadZipFile, OSError, struct.error):
+            return False      # it was a readable zip when the case was made
+        if zcd_size != len(_MAGIC) + cd_size + _end_records_size(is_zip64):
+            return False
+        if cd_size == 0:
+            return True
+        last = max(0, cd_size - _SAMPLE_BYTES)
+        n = _SAMPLES if last else 1
+        starts = sorted({last * k // max(1, n - 1) for k in range(n)})
+        for start in starts:
+            want = min(_SAMPLE_BYTES, cd_size - start)
+            zf.seek(cd_offset + start)
+            cf.seek(len(_MAGIC) + start)
+            a = zf.read(want)
+            if len(a) != want or a != cf.read(want):
+                return False
     return True
 
 
@@ -471,8 +556,8 @@ class CachedZipView:
 
     Metadata operations (infolist, namelist, getinfo) never touch the network
     file.  Data reads (open) use ZipEntry's direct header_offset seek so that
-    stored entries also avoid re-reading the central directory.  Compressed
-    entries fall back to a full zipfile.ZipFile open (rare in FFS archives).
+    entries also avoid re-reading the central directory; a compressed one is
+    inflated from its own offset (rare in FFS archives).
     """
 
     def __init__(self, zip_path: str, infos: list[zipfile.ZipInfo]) -> None:

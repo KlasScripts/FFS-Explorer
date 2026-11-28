@@ -149,9 +149,10 @@ def test_bool_is_not_stored_as_an_int(tmp_path):
     assert ft.FileList(ft.FileTable(p))['a']['size'] is True
 
 
-def _snapshot(case_dir, ui, fm):
+def _snapshot(case_dir, ui, fm, table_out=None):
     return ffs_metadata.pack_snapshot(['cellebrite', '', '', 1], None, ['z'], ['z'],
-                                      ui, fm, {'m'}, file_table_dir=case_dir)
+                                      ui, fm, {'m'}, file_table_dir=case_dir,
+                                      table_out=table_out)
 
 
 def test_snapshot_round_trip_and_stale_table(tmp_path):
@@ -164,18 +165,57 @@ def test_snapshot_round_trip_and_stale_table(tmp_path):
     assert isinstance(snap['ui_metadata'], ft.FileList)
     assert dict(snap['ui_metadata'].items()) == ui and dict(snap['folder_map'].items()) == fm
     assert snap['metadata_only'] == ['m'] and snap['zip_names'] == ['z']
-    # a second write replaces the first table; the first snapshot is then refused.
+    # a second write keeps the first table until the snapshot naming the new
+    # one is saved (persist_result); the first snapshot is then refused.
     # Let go of the first mapping first: Windows can't delete a mapped file
     # (remove_others leaves it for a later write).
     del snap
     ft._OPEN.clear()
     gc.collect()
     ui2 = dict(list(ui.items())[:-1])
-    blob2 = _snapshot(case, ui2, fm)
-    assert len([n for n in os.listdir(case) if n.endswith(ft.SUFFIX)]) == 1
+    new = []
+    blob2 = _snapshot(case, ui2, fm, table_out=new)
+    assert len([n for n in os.listdir(case) if n.endswith(ft.SUFFIX)]) == 2
+    snap = ffs_metadata.unpack_snapshot(blob, case_dir=case)        # the saved one still loads
+    assert dict(snap['ui_metadata'].items()) == ui
+    del snap
+    ft._OPEN.clear()
+    gc.collect()
+    ffs_metadata.persist_result(case, {'snapshot_blob': blob2, 'file_table': new[0]})
+    assert [n for n in os.listdir(case) if n.endswith(ft.SUFFIX)] == [os.path.basename(new[0])]
     with pytest.raises(OSError):
         ffs_metadata.unpack_snapshot(blob, case_dir=case)
     assert len(ffs_metadata.unpack_snapshot(blob2, case_dir=case)['ui_metadata']) == len(ui2)
+
+
+def test_a_failed_snapshot_save_keeps_the_saved_case(tmp_path, monkeypatch):
+    """The new snapshot's save fails after its table is written: the saved
+    snapshot and the table it names are untouched, and it still loads."""
+    from db_utils import load_blob
+    ui, fm = _sample(200)
+    case = str(tmp_path)
+    first = []
+    blob = _snapshot(case, ui, fm, table_out=first)
+    ffs_metadata.persist_result(case, {'snapshot_blob': blob, 'file_table': first[0]})
+    ft._OPEN.clear()
+    gc.collect()
+    new = []
+    blob2 = _snapshot(case, dict(list(ui.items())[:-1]), fm, table_out=new)
+
+    def boom(*a, **k):
+        raise OSError('disk full')
+    monkeypatch.setattr(ffs_metadata, 'save_blob', boom)
+    with pytest.raises(OSError):
+        ffs_metadata.persist_result(case, {'snapshot_blob': blob2, 'file_table': new[0]})
+    assert os.path.exists(first[0])
+    import sqlite3
+    db = sqlite3.connect(os.path.join(case, 'casecache.db'))
+    try:
+        saved = load_blob(db, ffs_metadata.SNAPSHOT_KEY, ffs_metadata.SNAPSHOT_VERSION)
+    finally:
+        db.close()
+    assert bytes(saved) == blob
+    assert dict(ffs_metadata.unpack_snapshot(saved, case_dir=case)['ui_metadata'].items()) == ui
 
 
 def test_snapshot_without_case_dir_keeps_dicts():

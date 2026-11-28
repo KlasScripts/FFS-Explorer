@@ -63,19 +63,41 @@ def _saved(case):
         db.close()
 
 
+def _values(got):
+    """What the open showed, as plain values: every file's metadata, the
+    folder tree, the app-name map, the zip names, the folder sizes, the
+    archive paths of the file list, and the metadata-only folders."""
+    (ui, folder_map, guid_map, zip_names, _adapter, missing, sizes,
+     zip_ui_paths, metadata_only) = got[0]
+    return ({p: dict(v) for p, v in ui.items()},
+            {p: sorted(c) for p, c in folder_map.items()},
+            dict(guid_map), sorted(zip_names), sorted(missing), dict(sizes),
+            sorted(zip_ui_paths) if zip_ui_paths is not None else None,
+            sorted(metadata_only or ()))
+
+
 def test_child_and_in_thread_parse_save_the_same_case(tmp_path, monkeypatch):
     m = _main()
     zp, case = _case(tmp_path, 'child')
     got, _ = _open(m, zp, case)
     assert len(got) == 1
     child_tree = sorted(got[0][1])                       # folder_map keys
+    child_values = _values(got)
     child_saved = _saved(case)
 
+    # the child cannot start (a frozen exe that cannot relaunch itself): no
+    # parse child at all, not even the early one, so the in-thread parse is
+    # the only writer of this case
     zp2, case2 = _case(tmp_path, 'thread')
-    monkeypatch.setattr(m.ZipMetadataWorker, '_parse_in_subprocess', lambda self: False)
-    got2, _ = _open(m, zp2, case2)
+    started = []
+    monkeypatch.setattr(m.ZipMetadataWorker, '_spawn_parse_child',
+                        lambda self, early=False: started.append(early))
+    got2, status = _open(m, zp2, case2)
+    assert started == [True, False]                      # asked twice, never started
+    assert any(s == 'Parsing archive metadata…' for s in status)
     assert len(got2) == 1
     assert sorted(got2[0][1]) == child_tree
+    assert _values(got2) == child_values
     assert _saved(case2) == child_saved
 
     # a reopen reads the saved case, with no parse at all

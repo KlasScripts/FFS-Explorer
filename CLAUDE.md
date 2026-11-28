@@ -67,8 +67,10 @@ separate **process** (`ffs_metadata.py`) and the embedded-media sweep in a
 4. Zip reading goes through `zip_cd_cache.py` (a local `.zcd`
    central-directory sidecar, so a network-hosted archive opens fast, and
    `zip_index.py`'s mapped index built from it once per case) plus
-   `app/zip_entry.ZipEntry` (direct seek, no decompression). What this
-   relies on: `ASSUMPTIONS.md` §5–6.
+   `app/zip_entry.ZipEntry` (direct seek; a compressed entry is inflated
+   from its own offset). A reopen first checks the zip at the path is the
+   one the case was made from (`zip_cd_cache.matches_archive`, by content).
+   What this relies on: `ASSUMPTIONS.md` §5–6.
 
 ## Processing and features — where to look
 

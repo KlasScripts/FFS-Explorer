@@ -160,7 +160,7 @@ def _leveldb_dirs(folder_map) -> list:
 
 def pack_snapshot(adapter_args, delta, zip_names, zip_ui_paths,
                   ui_metadata, folder_map, metadata_only, file_table_dir=None,
-                  zip_path=None, names_from_index=None) -> bytes:
+                  zip_path=None, names_from_index=None, table_out=None) -> bytes:
     """Pack a load snapshot as a header object followed by chunked ui_metadata
     and folder_map objects (see SNAPSHOT_VERSION).  Concatenated msgpack
     objects, read back by unpack_snapshot.
@@ -168,7 +168,10 @@ def pack_snapshot(adapter_args, delta, zip_names, zip_ui_paths,
     With *file_table_dir* (the case folder) ui_metadata and folder_map are
     written to a file table there instead (app/file_table.py) and the header
     names it; if they would not read back exactly from one (file_table.write
-    refuses), they go in the blob as before."""
+    refuses), they go in the blob as before. The new table's path is
+    appended to *table_out* (a list) when given: the case's older tables
+    are removed only once the snapshot naming this one is saved
+    (persist_result), so a failed save leaves the old snapshot whole."""
     table_name = None
     ui_in_table = False
     if file_table_dir:
@@ -182,7 +185,8 @@ def pack_snapshot(adapter_args, delta, zip_names, zip_ui_paths,
             except ValueError:
                 file_table.write(ui_metadata, folder_map, path)
             table_name = os.path.basename(path)
-            file_table.remove_others(file_table_dir, keep=path)
+            if table_out is not None:
+                table_out.append(path)
         except ValueError:
             table_name = None
             ui_in_table = False
@@ -726,10 +730,11 @@ def parse_archive_metadata(zip_path: str, case_dir: str, status_cb=None,
            "open takes seconds (on a big extraction this takes a few minutes)…")
     adapter_args = [ffs_adapter.format, ffs_adapter.user_prefix,
                     ffs_adapter.sys_prefix, ffs_adapter.old_layout]
+    new_table: list = []
     snapshot_blob = pack_snapshot(
         adapter_args, delta, zip_names, zip_ui_paths,
         ui_metadata, folder_map, metadata_only, file_table_dir=case_dir or None,
-        zip_path=zip_path, names_from_index=names_from_index)
+        zip_path=zip_path, names_from_index=names_from_index, table_out=new_table)
     if case_dir and save_tier_counts:
         status(f"Counting the files each header-scan tier would read "
                f"({len(ui_metadata):,} entries)…")
@@ -748,6 +753,9 @@ def parse_archive_metadata(zip_path: str, case_dir: str, status_cb=None,
         'folder_sizes':   folder_sizes,
         'snapshot_blob':  snapshot_blob,
         'app_registry':   app_registry_rows,
+        # the file table the snapshot names (persist_result removes the
+        # case's others once the snapshot is saved), or None
+        'file_table':     new_table[0] if new_table else None,
         # Also true (not just "no cache existed") whenever the LaunchServices
         # merge resolved anything — otherwise an already-cached guid_bundle
         # would silently swallow the enrichment, since the ORIGINAL condition
@@ -774,6 +782,11 @@ def persist_result(case_dir: str, result: dict) -> None:
             save_app_registry(db, result['app_registry'])
         if result.get('snapshot_blob') is not None:
             save_blob(db, SNAPSHOT_KEY, SNAPSHOT_VERSION, result['snapshot_blob'])
+            # only now: until the new snapshot is committed, the saved one
+            # names an older table, which must still be there
+            if result.get('file_table'):
+                import file_table
+                file_table.remove_others(case_dir, keep=result['file_table'])
 
 
 _METADATA_CANDIDATES = ("metadata2/metadata.msgpack", "metadata1/metadata.msgpack")

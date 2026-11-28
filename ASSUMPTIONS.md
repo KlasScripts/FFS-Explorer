@@ -387,7 +387,10 @@ IOS18, CTF23, IOS17, Android 14 JoshHickman, Android 15 CTF25).*
 - If wrong: those readers would return compressed bytes as if they were the
   file. Keyword search filters out non-stored entries, so such files would be
   silently not searched, which the Search Coverage dialog does not mention.
-  `ZipEntry` alone would still work, but very slowly.
+  `ZipEntry` alone would still work: since 2026-11-28 it inflates a
+  deflate entry from the entry's own offset, CRC checked, without reading
+  the archive's directory again. Only another method (bzip2, LZMA) still
+  goes through `zipfile`, slowly (see A-18).
 - No runtime check exists.
 
 **A-13. The zip never changes after acquisition.** *Examiner.*
@@ -449,8 +452,14 @@ a corrupted entry.
 - Reads go through the sidecar plus `ZipEntry`, because a `zipfile` open
   re-parses the whole central directory, which takes seconds on a large or
   network-hosted archive.
-- Allowed exceptions: `ZipEntry`'s own compressed-entry fallback, and
+- Allowed exceptions: `ZipEntry`'s fallback for a compression method other
+  than deflate (bzip2, LZMA; never seen in an FFS archive), which opens
+  that entry's own record so the copy read is this one; and
   already-extracted local files (nested archives).
+- A deflate entry is not an exception (2026-11-28): `ZipEntry` reads it from
+  its own offset. The old fallback looked the entry up by name, which for a
+  name stored twice (A-72) gave the copy last in the directory instead of
+  this one, and did not find an earlier capture's own name at all.
 
 **A-80. How a file name in the zip is read.** *Confirmed (real), 2026-10-31.*
 - A name is UTF-8 when the zip's flag bit 11 is set. When the flag is not
@@ -470,6 +479,29 @@ a corrupted entry.
   valid UTF-8 would be read as UTF-8. Not seen on any test archive.
 - Relied on by: every path shown or stored (File Browser, exports, search,
   bookmarks, reports).
+
+**A-99. A reopen checks the zip is the one the case was made from.**
+*Decision (owner), 2026-11-28; found by a Codex review the same day.*
+- A case reopened from its saved snapshot never reads the zip, so a
+  different zip saved at the same path (a re-export under the same name)
+  was shown as the old case, with no warning.
+- Now, before anything of the case is used, `zip_cd_cache.matches_archive`
+  compares the zip with the case folder's `.zcd` copy of its file list: the
+  list's size (from the zip's end records), and 32 pieces of 4 KiB spread
+  over it, first and last included, byte for byte. About 128 KiB of reads,
+  under 1 ms locally; nothing is written to the zip or the case folder.
+- Checked by content, never by the zip's date modified: copying evidence
+  to another drive can change that date while every byte stays the same.
+- On a mismatch nothing is opened: an "Archive Mismatch" message names the
+  path and the case folder. The examiner opens it with a new case folder,
+  or puts the original back.
+- If the zip cannot be read (missing, drive offline), the check cannot
+  tell and the open goes on as before.
+- Residual risk: a different zip whose file list has the same size and the
+  same bytes at all 32 places, but differs between them, would pass. The
+  file list holds every file's name, size and CRC, so this needs a near
+  copy of the same extraction. The full check is still the whole-list hash
+  on a path change (`_do_path_change_check`) and the integrity hash.
 
 ## 6. Nested archives (embedded zip/gzip files)
 

@@ -55,6 +55,12 @@ def entry_mdate(info):
             f"{dt[3]:02d}:{dt[4]:02d}:{dt[5]:02d}" + MDATE_LOCAL)
 
 
+def mdate_unlabelled(mdate) -> bool:
+    """A stored mdate from before 2026-11-15, with no UTC/local label: what
+    it means depends on the archive's kind (parse_mdate's legacy_is_utc)."""
+    return bool(mdate) and not (mdate.endswith(MDATE_UTC) or mdate.endswith(MDATE_LOCAL))
+
+
 def parse_mdate(mdate, legacy_is_utc: bool):
     """(utc_seconds or None, local display text or None) for a stored
     mdate. A value stored before 2026-11-15 has no label: a gzip's was UTC

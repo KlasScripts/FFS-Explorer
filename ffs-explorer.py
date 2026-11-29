@@ -1694,18 +1694,32 @@ def _read_nested_archives(case_dir: str):
             except Exception:
                 entries = []
             rows = []
-            try:
-                with open(stored_path, 'rb') as fh:
-                    legacy_is_utc = fh.read(2) != b'PK'     # a gzip extract
-            except OSError:
-                legacy_is_utc = False
+            # Whether the extract is a gzip's (its unlabelled times were
+            # UTC) or a zip's: read from its first 2 bytes, and only for a
+            # time saved before 2026-11-15 with no UTC/local label. Opening
+            # every unpacked file for it froze the window 12.6 s when
+            # unpacking finished on Windows (~1,435 files, 2026-11-28; an
+            # on-access virus scan per open is the likely cost); a case
+            # made since has no unlabelled time, so no file is opened.
+            legacy = []
+
+            def legacy_is_utc():
+                if not legacy:
+                    try:
+                        with open(stored_path, 'rb') as fh:
+                            legacy.append(fh.read(2) != b'PK')     # a gzip extract
+                    except OSError:
+                        legacy.append(False)
+                return legacy[0]
             for e in entries:
                 ep = e['entry_path']
                 if not ep or ep.endswith('/'):
                     continue   # skip directory entries
                 # A DOS-only time is local, zone unknown: shown as text,
                 # never a UTC mtime (A-10), so never on the Timeline.
-                mtime, mtime_local = nested_archive.parse_mdate(e.get('mdate'), legacy_is_utc)
+                md = e.get('mdate')
+                mtime, mtime_local = nested_archive.parse_mdate(
+                    md, legacy_is_utc() if nested_archive.mdate_unlabelled(md) else False)
                 meta = {
                     'size':          e['size'] or 0,
                     '_display_name': ep,

@@ -15,7 +15,11 @@ sys.path.insert(0, os.path.join(ROOT, "app"))
 import device_timezone as dt                      # noqa: E402
 from adapters.ffs import FfsAdapter               # noqa: E402
 
-LAB = os.path.join(ROOT, "test_data", "alice_timezone_probe")
+# The Android test-phone captures live in the private ffs-lab-data repo,
+# not in this public one (2026-11-29): FFS_LAB_DATA, else ffs-lab-data
+# beside this checkout. Skipped where it is not cloned.
+_LAB_DATA = os.environ.get("FFS_LAB_DATA") or os.path.join(os.path.dirname(ROOT), "ffs-lab-data")
+LAB = os.path.join(_LAB_DATA, "alice_timezone_probe")
 DUMP = FfsAdapter(FfsAdapter.FORMAT_ZIP_EXTRAS, "Dump", "")
 GK = FfsAdapter(FfsAdapter.FORMAT_GRAYKEY, "private/var", "")
 IOS = FfsAdapter(FfsAdapter.FORMAT_CELLEBRITE, "filesystem1", "filesystem1", True)

@@ -36,6 +36,13 @@ Lab, 2026-11-13: three files moved with file menu → *Move to Safe folder* → 
 | Thumbnail cache | Thumbnails made before the move stayed (*Thumbnail Cache* tiles; *Full-screen Views* for viewer) |
 | Usage Stats | `SafeFolderAuthActivity` and `SafeFolderBrowserActivity` each time the Safe folder was used |
 
+**Does not rename the source folder to `...`.** Lab 2026-11-21
+(`SecretLabFolder` → Move to Safe folder): the file left the folder, the
+folder kept its name (empty folder stayed). Safe Folder has no “rename to
+`...`” option; Files’ ordinary **Rename** can create a `...` folder
+separately. Details: `android_ellipsis_hide/README.md` in the private
+`ffs-lab-data` repo.
+
 #### ✅ Validation
 
 | What we read | Status | Basis |

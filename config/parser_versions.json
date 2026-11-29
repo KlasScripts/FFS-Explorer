@@ -16,13 +16,18 @@
         "3": "Use shared missing_ref_label() instead of inline f-string for the no-burner-record fallback (no output change).",
         "4": "record_source gained an explicit label ('Burner Message'), same reason as chrome_autofill.py -- the combo no longer hides for a single entry."
       },
-      "hash": "e47c857952622f17",
-      "version": 12
+      "hash": "90054887a72a815a",
+      "version": 14
+    },
+    "android:burner_deleted_dbmessage": {
+      "changelog": {},
+      "hash": "8c81456729d0db13",
+      "version": 1
     },
     "android:burner_messageentity": {
       "changelog": {},
-      "hash": "9113ecb42194269c",
-      "version": 1
+      "hash": "e3120e422edb0198",
+      "version": 3
     },
     "android:chrome_app_tabs": {
       "changelog": {},
@@ -33,8 +38,13 @@
       "changelog": {
         "3": "record_source gained an explicit label ('Autofill Entry') -- the Hex panel's joined-record combo is now always visible even for a single entry, so an undeclared label would otherwise surface as a bare '?'."
       },
-      "hash": "acbbebdab1c89c16",
-      "version": 6
+      "hash": "f70fa3d0e9a5486f",
+      "version": 8
+    },
+    "android:chrome_autofill_deleted": {
+      "changelog": {},
+      "hash": "e358c93f111cdf2c",
+      "version": 2
     },
     "android:chrome_bookmarks": {
       "changelog": {},
@@ -60,15 +70,40 @@
     },
     "android:chrome_cookies": {
       "changelog": {},
-      "hash": "3dfc389fd331aad3",
+      "hash": "8ed131bd89ac792b",
+      "version": 5
+    },
+    "android:chrome_cookies_deleted": {
+      "changelog": {},
+      "hash": "c2c7f8db3ab7e67f",
+      "version": 3
+    },
+    "android:chrome_deleted_history": {
+      "changelog": {},
+      "hash": "fae848be18853410",
       "version": 2
+    },
+    "android:chrome_deleted_history_urls": {
+      "changelog": {},
+      "hash": "da84dabb2067bbc5",
+      "version": 1
+    },
+    "android:chrome_deleted_ukm_urls": {
+      "changelog": {},
+      "hash": "33fc537e8a73beed",
+      "version": 1
     },
     "android:chrome_downloads": {
       "changelog": {
         "6": "record_source gained an explicit label ('Download'), same reason as chrome_autofill.py."
       },
-      "hash": "7978c54e0647b4e5",
-      "version": 8
+      "hash": "0f29032225256a4b",
+      "version": 10
+    },
+    "android:chrome_downloads_deleted": {
+      "changelog": {},
+      "hash": "6566fb5e51d40713",
+      "version": 2
     },
     "android:chrome_favicons": {
       "changelog": {},
@@ -140,8 +175,13 @@
       "changelog": {
         "4": "record_source gained an explicit label ('Search URL'), same reason as chrome_autofill.py."
       },
-      "hash": "929c57c4157e5257",
-      "version": 5
+      "hash": "fa2f8a280a9fc20a",
+      "version": 7
+    },
+    "android:chrome_search_deleted": {
+      "changelog": {},
+      "hash": "f995b66e3c8a03b7",
+      "version": 2
     },
     "android:chrome_search_terms": {
       "changelog": {},
@@ -173,8 +213,8 @@
         "7": "Carved rows now self-label their source (recovery_source_labels: \"Chrome History (visits table)\" / \"Segmentation Platform (UKM, urls table)\"), flagged \"(unverified match)\" for a header_signature carve -- fixes a blank Source column on recovered rows (core_fields includes source, but a carved row never runs through run() to set it). Generic mechanism added to artifact_runner.py's recoverable_tables loop, reusable by any parser.",
         "9": "Chrome History live rows now populate raw_url_id (was hardcoded None) and record_source gained a third entry, 'Chrome History URL' (History's own urls table -- the actual URL/title text join target, previously undeclared entirely), listed FIRST so it's the default Record-mode jump -- 'Chrome History Visit' (visits, an integer-FK table, never text) is second, reachable via the dropdown. Both entries and the ukm_db one gained source_match so the Hex panel's combo only ever offers the entries relevant to the query that built the selected row."
       },
-      "hash": "fde3e136a6f333c6",
-      "version": 10
+      "hash": "e141c192a81b6ffc",
+      "version": 12
     },
     "android:chrome_web_visits": {
       "changelog": {},
@@ -206,8 +246,8 @@
         "3": "Warning and notes point to Full-screen Views when Safe folder moves delete open records.",
         "4": "Declares what Opened means for the Timeline. Report output unchanged."
       },
-      "hash": "e8b1d319f69ffb01",
-      "version": 4
+      "hash": "3001caabd292b043",
+      "version": 7
     },
     "android:files_by_google_safe_folder": {
       "changelog": {
@@ -216,8 +256,8 @@
         "3": "Sort key under Google Files; notes note that Glide thumbnails can remain after a move (Thumbnail Cache / Full-screen Views).",
         "4": "Sort key 4 under Google Files (after Likely Full-screen Views)."
       },
-      "hash": "d275c8d9e5d94dde",
-      "version": 4
+      "hash": "70959f1e5f93b0e9",
+      "version": 6
     },
     "android:files_by_google_sessions": {
       "changelog": {
@@ -255,15 +295,25 @@
       "changelog": {
         "3": "Image Path is given only when that clipboard image is in the extraction. Otherwise the new Image Missing column names the expected path."
       },
-      "hash": "8287dce3dc50d04b",
-      "version": 3
+      "hash": "6aca56cba07c0442",
+      "version": 5
+    },
+    "android:gboard_clipboard_deleted": {
+      "changelog": {},
+      "hash": "34ca137646f52824",
+      "version": 2
     },
     "android:google_digital_wellbeing": {
       "changelog": {
         "1": "Adds Digital Wellbeing (Google): app usage events Google Digital Wellbeing copied from Usage Stats (app_usage events and component_events), with the UsageEvents name for each code. Codes matched to Usage Stats at the same millisecond on the Poco X7 Pro (4,719 of 4,719) and Pixel 7a, and to live dumpsys usagestats for 47 known app openings in lab run wellbeing-usage-001. The warning says copies are made only at a sync and that the whole history moves after a clock change at the next sync.",
         "2": "Declares what Event Time means for the Timeline, with the sync caution. Report output unchanged."
       },
-      "hash": "085aef43e7ff3365",
+      "hash": "029f6d0f0aa97b4a",
+      "version": 4
+    },
+    "android:google_digital_wellbeing_deleted": {
+      "changelog": {},
+      "hash": "0a7e4beb7e9d075a",
       "version": 2
     },
     "android:google_messages": {
@@ -274,12 +324,32 @@
         "2": "Removed local _display_name()/_resolve_cache_path() in favor of shared first_nonempty(default=...)/resolve_path_after_marker() (no output change).",
         "9": "The first column is conversation_id, the conversations primary key. That is the Chat Groups key and the id Recent Message Notifications stores for this app. It is not the SMS thread id."
       },
-      "hash": "fa2a1b85ade1d82b",
-      "version": 12
+      "hash": "6067cefc3e4b7979",
+      "version": 15
+    },
+    "android:google_messages_deleted": {
+      "changelog": {},
+      "hash": "ccc8e3a39771c319",
+      "version": 3
+    },
+    "android:google_messages_deleted_conversation_rows": {
+      "changelog": {},
+      "hash": "81ae9084795df162",
+      "version": 1
     },
     "android:google_messages_deleted_conversations": {
       "changelog": {},
       "hash": "f203f9787b712895",
+      "version": 2
+    },
+    "android:google_messages_deleted_participants": {
+      "changelog": {},
+      "hash": "c700d9625f3bbb90",
+      "version": 1
+    },
+    "android:google_messages_deleted_parts": {
+      "changelog": {},
+      "hash": "75cb45e0001f4925",
       "version": 2
     },
     "android:groupme": {
@@ -287,8 +357,13 @@
         "11": "Message is message_text exactly as stored. This report's own words moved out of it: calls are named in a new Event column (Call started / Call ended, with the duration), photos and locations too, and the photo URL, location name, latitude, longitude and likes (Liked By) are their own columns. Chat Groups counts calls from Event and media from the photo URL, not from text. Re-run: the message column changes on those rows.",
         "2": "Use shared missing_ref_label() instead of inline f-strings for the no-chat/group-record and no-name fallbacks (no output change)."
       },
-      "hash": "96eab50e490fe73f",
-      "version": 11
+      "hash": "d7492eb22ba53a72",
+      "version": 13
+    },
+    "android:groupme_deleted": {
+      "changelog": {},
+      "hash": "118197699618b54b",
+      "version": 2
     },
     "android:line": {
       "changelog": {
@@ -297,12 +372,22 @@
         "2": "Use shared missing_ref_label() instead of inline f-strings for the no-chat-name and no-contact-record fallbacks (no output change).",
         "9": "Intermediate edit while making the version 10 change; never released."
       },
-      "hash": "d87a36b7f3299e0b",
-      "version": 11
+      "hash": "13e4e61084124f60",
+      "version": 14
+    },
+    "android:line_deleted": {
+      "changelog": {},
+      "hash": "f4eaa0e3161cbee1",
+      "version": 2
     },
     "android:line_fts": {
       "changelog": {},
-      "hash": "468b9ff1e9196aed",
+      "hash": "3320c0e0aa398b08",
+      "version": 3
+    },
+    "android:line_fts_chat_relation": {
+      "changelog": {},
+      "hash": "5564e4848fe762db",
       "version": 1
     },
     "android:media_trash": {
@@ -311,8 +396,13 @@
         "2": "Simpler report: one row per trashed file with Trashed Time, Expiry Extended and Trashed By (Google Photos, Files by Google, another app, or Unknown), each with a column naming the file and field it came from, and a link to the file. Pending files are no longer listed. A Photos trash action now counts only when queued in the trash second or the next (its key is the file's content, so an identical copy trashed at another time no longer matches), time-only matches need a gone file, and every Photos database is read, including signed-in accounts. App On Screen keeps every resumed activity, so it no longer says no app or the wrong app when two overlap. An expiry 7 days after an idle maintenance run in app_logs is marked as probably extended, with no trash time. A row says when Usage Stats disagrees with Photos or Files by Google, as after a clock change.",
         "3": "Declares what Trashed Time means for the Timeline; Expires and Files Open From/To are marked as not events. Report output unchanged."
       },
-      "hash": "c11a62bc7b12a2e4",
-      "version": 3
+      "hash": "4315922d9263a346",
+      "version": 4
+    },
+    "android:media_trash_deleted_files": {
+      "changelog": {},
+      "hash": "c51f9edcb81c5772",
+      "version": 1
     },
     "android:notification_history": {
       "changelog": {
@@ -336,6 +426,11 @@
       "hash": "c385476249c16bdd",
       "version": 2
     },
+    "android:opened_files_deleted": {
+      "changelog": {},
+      "hash": "6d643bc03a37640a",
+      "version": 3
+    },
     "android:people_recent_notifications": {
       "changelog": {
         "1": "Adds Recent Message Notifications from the People recent-event files. One row is one posted conversation notification. A second post under a second later is the same notification updated, and the later time is kept. Shortcut uses and shares to a screen are not listed.",
@@ -348,12 +443,22 @@
       "hash": "92549f9e81502461",
       "version": 6
     },
+    "android:safe_folder_deleted": {
+      "changelog": {},
+      "hash": "f4554cda1f322f50",
+      "version": 2
+    },
     "android:samsung_digital_wellbeing": {
       "changelog": {
         "1": "Adds Digital Wellbeing (Samsung): usage events from Samsung Digital Wellbeing's dwbCommon.db (usageEvents with foundPackages, or pkgName on newer builds), with class name and the UsageEvents name for each code. On the Galaxy A53 image all 251 events in Usage Stats' range match Usage Stats at a fixed 3,275 ms offset.",
         "2": "Declares what Event Time means for the Timeline, with the 3.275 s caution. Report output unchanged."
       },
-      "hash": "222f45cc80006d4c",
+      "hash": "a13b51dbec799360",
+      "version": 4
+    },
+    "android:samsung_digital_wellbeing_deleted": {
+      "changelog": {},
+      "hash": "6ab3dacbf22746b9",
       "version": 2
     },
     "android:samsung_digital_wellbeing_log": {
@@ -392,8 +497,13 @@
         "10": "Message is messages.body exactly as stored (on a call row that is Viber's own token, such as outgoing_call). Calls with duration, locations and media are named in a new Event column; latitude, longitude, likes and the media URI are their own columns. Chat Groups counts calls from Event and media from the media columns, not from text. Re-run: the message column changes on those rows.",
         "2": "Removed local _display_name() in favor of shared first_nonempty(default=...); use shared missing_ref_label() for the no-participant-record fallbacks (no output change)."
       },
-      "hash": "98b242047e4a9b22",
-      "version": 10
+      "hash": "5785d47731bd3f96",
+      "version": 12
+    },
+    "android:viber_deleted": {
+      "changelog": {},
+      "hash": "3c1320634224e884",
+      "version": 2
     },
     "android:whatsapp": {
       "changelog": {
@@ -408,12 +518,47 @@
         "3": "record_source expanded from 2 entries (Message, Chat) to 12: every other joined table's rowid status was checked against real WhatsApp casework (jid/message_media/message_location/wa_contacts all confirmed genuine INTEGER PRIMARY KEY rowid aliases -- wa_contacts specifically was previously flagged unconfirmed, now resolved). New SELECT columns added for the four wa_contacts joins' own _id (jid/media/location needed none -- media/location's rowid is provably identical to the already-captured message_id). New entries: Chat/Sender JID + their Mapped (LID) variants, Media, Location, Chat/Sender Contact + Mapped variants -- all newly-added id fields kept out of the Report table via hidden_fields (plumbing only, already resolved into visible columns).",
         "4": "Media/Location record_source entries gained presence_fields (media_path / latitude) -- their reused rowid (message_id) is always populated regardless of whether that LEFT JOIN matched, so it alone couldn't tell the Hex panel's per-row combo whether to list them; now correctly hidden for a row whose join found nothing."
       },
-      "hash": "f6f59c3593223777",
-      "version": 24
+      "hash": "f990bc0673f5efd5",
+      "version": 28
+    },
+    "android:whatsapp_deleted": {
+      "changelog": {},
+      "hash": "0ac78b7ca6ffa0d7",
+      "version": 3
+    },
+    "android:whatsapp_deleted_calls": {
+      "changelog": {},
+      "hash": "1d8762fbd40a263e",
+      "version": 1
+    },
+    "android:whatsapp_deleted_chats": {
+      "changelog": {},
+      "hash": "4ce597d6561e6a28",
+      "version": 1
+    },
+    "android:whatsapp_deleted_locations": {
+      "changelog": {},
+      "hash": "fe0feba9e9aca400",
+      "version": 1
+    },
+    "android:whatsapp_deleted_media": {
+      "changelog": {},
+      "hash": "a9fa84e2fa41f6b6",
+      "version": 2
+    },
+    "android:whatsapp_deleted_thumbnails": {
+      "changelog": {},
+      "hash": "b75c07f00e49e795",
+      "version": 1
     },
     "android:whatsapp_poll_votes": {
       "changelog": {},
       "hash": "3f74ac729853ae13",
+      "version": 1
+    },
+    "android:x_deleted": {
+      "changelog": {},
+      "hash": "d84a627e1ca9f226",
       "version": 1
     },
     "ios:app_report": {
@@ -435,35 +580,85 @@
       "changelog": {
         "2": "record_source gained an explicit label ('Direct Message'), same reason as chrome_autofill.py."
       },
-      "hash": "08e736eb88415e67",
-      "version": 3
+      "hash": "737188ee97e343ea",
+      "version": 8
+    },
+    "ios:instagram_deleted_messages": {
+      "changelog": {},
+      "hash": "a4a26993109c8d7e",
+      "version": 5
     },
     "ios:life360_deleted_messages": {
       "changelog": {},
-      "hash": "580eec75789c6938",
-      "version": 1
+      "hash": "e2c5706aab30f461",
+      "version": 2
     },
     "ios:line": {
       "changelog": {},
-      "hash": "18ce08f82ead5ba0",
+      "hash": "bdce7ae85b4b6a76",
+      "version": 2
+    },
+    "ios:line_deleted_chats": {
+      "changelog": {},
+      "hash": "a69666a8e638727e",
       "version": 1
     },
     "ios:line_deleted_messages": {
       "changelog": {},
-      "hash": "868b2e682508434e",
+      "hash": "4b8cd12a61306f9a",
+      "version": 3
+    },
+    "ios:line_deleted_users": {
+      "changelog": {},
+      "hash": "d6dc8d05331e1796",
+      "version": 1
+    },
+    "ios:photos_deleted_additional_attributes": {
+      "changelog": {},
+      "hash": "a05b1e876f20f3f3",
+      "version": 1
+    },
+    "ios:photos_deleted_assets": {
+      "changelog": {},
+      "hash": "930f29b3e33dac1d",
+      "version": 3
+    },
+    "ios:photos_deleted_extended_attributes": {
+      "changelog": {},
+      "hash": "e39cdee6b20434ff",
       "version": 1
     },
     "ios:photos_metadata": {
       "changelog": {},
-      "hash": "96c95894d1181827",
-      "version": 6
+      "hash": "c83a8dbbcfc18424",
+      "version": 9
+    },
+    "ios:sms_deleted": {
+      "changelog": {},
+      "hash": "a7170c7115977b09",
+      "version": 5
+    },
+    "ios:sms_deleted_attachments": {
+      "changelog": {},
+      "hash": "c101af3d2b02113b",
+      "version": 2
+    },
+    "ios:sms_deleted_chats": {
+      "changelog": {},
+      "hash": "03a64ee402a1e476",
+      "version": 1
+    },
+    "ios:sms_deleted_handles": {
+      "changelog": {},
+      "hash": "6dbb5e4e6b26cc3a",
+      "version": 1
     },
     "ios:sms_messages": {
       "changelog": {
         "2": "Use shared missing_ref_label()/resolve_path_after_marker() instead of inline f-strings/startswith logic for the no-chat/no-handle-record fallbacks and attachment path resolution (no output change)."
       },
-      "hash": "43fabe7554b92a27",
-      "version": 9
+      "hash": "4c8bc417eb670593",
+      "version": 14
     },
     "ios:timezone_report": {
       "changelog": {},
@@ -476,8 +671,23 @@
         "15": "Direction of a type 6 row (group event, per Belkasoft) is now System, not Sent or Received (IOS17 image: 6 rows, all ZISFROMME 0). A new is_from_me column shows the stored ZISFROMME. Chat Groups no longer counts them as incoming. Type 59 and type 10 keep the stored direction; the notes say it has not been checked whether that shows who acted.",
         "3": "Use shared missing_ref_label() instead of inline f-string for the no-chat-record fallback (no output change)."
       },
-      "hash": "28ed464b11e1a846",
-      "version": 15
+      "hash": "d43613d59106bc02",
+      "version": 18
+    },
+    "ios:whatsapp_deleted": {
+      "changelog": {},
+      "hash": "a3f8c698f3fc8593",
+      "version": 3
+    },
+    "ios:whatsapp_deleted_chats": {
+      "changelog": {},
+      "hash": "cb96074be95ce4fe",
+      "version": 1
+    },
+    "ios:whatsapp_deleted_media": {
+      "changelog": {},
+      "hash": "5fe99b698246c88a",
+      "version": 2
     },
     "ios:wifi_known_networks": {
       "changelog": {

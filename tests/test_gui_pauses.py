@@ -330,7 +330,7 @@ def test_names_and_paths_search_uses_scope_without_reading_contents(monkeypatch,
         header.sectionClicked.emit(0)
         assert [proxy.index(i, 0).data() for i in range(2)] == ['example', 'base.apk']
         browser._on_search_results_double_clicked(proxy.index(0, 0))
-        assert opened == [folder]
+        assert opened == []          # Table: double-click opens nothing
 
         menu = browser._search_type_menu()
         next(a for a in menu.actions() if a.text() == 'Files').trigger()
@@ -342,13 +342,13 @@ def test_names_and_paths_search_uses_scope_without_reading_contents(monkeypatch,
 
         class ChooseFolderMenu(QMenu):
             def exec(self, _pos):
-                return next(a for a in self.actions() if a.text() == 'Open Folder in File Browser')
+                return next(a for a in self.actions() if a.text() == 'Show in File Browser')
 
         with monkeypatch.context() as patch:
             patch.setattr(view, 'indexAt', lambda _: proxy.index(0, 0))
             patch.setattr(keyword_search, 'QMenu', ChooseFolderMenu)
             browser._on_search_results_context_menu(QPoint())
-        assert opened == [folder, folder]
+        assert opened == [folder]
         assert not browser._selected_only_mode
         assert browser._checked_files == {user_file}
         next(a for a in menu.actions() if a.text() == 'All').trigger()
@@ -661,3 +661,94 @@ def test_root_descendants_of_a_big_case_are_every_folder():
                 stack.append(c)
     got = m.FastZipBrowser._descendant_folders(win, '')
     assert set(got) == seen and len(got) == len(seen)
+
+
+def test_table_hit_navigator_steps_through_a_files_hits(monkeypatch):
+    """Keyword Table rows are one per file; the bar above the hex view
+    steps through that file's hits (owner request, 2026-11-29), opening
+    each as selecting its Tree row does, and skipping name hits."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    m = _main_module()
+    browser = m.FastZipBrowser()
+    browser.zip_path = '/unused.zip'
+    browser._case_dir = None
+    browser._adapter = m.FfsAdapter(m.FfsAdapter.FORMAT_ZIP_EXTRAS, 'Dump', '')
+    path = 'data/user/0/app/notes.db'
+    browser.full_metadata = {path: {}}
+    browser.folder_map = {'data/user/0/app': [path]}
+    opened = []
+    monkeypatch.setattr(browser, '_open_hex_from_search',
+                        lambda phys, p, off, kw: opened.append(('zip', off)))
+    monkeypatch.setattr(browser, '_open_nested_hex_from_search',
+                        lambda st, en, p, off, kw: opened.append(('nested', st, en, off)))
+    try:
+        browser.center_tabs.setCurrentIndex(browser._SEARCH_TAB_INDEX)
+        name = 'Dump/' + path
+        hits = [(10, 'a [needle] b'), (0, '[file name] [needle].db'), (70, 'c [needle] d'),
+                (5, 'in zip [needle]', 'stored.bin', 'inner/x.txt', None, None, None)]
+        # the targets are the values a Tree hit row gets
+        for h in hits:
+            row = browser._search_hit_row(path, name, h, 'needle')
+            r = row[0]
+            assert browser._search_hit_target(h) == (
+                r.data(Qt.ItemDataRole.UserRole + 1), r.data(Qt.ItemDataRole.UserRole + 3),
+                r.data(Qt.ItemDataRole.UserRole + 4))
+        browser._search_reset_hit_store()
+        browser._current_search_db_key = 'needle'
+        browser.search_field.setText('needle')
+        browser._set_search_results_layout(False, True)
+        browser._search_add_file_hits(name, hits)
+        view = browser.search_results_view
+        from PySide6.QtCore import QItemSelectionModel
+        view.selectionModel().select(
+            view.model().index(0, 0),
+            QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
+        app.processEvents()
+        nav, label = browser._hex_hit_nav, browser._hex_hit_label
+        assert nav.isVisibleTo(browser) and label.text() == 'Search hit 1 of 3'
+        assert opened == [('zip', 10)]
+        assert not browser._hex_hit_prev.isEnabled() and browser._hex_hit_next.isEnabled()
+        browser._hex_hit_next.click()          # the name hit is skipped
+        assert opened[-1] == ('zip', 70) and label.text() == 'Search hit 2 of 3'
+        browser._hex_hit_next.click()
+        assert opened[-1] == ('nested', 'stored.bin', 'inner/x.txt', 5)
+        assert label.text() == 'Search hit 3 of 3' and not browser._hex_hit_next.isEnabled()
+        browser._hex_hit_prev.click()
+        assert opened[-1] == ('zip', 70)
+        browser.center_tabs.setCurrentIndex(0)
+        assert not nav.isVisibleTo(browser)
+        browser.center_tabs.setCurrentIndex(browser._SEARCH_TAB_INDEX)
+        assert nav.isVisibleTo(browser)
+        # right-click "Show in Search Tree": Tree, opened at this file
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QMenu
+        import keyword_search
+
+        class ChooseTree(QMenu):
+            def exec(self, _pos):
+                names = [a.text() for a in self.actions()]
+                assert 'Show in File Browser' in names
+                return next(a for a in self.actions() if a.text() == 'Show in Search Tree')
+        table_index = view.model().index(0, 0)
+        monkeypatch.setattr(view, 'indexAt', lambda _: table_index)
+        monkeypatch.setattr(keyword_search, 'QMenu', ChooseTree)
+        browser._on_search_results_context_menu(QPoint())
+        deadline = time.monotonic() + 5
+        while not browser.search_layout_combo.isEnabled() and time.monotonic() < deadline:
+            app.processEvents()
+        app.processEvents()
+        assert browser.search_layout_combo.currentText() == 'Tree'
+        assert not nav.isVisibleTo(browser)
+        file_item = browser._search_file_items[name]
+        current = view.currentIndex()
+        assert browser.search_results_model.itemFromIndex(current) is file_item
+        assert view.isExpanded(current) and file_item.rowCount() >= 3
+        p = file_item.parent()
+        while p is not None:
+            assert view.isExpanded(browser.search_results_model.indexFromItem(p))
+            p = p.parent()
+    finally:
+        browser.zip_path = None
+        browser.close()

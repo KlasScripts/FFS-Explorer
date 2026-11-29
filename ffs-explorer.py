@@ -10784,6 +10784,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
     def _on_center_tab_changed(self, index):
         self._hex_source_toggle.setVisible(index == 3)
+        # Keyword Search's hit navigator belongs to that tab's selected row
+        self._hex_hit_nav.setVisible(
+            index == self._SEARCH_TAB_INDEX and bool(getattr(self, '_search_hit_nav', None)))
         # "Selected only" tree auto-switch — added 2026-09-26, direct
         # request: "when you go to the gallery it switches to this view
         # automatically and switch back in file browser." Media Browser

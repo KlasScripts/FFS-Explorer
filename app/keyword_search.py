@@ -2138,6 +2138,7 @@ class KeywordSearchMixin:
 
     def _on_search_row_selected(self):
         indexes = self.search_results_view.selectionModel().selectedRows(0)
+        self._update_search_hit_nav(None)
         if not indexes:
             # Nothing selected — including a fresh switch into this tab
             # when Search has never been used yet (see "Per-tab state on
@@ -2161,6 +2162,14 @@ class KeywordSearchMixin:
         stored_path = item.data(_STORED_PATH_ROLE)
         entry_path  = item.data(_ENTRY_PATH_ROLE)
 
+        self._open_search_hit_in_hex(path, offset, physical, stored_path, entry_path)
+        if self._search_flat_results and not self._search_names_results and physical:
+            self._update_search_hit_nav(item)
+
+    def _open_search_hit_in_hex(self, path, offset, physical, stored_path, entry_path):
+        """Show one hit in the hex view: a hit inside an unpacked archive
+        from that archive, a main-archive hit from the zip; one with no
+        offset (a name hit) only names the file in the status bar."""
         keyword = self.search_field.text().strip()
         if stored_path and entry_path and offset is not None:
             self.status_bar.showMessage(f'{path}  —  offset: {offset:,}')
@@ -2170,6 +2179,85 @@ class KeywordSearchMixin:
             self._open_hex_from_search(physical, path, offset, keyword)
         else:
             self.status_bar.showMessage(path)
+
+    # ── Hit navigator (Table layout) ─────────────────────────────────────────
+    #
+    # A Table row is one file and opens its first hit; the "Search hit k of
+    # N" bar above the hex view (HexViewerMixin._hex_hit_nav) steps through
+    # the file's other hits without going back to Tree (owner request,
+    # 2026-11-29). Each step opens a hit the way selecting its Tree row
+    # does (_search_hit_target gives the same values _search_hit_row puts
+    # on that row). Hits with nothing to show in hex (a name hit) are not
+    # counted.
+
+    @staticmethod
+    def _search_hit_target(hit: tuple):
+        """(offset, stored_path, entry_path) of one saved hit, as
+        _search_hit_row sets them on its row; offset None when there is
+        nothing to open."""
+        if len(hit) == 2:
+            offset, context = hit
+            if context.startswith(('[file name] ', '[folder name] ')):
+                offset = None
+            return offset, None, None
+        stored = hit[2] or None
+        return hit[0], stored, (hit[3] if stored else None)
+
+    def _search_openable_hits(self, filename: str) -> list:
+        hits = self._search_file_hits.get(filename) or []
+        target = self._search_hit_target
+        return [i for i, h in enumerate(hits) if target(h)[0] is not None]
+
+    def _update_search_hit_nav(self, item) -> None:
+        """Show the bar for the Table row *item* (its first hit just
+        opened), or hide it (None)."""
+        nav = getattr(self, '_hex_hit_nav', None)
+        if nav is None:
+            return
+        if item is None:
+            self._search_hit_nav = None
+            nav.setVisible(False)
+            return
+        filename = item.data(Qt.ItemDataRole.UserRole + 2)
+        openable = self._search_openable_hits(filename)
+        if not openable:
+            self._search_hit_nav = None
+            nav.setVisible(False)
+            return
+        self._search_hit_nav = {
+            'filename': filename, 'path': item.data(Qt.ItemDataRole.UserRole) or '',
+            'openable': openable, 'n_hits': len(self._search_file_hits.get(filename) or ()),
+            # the row opened hits[0]; not counted if it had nothing to open
+            'pos': 0 if openable[0] == 0 else -1,
+        }
+        self._show_search_hit_nav()
+
+    def _show_search_hit_nav(self) -> None:
+        nav = self._search_hit_nav
+        n, pos = len(nav['openable']), nav['pos']
+        self._hex_hit_label.setText(
+            f"Search hit {pos + 1:,} of {n:,}" if pos >= 0
+            else f"{n:,} search hit{'s' if n != 1 else ''} in this file")
+        self._hex_hit_prev.setEnabled(pos > 0)
+        self._hex_hit_next.setEnabled(pos < n - 1)
+        self._hex_hit_nav.setVisible(True)
+
+    def _on_hex_hit_nav(self, step: int) -> None:
+        nav = getattr(self, '_search_hit_nav', None)
+        if not nav:
+            return
+        hits = self._search_file_hits.get(nav['filename']) or []
+        if len(hits) != nav['n_hits']:          # more came in while the search runs
+            nav['openable'] = self._search_openable_hits(nav['filename'])
+            nav['n_hits'] = len(hits)
+        openable = nav['openable']
+        pos = max(0, min(len(openable) - 1, nav['pos'] + step))
+        if pos == nav['pos'] or not openable:
+            return
+        nav['pos'] = pos
+        offset, stored, entry = self._search_hit_target(hits[openable[pos]])
+        self._open_search_hit_in_hex(nav['path'], offset, nav['filename'], stored, entry)
+        self._show_search_hit_nav()
 
     # ── Tree helpers ──────────────────────────────────────────────────────────
 
@@ -2233,6 +2321,7 @@ class KeywordSearchMixin:
         flat = bool(self.search_layout_combo.currentData())
         if flat == self._search_flat_results:
             return
+        self._update_search_hit_nav(None)
         discovery = getattr(self, '_sql_discovery_worker', None)
         if (self._sql_interpret_workers or (discovery and discovery.isRunning())
                 or getattr(self, '_sql_prompt_pending', None)):
@@ -2494,6 +2583,9 @@ class KeywordSearchMixin:
         _search_file_items is cleared."""
         if not preserve_layouts:
             self._search_layout_cache.clear()
+        self._search_hit_nav = None
+        if getattr(self, '_hex_hit_nav', None) is not None:
+            self._hex_hit_nav.setVisible(False)
         self._search_file_hits: dict[str, list] = {}
         self._search_file_shown: dict[str, int] = {}
         self._search_file_page_end: dict[str, int] = {}
@@ -2612,8 +2704,9 @@ class KeywordSearchMixin:
             return
 
         if self._search_flat_results:
-            if jump_item is not None:
-                self._open_flat_search_result(jump_item)
+            # Table: double-click does nothing; "Show in File Browser" and
+            # "Show in Search Tree" are on the right-click menu (owner
+            # request, 2026-11-29)
             return
 
         if jump_item is not None and jump_item.data(self._SEARCH_MARKER_ROLE) == 'more':
@@ -2701,7 +2794,12 @@ class KeywordSearchMixin:
 
         menu   = QMenu(self)
         open_folder = self._search_names_results and path in self.folder_map
-        action = menu.addAction("Open Folder in File Browser" if open_folder else "Open Parent Folder")
+        tree_action = None
+        if self._search_flat_results:
+            action = menu.addAction("Show in File Browser")
+            tree_action = menu.addAction("Show in Search Tree")
+        else:
+            action = menu.addAction("Open Folder in File Browser" if open_folder else "Open Parent Folder")
         sql_action = None
         leveldb_action = None
         if leveldb_folder is not None:
@@ -2725,10 +2823,44 @@ class KeywordSearchMixin:
                 self._open_flat_search_result(item)
             else:
                 self._open_parent_folder_from_search(path, full_path)
+        elif tree_action is not None and chosen == tree_action:
+            self._show_in_search_tree(physical)
         elif sql_action is not None and chosen == sql_action:
             self._interpret_search_hit_as_sql(item)
         elif leveldb_action is not None and chosen == leveldb_action:
             self._show_leveldb_hit_in_browser(item)
+
+    def _show_in_search_tree(self, filename: str) -> None:
+        """Switch the results to Tree and open it at *filename*'s row
+        (its folders expanded, the row selected and its hits shown). The
+        Tree may be built in batches on its first switch: the row is opened
+        once it is in."""
+        combo = self.search_layout_combo
+        combo.setCurrentIndex(combo.findData(False))
+        if self._search_flat_results:
+            return            # the switch was refused (SQL interpretation running)
+
+        def reveal():
+            if self._search_flat_results:
+                return
+            item = self._search_file_items.get(filename)
+            if item is None:
+                return
+            view, model = self.search_results_view, self.search_results_model
+            parents, p = [], item.parent()
+            while p is not None:
+                parents.append(p)
+                p = p.parent()
+            for p in reversed(parents):
+                view.expand(model.indexFromItem(p))
+            index = model.indexFromItem(item)
+            view.setCurrentIndex(index)
+            view.expand(index)
+            view.scrollTo(index, QTreeView.ScrollHint.PositionAtCenter)
+        if combo.isEnabled():
+            reveal()
+        else:
+            self._after_hits_added(reveal)
 
     def _open_flat_search_result(self, item):
         path = self._search_row_ui_path(item)

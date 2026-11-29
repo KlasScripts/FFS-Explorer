@@ -231,10 +231,35 @@ class HexViewerMixin:
         toggle_layout.addWidget(self._hex_record_source_combo)
         self._hex_source_toggle.setVisible(False)
 
+        # Keyword Search's Table layout shows one row per file: this steps
+        # through that file's hits in the hex view (owner request,
+        # 2026-11-29). Shown and driven by KeywordSearchMixin
+        # (_update_search_hit_nav / _on_hex_hit_nav); hidden otherwise.
+        self._hex_hit_label = QLabel()
+        self._hex_hit_prev = QToolButton()
+        self._hex_hit_prev.setText("<")
+        self._hex_hit_prev.setToolTip("Previous search hit in this file")
+        self._hex_hit_next = QToolButton()
+        self._hex_hit_next.setText(">")
+        self._hex_hit_next.setToolTip("Next search hit in this file")
+        self._hex_hit_prev.clicked.connect(
+            lambda: getattr(self, '_on_hex_hit_nav', lambda _s: None)(-1))
+        self._hex_hit_next.clicked.connect(
+            lambda: getattr(self, '_on_hex_hit_nav', lambda _s: None)(1))
+        self._hex_hit_nav = QWidget()
+        nav_layout = QHBoxLayout(self._hex_hit_nav)
+        nav_layout.setContentsMargins(8, 0, 0, 0)
+        nav_layout.setSpacing(2)
+        nav_layout.addWidget(self._hex_hit_label)
+        nav_layout.addWidget(self._hex_hit_prev)
+        nav_layout.addWidget(self._hex_hit_next)
+        self._hex_hit_nav.setVisible(False)
+
         header_row = QWidget()
         header_row_layout = QHBoxLayout(header_row)
         header_row_layout.setContentsMargins(0, 0, 0, 0)
         header_row_layout.addWidget(section_label)
+        header_row_layout.addWidget(self._hex_hit_nav)
         header_row_layout.addStretch(1)
         header_row_layout.addWidget(self._hex_source_toggle)
 

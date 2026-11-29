@@ -394,3 +394,11 @@ are then turned into GitHub issues and deleted from the inbox. Use `gh`.
 - **Parser honesty:** a parser's `description`/`warning` states real
   limitations plainly.
 - **Qt UI and headless tests:** read `ASSUMPTIONS.md` §16 first.
+
+## Optional ground-truth checkpoints
+
+For release reviews and changes that can affect forensic results, use
+[GROUND_TRUTH_CHECKPOINTS.md](GROUND_TRUTH_CHECKPOINTS.md) to compare against
+independent expectations and a versioned prior run. Run these at milestones
+or for affected evidence paths. Keep the outputs outside the repository and
+reference the original evidence ZIPs in place.

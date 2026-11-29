@@ -3657,8 +3657,8 @@ def _sorted_order_in_slices(rows, steps):
 
 
 class LazySelectionModel(FileTableModel):
-    """The File Browser's recursive selection view (PROTOTYPE, 2026-11-28,
-    the default since 2026-11-29; FFS_LAZY_SELECTION=0 turns it off): holds the selected paths and a list
+    """The File Browser's recursive selection view (2026-11-28; the only
+    one since 2026-11-29): holds the selected paths and a list
     of row numbers, not the rows. A row is built
     (FastZipBrowser._build_entry_row, the same as FileTableModel's) when
     it is drawn or read, and kept. Sorting and filtering run in slices
@@ -3883,9 +3883,9 @@ class LazySelectionModel(FileTableModel):
                 no_data = [i for i in no_data
                            if _NO_DATA_VALUES.issuperset(map(str, map(itemgetter(i), cells)))]
                 if (lo // (_SLICE // 4)) % 16 == 15:
-                    # the built rows out of later garbage-collection passes,
-                    # as _rebuild_file_view_from_checked does: a young pass
-                    # over them took up to 72 ms (1.25 million rows)
+                    # the built rows out of later garbage-collection passes
+                    # (start_loading unfreezes): a young pass over them took
+                    # up to 72 ms (1.25 million rows)
                     gc.freeze()
                 yield
             gc.freeze()
@@ -12451,229 +12451,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 child.setCheckState(state)
             self._cascade_check(child, state)
 
-    def _rebuild_file_view_from_checked(self, preserve_filter: bool = False, select_path: str | None = None):
-        # The lazy view is the default since 2026-11-29 (owner);
-        # FFS_LAZY_SELECTION=0 brings back the one below, kept as the
-        # reference it is checked against.
-        if os.environ.get('FFS_LAZY_SELECTION', '1') != '0':
-            return self._rebuild_file_view_lazy(preserve_filter, select_path)
-        checked = set(self._checked_folders)   # copy — set may change while batches run
-        # Individually-ticked files whose own containing folder ISN'T
-        # itself a checked folder — added 2026-10-02 alongside the
-        # folder-checkbox 2/3-click cycle, whose first click ("half")
-        # ticks ONLY a folder's own direct files into _checked_files
-        # rather than the folder itself (_advance_folder_tick_state).
-        # Without this, a half-ticked folder's own files were a real,
-        # confirmed gap: completely invisible in this aggregate view,
-        # since the loop below only ever walked _checked_folders.
-        # Excluding a file already covered by its OWN checked folder
-        # avoids a duplicate row once that folder gets fully ticked too.
-        extra_files = [   # sorted with the folders, below (_sort_lists_then)
-            f for f in self._checked_files
-            if (f.rsplit('/', 1)[0] if '/' in f else '') not in checked]
-        self._view_path = ""
-        self._view_is_recursive = bool(checked or extra_files)
-        self._view_folder_recursive = False
-        if checked or extra_files:
-            self.tree_view.clearSelection()
-            self.tree_view.setCurrentIndex(QModelIndex())
-
-        # Capture filter state before swapping models (new model has no filter).
-        if preserve_filter:
-            _filter_args = self._current_filter_args()
-        else:
-            _filter_args = None
-
-        # Swap in an empty model immediately so the checkbox tick feels instant
-        # Photo columns are included when any checked folder OR extra
-        # file's own parent sits under the Media partition (DCIM,
-        # PhotoData, …) and photo metadata is loaded.
-        has_photos = bool(self._photo_index) and (
-            any(self._photo_key(f) for f in checked)
-            or any(self._photo_key(f.rsplit('/', 1)[0] if '/' in f else '')
-                   for f in extra_files))
-        has_exif = bool(self._media_exif)
-        has_links = bool(self._attachment_links)
-        has_inode = self._inode_col_available()
-        has_link_count = self._has_link_count_data
-        has_dup = bool(self._duplicate_files or getattr(self, '_possible_duplicates', None))
-        headers = (self.file_headers + (_PHOTO_HEADERS if has_photos else [])
-                  + (_EXIF_HEADERS if has_exif else [])
-                  + ([_LINKED_REPORT_HEADER] if has_links else [])
-                  + ([_INODE_HEADER] if has_inode else [])
-                  + ([_LINK_COUNT_HEADER] if has_link_count else [])
-                  + [_META_COL_HEADERS[k] for k in self._meta_col_keys]
-                  + ([_DUPLICATE_COUNT_HEADER, _MD5_HEADER] if has_dup else []))
-        self._set_file_model(FileTableModel(headers))
-        # Captured AFTER _set_file_model, which now ALSO bumps _load_gen
-        # unconditionally (added 2026-10-03 — see that method's own
-        # comment for the real duplicate-row bug this fixes) — capturing
-        # here means this rebuild's own in-flight batches correctly
-        # stay valid despite this call's own bump, while any call made
-        # to _set_file_model AFTER this point (e.g. _show_bookmark_group
-        # swapping in its own, different model moments later) still
-        # correctly invalidates them.
-        my_gen = self._load_gen
-        # _update_filter_columns resets the type selection — restore it when
-        # the filter should survive the rebuild.
-        _type_sel   = self._type_filter_selected
-        _type_label = self.filter_type_btn.text()
-        self._update_filter_columns(headers)
-        if preserve_filter:
-            self._type_filter_selected = _type_sel
-            self.filter_type_btn.setText(_type_label)
-
-        if not checked and not extra_files:
-            # Fall back to showing the currently highlighted folder, if any
-            idx = self.tree_view.currentIndex()
-            if idx.isValid():
-                self.on_folder_selected(idx)
-            else:
-                self.table_status_label.setText("0 items")
-                self.status_bar.showMessage("No folders selected")
-            return
-
-        folders = list(checked)      # sorted before the first batch
-        total_folders = len(folders)
-        total_extra = len(extra_files)
-        state = {'idx': 0, 'extra_idx': 0, 'count': 0, 'children': None, 'child_idx': 0,
-                 'shown_at': 0.0}
-        self.table_status_label.setText("0 items  (loading…)")
-        self.status_bar.showMessage(f"Loading…  0 files  (0 of {total_folders} folders)")
-
-        def _process_batch():
-            if my_gen != self._load_gen:
-                self.file_view.setUpdatesEnabled(True)
-                return  # superseded by a newer rebuild — stop silently
-
-            # Process as many folders as fit within ~16 ms (one frame budget)
-            deadline = time.monotonic() + FRAME_BUDGET_SECS
-            batch_rows = []
-
-            while state['idx'] < total_folders:
-                folder = folders[state['idx']]
-                # The deadline is checked per file, and a big folder carries
-                # on in the next batch: checked per folder, one folder with
-                # tens of thousands of files froze the window 1.6 s
-                # (2026-11-21).
-                if state['children'] is None:
-                    state['children'] = self.folder_map.get(folder, [])
-                    state['child_idx'] = 0
-                children = state['children']
-                disp_parent = self._display_path(folder)
-                cut = False
-                while state['child_idx'] < len(children):
-                    child = children[state['child_idx']]
-                    state['child_idx'] += 1
-                    row = self._build_entry_row(child, display_parent=disp_parent,
-                                                photo_cols=has_photos, exif_cols=has_exif, link_cols=has_links,
-                                                inode_cols=has_inode, link_count_cols=has_link_count,
-                                                dup_cols=has_dup, hash_keys=self._meta_col_keys)
-                    if row is not None:
-                        batch_rows.append(row)
-                        state['count'] += 1
-                    if (state['child_idx'] & 63) == 0 and time.monotonic() >= deadline:
-                        cut = True
-                        break
-                if cut and state['child_idx'] < len(children):
-                    break  # yield back; this folder carries on next batch
-                state['idx'] += 1
-                state['children'] = None
-                if time.monotonic() >= deadline:
-                    break  # yield back to the event loop
-            else:
-                # Folders exhausted within this frame's own budget — fall
-                # straight into the (usually much smaller) extra-files
-                # phase in the SAME call, still respecting the deadline.
-                # Python's while/else only runs this when the folders
-                # loop above finished normally (no break), so a deadline
-                # cutoff mid-folders correctly postpones this to the
-                # next batch instead.
-                while state['extra_idx'] < total_extra:
-                    f = extra_files[state['extra_idx']]
-                    state['extra_idx'] += 1
-                    parent = f.rsplit('/', 1)[0] if '/' in f else ''
-                    disp_parent = self._display_path(parent)
-                    row = self._build_entry_row(f, display_parent=disp_parent,
-                                                photo_cols=has_photos, exif_cols=has_exif, link_cols=has_links,
-                                                inode_cols=has_inode, link_count_cols=has_link_count,
-                                                dup_cols=has_dup, hash_keys=self._meta_col_keys)
-                    if row is not None:
-                        batch_rows.append(row)
-                        state['count'] += 1
-                    if time.monotonic() >= deadline:
-                        break
-
-            # The table is redrawn at most twice a second while it fills:
-            # redrawing it, its scrollbar and the status texts after every
-            # 16 ms batch made filling 1.56 million rows take minutes in the
-            # app against under a minute without (2026-11-21). The window
-            # still handles input between batches.
-            more = state['idx'] < total_folders or state['extra_idx'] < total_extra
-            now = time.monotonic()
-            show = not more or now - state['shown_at'] >= 0.5
-            self.file_view.setUpdatesEnabled(show)
-            self.file_model.append_rows_batch(batch_rows)
-            # Keep the rows built so far out of later garbage-collection
-            # passes: each full pass rescanned every row, growing with the
-            # table (root tick on IOS17: 140-414 ms passes, each a frozen
-            # window). gc.freeze() is O(1); start_loading unfreezes.
-            gc.freeze()
-            if show:
-                state['shown_at'] = now
-                self.status_bar.showMessage(
-                    f"Loading…  {state['count']:,} files  "
-                    f"({state['idx']} of {total_folders} folders)")
-                self.table_status_label.setText(f"{state['count']:,} items  (loading…)")
-
-            if more:
-                QTimer.singleShot(0, _process_batch)
-            else:
-                self.file_view.resizeColumnsToContents()
-                if select_path and (self._active_preset_name or
-                                    (_filter_args is not None and self._filter_is_active(_filter_args))):
-                    _model = self.file_model
-                    def _on_filter_done_select(*_):
-                        _model.filter_done.disconnect(_on_filter_done_select)
-                        self._select_file_by_path(select_path)
-                    _model.filter_done.connect(_on_filter_done_select)
-                if not self._apply_active_filter(_filter_args) and select_path:
-                    self._select_file_by_path(select_path)
-                self._apply_column_visibility()   # now that every row is in
-                self._refresh_table_status()
-                extra_note = f" + {total_extra:,} individually-ticked file(s)" if total_extra else ""
-                self.status_bar.showMessage(
-                    f"{state['count']:,} files from {total_folders:,} "
-                    f"selected folder(s){extra_note}")
-                # Skip while an "Embedded Media"/"User Media" alternate
-                # view is active — added 2026-10-03, a real bug found
-                # once "User Media" became a bookmark-panel entry that
-                # switches this tab on before populating it: this
-                # aggregate rebuild's own completion routinely finishes
-                # a moment AFTER an alternate view was just shown
-                # (either from this SAME action's own folder-ticking
-                # side effect, or any other tick that happens to land
-                # while one is active), and _load_media_from_file_model
-                # unconditionally EXITS whichever alternate view is
-                # showing (see its own docstring) — silently reverting
-                # to the plain current-folder grid moments later.
-                # Genuinely picking an ordinary folder is still the only
-                # way to exit either view, via on_folder_selected/
-                # _load_media_from_file_model's own direct call sites,
-                # unaffected by this guard.
-                if (self.center_tabs.currentIndex() == 1
-                        and not (self._media_showing_embedded or self._media_showing_user_only)):
-                    self._load_media_from_file_model()
-
-        self._sort_lists_then((folders, extra_files), my_gen, _process_batch)
-
     # The first page of a recursive view is shown at this many paths.
     _LAZY_FIRST_PAGE = 2000
 
     def _selection_paths(self, folders, extra_files, first_page=None, path_flag=None):
         """Generator (run by _run_in_slices) returning every path the
-        recursive view shows, in the order _rebuild_file_view_from_checked
-        adds them: each ticked folder's children (folders sorted), then the
+        recursive view shows, in its order before any sort: each ticked
+        folder's children (folders sorted), then the
         individually ticked files, less what _build_entry_row hides
         (_classify_entry's skip), as (paths, is_folder list, media flag
         list); the flags from path_flag(path, is_folder), or None.
@@ -12727,11 +12511,19 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             yield
         return out, dirs, (flags if path_flag is not None else None)
 
-    def _rebuild_file_view_lazy(self, preserve_filter: bool = False, select_path: str | None = None):
-        """The recursive view, the default (FFS_LAZY_SELECTION=0 for the old one):
-        the selected paths are listed on _BG_POOL, a first page shown at
+    def _rebuild_file_view_from_checked(self, preserve_filter: bool = False, select_path: str | None = None):
+        """The File Browser's view of every ticked folder's files plus the
+        files ticked on their own. The selected paths are listed in slices
+        on the window thread (_selection_paths), a first page shown at
         once, and rows built as drawn (LazySelectionModel); a sort, filter
-        or preset covers every selected path, not the rows loaded so far."""
+        or preset covers every selected path, not the rows loaded so far.
+
+        Replaced the batch loader that built a row for every file before
+        sort, filter or export could see it all (2026-11-29, owner): on a
+        1.25 million file tick, every file in 13.8 -> 3.8 s, results
+        identical. A file ticked on its own whose folder is not ticked is
+        listed after the folders (a folder's half tick puts its own files
+        in _checked_files); one whose folder is ticked is not listed twice."""
         checked = set(self._checked_folders)
         extra_files = [f for f in self._checked_files
                        if (f.rsplit('/', 1)[0] if '/' in f else '') not in checked]
@@ -12833,33 +12625,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         flag_key = getattr(model, '_path_flag_key', None)
         _run_in_slices(self._selection_paths(checked, extra_files, first_page, model._path_flag),
                        alive, finish)
-
-    # Below this many paths the tick lists are sorted at once.
-    _BACKGROUND_PATH_SORT_MIN = 20000
-
-    def _sort_lists_then(self, lists, gen: int, then) -> None:
-        """Sort each list in *lists* in place, then call *then* (unless a
-        newer view replaced this one, _load_gen != *gen*). Many paths are
-        sorted on a background thread (_sorted_chunked): sorting the
-        475,533 folders of a ticked root held the window 0.4-1.2 s
-        (2026-11-21). The order is the same as list.sort."""
-        if sum(len(l) for l in lists) < self._BACKGROUND_PATH_SORT_MIN:
-            for l in lists:
-                l.sort()
-            QTimer.singleShot(0, then)
-            return
-        fut = _BG_POOL.submit(lambda: [_sorted_chunked(l) for l in lists])
-
-        def poll():
-            if gen != self._load_gen:
-                return
-            if not fut.done():
-                QTimer.singleShot(30, poll)
-                return
-            for l, done in zip(lists, fut.result()):
-                l[:] = done
-            then()
-        QTimer.singleShot(30, poll)
 
     def show_table_context_menu(self, point):
         index = self.file_view.indexAt(point)

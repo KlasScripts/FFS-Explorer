@@ -153,7 +153,6 @@ def test_processing_refresh_keeps_lazy_selection_sort_and_type_filter(monkeypatc
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
-    monkeypatch.setenv('FFS_LAZY_SELECTION', '1')
     m = _main()
     app = QApplication.instance()
     window = m.FastZipBrowser()

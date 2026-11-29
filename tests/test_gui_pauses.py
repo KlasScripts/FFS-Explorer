@@ -600,43 +600,6 @@ def test_background_file_sort_gives_the_same_order():
     assert model._all_rows == sorted(want, key=key)
 
 
-def test_ticked_folders_sorted_in_the_background_same_order():
-    """Ticking the root sorted its 475,533 folders on the window thread
-    (0.4-1.2 s, 2026-11-21). They are sorted in the background now, in
-    exactly sorted()'s order, and a view replaced meanwhile never fills."""
-    import random
-    import time as _t
-    from PySide6.QtCore import QCoreApplication
-    from PySide6.QtWidgets import QApplication
-    app = QApplication.instance() or QApplication([])
-    m = _main_module()
-    rnd = random.Random(11)
-    parts = ['a', 'a-b', 'a b', 'A', 'é', 'z', '_x', 'a.b', '0']
-    paths = list({'/'.join(rnd.choice(parts) + str(rnd.randrange(30))
-                           for _ in range(rnd.randint(1, 5))) for _ in range(130_000)})
-    assert m._sorted_chunked(list(paths)) == sorted(paths)
-    assert m._sorted_chunked([]) == []
-
-    win = m.FastZipBrowser.__new__(m.FastZipBrowser)
-    for gen_after, should_run in ((1, True), (2, False)):
-        win._load_gen = 1
-        folders, extra = list(paths), list(paths[:500])
-        ran = []
-        t = _t.perf_counter()
-        m.FastZipBrowser._sort_lists_then(win, (folders, extra), 1, lambda: ran.append(1))
-        assert _t.perf_counter() - t < 0.2              # the window is not held
-        win._load_gen = gen_after                       # 2: a newer view replaced it
-        deadline = _t.monotonic() + 30
-        while _t.monotonic() < deadline and not ran:
-            QCoreApplication.processEvents()
-            _t.sleep(0.01)
-            if not should_run and _t.monotonic() > deadline - 25:
-                break
-        assert bool(ran) == should_run
-        if should_run:
-            assert folders == sorted(paths) and extra == sorted(paths[:500])
-
-
 def test_root_descendants_of_a_big_case_are_every_folder():
     """Ticking the root of a case with over 5000 folders takes every folder
     name with no walk (0.13-0.35 s of child-list reads on 475,233

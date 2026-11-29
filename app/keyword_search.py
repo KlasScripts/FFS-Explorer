@@ -1,12 +1,14 @@
 """keyword_search.py — keyword search worker, dialogs, and FastZipBrowser mixin."""
 
 import os
+import re
 import sqlite3
 import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from functools import lru_cache
 from itertools import batched
 
 import msgpack
@@ -108,8 +110,41 @@ def _decode_search_key(db_key: str) -> tuple:
         term, scope_label = db_key.split(_SCOPE_SEP, 1)
         return term, scope_label
     return db_key, 'all files'
+
+
+@lru_cache(maxsize=32)
+def _marked_keyword(term: str):
+    alternatives = '|'.join(map(re.escape, keyword_scan.keyword_forms(term)))
+    return re.compile(r'\[(' + alternatives + r')\]', re.IGNORECASE)
+
+
+def _display_search_context(context: str, term: str):
+    """Return display text and the span of the marked hit in that text."""
+    if not term:
+        return context, None
+    start = 0
+    if context.startswith(('[file name] ', '[folder name] ', '[metadata: ', '[compressed PNG text ')):
+        start = context.find('] ') + 2
+    elif context.startswith('base64: '):
+        start = len('base64: ')
+    elif context.startswith('phone number, '):
+        label, _, _ = context.partition(': ')
+        start = len(label) + 2
+
+    hits = list(_marked_keyword(term).finditer(context, start))
+    if context.startswith('phone number, '):
+        pattern = next((rx for rx, label, _ in keyword_scan.make_phone_patterns(term)
+                        if context.startswith(label + ': ')), None)
+        if pattern is not None:
+            hits.extend(m for m in re.compile(r'\[([^\[\]]+)\]').finditer(context, start)
+                        if pattern.fullmatch(m[1].encode('utf-8', 'replace')))
+    if not hits:
+        return context, None
+    hit = min(hits, key=lambda m: abs(m.start() + m.end() - (start + len(context))))
+    a, b = hit.span()
+    return context[:a] + hit[1] + context[b:], (a, b - 2)
 from PySide6.QtWidgets import (
-    QWidget, QLabel, QLineEdit, QPushButton, QComboBox, QCheckBox,
+    QWidget, QLabel, QLineEdit, QPushButton, QComboBox,
     QVBoxLayout, QHBoxLayout, QTreeView, QTableWidget, QTableWidgetItem,
     QDialog, QProgressBar, QMessageBox,
     QPlainTextEdit, QMenu,
@@ -118,7 +153,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import (
     QStandardItemModel, QStandardItem, QFontDatabase, QColor,
 )
-from PySide6.QtCore import Qt, QThread, Signal, QTimer
+from PySide6.QtCore import QItemSelectionModel, QPoint, QSortFilterProxyModel, Qt, QThread, Signal, QTimer
 
 # Role holding (script_name, report_rowid) on the "Jump to this row in the
 # report" child item _on_sql_hit_interpreted appends for a 'report'-kind
@@ -261,9 +296,17 @@ class SearchIndexWorker(QThread):
 _ANDROID_APP_CODE = frozenset({'.apk', '.so', '.odex', '.vdex', '.art', '.oat', '.dm', '.staged'})
 
 
+def _is_app_user_path(path: str) -> bool:
+    wrapped = '/' + path.strip('/') + '/'
+    return any(part in wrapped for part in (
+        '/mobile/Containers/Data/', '/mobile/Containers/Shared/',
+        '/data/data/', '/data/user/', '/data/user_de/',
+    ))
+
+
 def app_install_skip(adapter):
     """callable(zip name) -> True for a file of an app's own install, which
-    "Skip app install folders" leaves out of an all-files search
+    "All User Data" leaves out of an archive search
     (2026-11-22): on iOS only what is inside an app's .app bundle
     (containers/Bundle/Application/<GUID>/<name>.app/...: the developer's
     code and resources; the iTunesMetadata.plist beside it, which can name
@@ -278,7 +321,7 @@ def app_install_skip(adapter):
         n = zip_name.lstrip('/')
         if n.startswith(ios_pre):
             rest = n[len(ios_pre):].split('/', 2)
-            return len(rest) == 3 and rest[1].endswith('.app')
+            return len(rest) >= 2 and rest[1].endswith('.app')
         if n.startswith(and_pre):
             return _ext(n.rsplit('/', 1)[-1]).lower() in _ANDROID_APP_CODE
         return False
@@ -393,7 +436,7 @@ class KeywordSearchWorker(QThread):
             full_entries = self._build_entries()
             self.entries = full_entries
             if self._scope == "app_data":
-                entries = [e for e in full_entries if "mobile/Containers" in e[0] or "data/data" in e[0]]
+                entries = [e for e in full_entries if _is_app_user_path(e[0])]
             elif self._exclude_prefixes or self._exclude_entry:
                 skip = self._exclude_entry
                 entries = [e for e in full_entries
@@ -616,6 +659,7 @@ class KeywordSearchWorker(QThread):
             yield 1, ([(entry[0], entry_results)] if entry_results else [])
 
 
+@lru_cache(maxsize=32)
 def name_matches(keyword: str):
     """callable(name) -> the matched span (start, end) in *name*, or None:
     the keyword in any of its spellings (keyword_scan.keyword_forms: case,
@@ -638,22 +682,50 @@ def name_matches(keyword: str):
     return match
 
 
+def _match_name_or_path(path, match, full_path, display_path=None):
+    """Return the matching path spelling and the highlight span within it."""
+    start = 0 if full_path else path.rfind('/') + 1
+    text = path[start:].replace('\\', '/') if full_path else path[start:]
+    span = match(text) if text else None
+    if span is not None:
+        return path, (start + span[0], start + span[1])
+    if display_path is not None:
+        alias = display_path(path)
+        if alias != path:
+            return _match_name_or_path(alias, match, full_path)
+    return path, None
+
+
 class NameSearchWorker(QThread):
     """Keyword Search over file and folder NAMES (2026-11-22): the last part
     of every path in the search's scope, files and folders, including
     unpacked archives and carved media (in the file list). A folder that
-    matches is one hit, not one per file inside it. Results as the main
+    matches by name is one hit. In Names & Paths, a query containing a
+    slash in either direction searches partial paths. Results as the main
     worker's: (zip name, [(0, '[file name] ...' / '[folder name] ...')])."""
 
     results_found = Signal(str, list)
     finished      = Signal(int)
 
-    def __init__(self, keyword: str, files, folders, resolve, skip_entry=None, parent=None):
+    def __init__(self, keyword: str, files, folders, resolve, skip_entry=None, parent=None,
+                 *, include_path=None, full_path=False, is_folder=None, display_path=None):
         super().__init__(parent)
+        if full_path:
+            keyword = keyword.replace('\\', '/')
         self._match = name_matches(keyword)
         self._files, self._folders = files, folders
         self._resolve, self._skip = resolve, skip_entry
+        self._include = include_path
+        self._full_path = full_path and '/' in keyword
+        self._is_folder = is_folder
+        self._display_path = display_path
         self._stop = threading.Event()
+        self.visited = 0
+        self.total = len(files) + len(folders)
+
+    @property
+    def was_stopped(self):
+        return self._stop.is_set()
 
     def stop(self):
         self._stop.set()
@@ -665,15 +737,22 @@ class NameSearchWorker(QThread):
             for i, ui_path in enumerate(paths):
                 if not (i & 0x3FFF) and self._stop.is_set():
                     break
-                name = ui_path.rsplit('/', 1)[-1]
-                span = self._match(name) if name else None
+                self.visited += 1
+                matched_path, span = _match_name_or_path(
+                    ui_path, self._match, self._full_path, self._display_path)
                 if span is None:
+                    continue
+                if self._include is not None and not self._include(ui_path):
+                    continue
+                if label == 'file name' and self._is_folder is not None and self._is_folder(ui_path):
                     continue
                 zip_name = self._resolve(ui_path)
                 if self._skip and self._skip(zip_name):
                     continue
                 a, b = span
-                batch.append((zip_name, [(0, f'[{label}] {name[:a]}[{name[a:b]}]{name[b:]}')]))
+                start = 0 if self._full_path else matched_path.rfind('/') + 1
+                context = f'[{label}] {matched_path[start:a]}[{matched_path[a:b]}]{matched_path[b:]}'
+                batch.append((zip_name, [(0, context)]))
                 hits += 1
                 if len(batch) >= 200:
                     for n, h in batch:
@@ -792,11 +871,13 @@ class LevelDbSearchWorker(QThread):
 
     _CTX_CHARS = 40
 
-    def __init__(self, case_dir: str, keyword: str, path_prefix: str | None = None, parent=None):
+    def __init__(self, case_dir: str, keyword: str, path_prefix: str | None = None, parent=None,
+                 *, include_path=None):
         super().__init__(parent)
         self._case_dir   = case_dir
         self._keyword    = keyword
         self._path_prefix = path_prefix   # e.g. 'data/data/' for the App Data scope
+        self._include_path = include_path
         self._stop       = threading.Event()
 
     def stop(self):
@@ -843,6 +924,8 @@ class LevelDbSearchWorker(QThread):
         finally:
             db.close()
 
+        if self._include_path is not None:
+            rows = [row for row in rows if self._include_path(row[0])]
         total = len(rows)
         self.progress.emit(0, total)
         term_lower = self._keyword.lower()
@@ -1543,6 +1626,8 @@ class SearchProgressDialog(QDialog):
                 f"hits in {hits:,} file{'s' if hits != 1 else ''} so far")
 
     def mark_finished(self, n_files: int, total_hits: int):
+        if self._bar.maximum() == 0:
+            self._bar.setRange(0, 1)
         self._bar.setValue(self._bar.maximum())
         self._progress_label.setText(
             f"Complete — {total_hits:,} hit{'s' if total_hits != 1 else ''} "
@@ -1551,6 +1636,9 @@ class SearchProgressDialog(QDialog):
 
     def mark_interrupted(self, n_files: int):
         self._interrupted = True
+        if self._bar.maximum() == 0:
+            self._bar.setRange(0, 1)
+            self._bar.setValue(0)
         self._progress_label.setText(
             f"Partial search — interrupted  "
             f"({n_files:,} file{'s' if n_files != 1 else ''} with hits)")
@@ -1623,6 +1711,9 @@ class KeywordSearchMixin:
         self._search_incomplete_files: tuple[int,int] = (0, 0)  # (done, total)
         self._search_folder_items: dict[str, QStandardItem] = {}
         self._search_file_items:   dict[str, QStandardItem] = {}
+        self._search_flat_results = False
+        self._search_names_results = False
+        self._search_layout_cache = {}
         self._search_reset_hit_store()
         self._recent_searches: list = []
         self._current_scope_ui_paths: list | None = None
@@ -1648,43 +1739,25 @@ class KeywordSearchMixin:
         self.search_stop_btn = QPushButton("Stop")
         self.search_stop_btn.setFixedWidth(60)
         self.search_stop_btn.setEnabled(False)
-        self.search_stop_btn.clicked.connect(self._stop_keyword_search)
+        self.search_stop_btn.clicked.connect(self._cancel_keyword_search)
         self.search_status = QLabel("No search running")
         self.search_scope_combo = QComboBox()
         self.search_scope_combo.setMinimumWidth(160)
         self._refresh_search_scope_combo()
-        self.search_b64_check = QCheckBox("Base64")
-        self.search_b64_check.setChecked(True)
-        self.search_b64_check.setToolTip(
-            "Also find the keyword inside base64-encoded text (JSON values, "
-            "tokens, cookies, settings). Each match is decoded to confirm it.\n"
-            "Keywords of 4+ characters; not base64 of UTF-16 or compressed data.\n"
-            "Makes the search slower: up to about twice as long on a fast disk.")
+        self.search_mode_combo = QComboBox()
+        self.search_mode_combo.addItem("Keyword", userData="keyword")
+        self.search_mode_combo.addItem("Names & Paths", userData="names")
+        self.search_mode_combo.setToolTip(
+            "Keyword searches file contents and names. Names & Paths looks up files "
+            "and folders without reading their contents. Use either / or \\ for a partial path.")
+        self.search_mode_combo.currentIndexChanged.connect(self._on_search_mode_changed)
         search_ctrl.addWidget(QLabel("Recent:"))
         search_ctrl.addWidget(self.search_recent_combo)
         search_ctrl.addSpacing(8)
         search_ctrl.addWidget(QLabel("Search:"))
         search_ctrl.addWidget(self.search_field, 1)
+        search_ctrl.addWidget(self.search_mode_combo)
         search_ctrl.addWidget(self.search_scope_combo)
-        search_ctrl.addWidget(self.search_b64_check)
-        self.search_media_check = QCheckBox("Media: metadata only")
-        self.search_media_check.setChecked(True)
-        self.search_media_check.setToolTip(
-            "Search pictures and videos by the metadata Process Case saved for them (every EXIF\n"
-            "field, XMP, IPTC, comments, PNG text incl. compressed prompts, C2PA, video tags)\n"
-            "instead of their contents; data after a picture's end is still searched. Files\n"
-            "without saved metadata are searched at their first and last 256 KB.\n"
-            "Untick to search every byte of every file.")
-        search_ctrl.addWidget(self.search_media_check)
-        self.search_skip_apps_check = QCheckBox("Skip app install folders")
-        self.search_skip_apps_check.setChecked(True)
-        self.search_skip_apps_check.setToolTip(
-            "In an all-files search, leave out the installed apps' own code and bundled files:" + chr(10)
-            + "what is inside each iOS .app bundle, and Android's app code under data/app (APKs," + chr(10)
-            + "libraries, compiled code). That is the developer's, not the user's: about a quarter" + chr(10)
-            + "to a third of a phone's data. Every data folder, the user's own folders, files" + chr(10)
-            + "unpacked from archives and the small files beside the apps are still searched.")
-        search_ctrl.addWidget(self.search_skip_apps_check)
         search_ctrl.addWidget(self.search_btn)
         search_ctrl.addWidget(self.search_stop_btn)
         self._incomplete_banner = QLabel()
@@ -1704,13 +1777,17 @@ class KeywordSearchMixin:
         self._search_scope_files_btn.setVisible(False)
         self._search_scope_files_btn.clicked.connect(self._show_search_scope_files_dialog)
         status_row.addWidget(self._search_scope_files_btn)
+        self.search_layout_combo = QComboBox()
+        self.search_layout_combo.addItem("Tree", userData=False)
+        self.search_layout_combo.addItem("Table", userData=True)
+        self.search_layout_combo.setToolTip("Search results layout")
+        self.search_layout_combo.currentIndexChanged.connect(self._on_search_layout_changed)
+        status_row.addWidget(self.search_layout_combo)
         search_tab_layout.addLayout(status_row)
 
         search_tab_layout.addWidget(self._incomplete_banner)
 
         self.search_results_model = QStandardItemModel()
-        self.search_results_model.setHorizontalHeaderLabels(
-            ["Name", "Hits", "Context", "Offset"])
         # Bumped every time the results model is cleared (a new search, a
         # recent-search reload, ...) -- guards SqlHitInterpretWorker's
         # completion handler against mutating a QStandardItem whose
@@ -1721,7 +1798,10 @@ class KeywordSearchMixin:
         self._search_generation = 0
         self._sql_interpret_workers = {}  # keep QThread refs alive while running
         self.search_results_view = QTreeView()
-        self.search_results_view.setModel(self.search_results_model)
+        self._search_flat_proxy = QSortFilterProxyModel(self.search_results_view)
+        self._search_flat_proxy.setSourceModel(self.search_results_model)
+        self._search_flat_proxy.setFilterKeyColumn(1)
+        self._search_flat_proxy.setSortCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.search_results_view.setEditTriggers(QTreeView.EditTrigger.NoEditTriggers)
         self.search_results_view.setSelectionBehavior(QTreeView.SelectionBehavior.SelectRows)
         self.search_results_view.setAlternatingRowColors(True)
@@ -1729,17 +1809,13 @@ class KeywordSearchMixin:
         _row_h = self.search_results_view.fontMetrics().height() + 8
         self.search_results_view.setStyleSheet(
             f"QTreeView::item {{ height: {_row_h}px; }}")
-        hdr = self.search_results_view.header()
-        hdr.setStretchLastSection(False)
-        hdr.resizeSection(0, 220)
-        hdr.resizeSection(1, 50)
-        hdr.resizeSection(3, 90)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        hdr.resizeSection(2, 300)
-        self.search_results_view.selectionModel().selectionChanged.connect(
-            self._on_search_row_selected)
+        self._set_search_results_layout(False)
+        header = self.search_results_view.header()
+        header.sectionClicked.connect(self._on_search_header_clicked)
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._on_search_header_context_menu)
         self._search_context_delegate = HighlightDelegate(
-            lambda: self.search_field.text().strip(), column=2)
+            lambda: self.search_field.text().strip(), column=2, span_role=Qt.ItemDataRole.UserRole)
         self.search_results_view.setItemDelegate(self._search_context_delegate)
         self.search_results_view.expanded.connect(self._on_search_tree_expanded)
         self.search_results_view.setExpandsOnDoubleClick(False)
@@ -1755,6 +1831,10 @@ class KeywordSearchMixin:
 
     # ── Scope combo ──────────────────────────────────────────────────────────
 
+    def _on_search_mode_changed(self, _index):
+        scope = 'all' if self.search_mode_combo.currentData() == 'names' else 'user_data'
+        self.search_scope_combo.setCurrentIndex(self.search_scope_combo.findData(scope))
+
     def _refresh_search_scope_combo(self, groups=None):
         """Rebuild the scope dropdown: fixed options + current bookmark groups.
 
@@ -1763,15 +1843,15 @@ class KeywordSearchMixin:
         prev = self.search_scope_combo.currentData()
         self.search_scope_combo.blockSignals(True)
         self.search_scope_combo.clear()
-        self.search_scope_combo.addItem("All Files",      userData="all")
-        self.search_scope_combo.addItem("App Data",       userData="app_data")
-        self.search_scope_combo.addItem("Selected Files", userData="selected")
+        self.search_scope_combo.addItem("All User Data", userData="user_data")
+        self.search_scope_combo.addItem("App User Data", userData="app_data")
+        self.search_scope_combo.addItem("All Data", userData="all")
+        self.search_scope_combo.addItem("Selected Data", userData="selected")
         self.search_scope_combo.setToolTip(
-            "All Files      — search every stored file in the archive\n"
-            "App Data       — search only files under mobile/Containers (iOS) or data/data (Android)\n"
-            "Selected Files — search only currently selected files/folders\n"
-            "BM: <group>    — search only files in that bookmark group"
-        )
+            "All User Data excludes app installation files. App User Data searches app data folders. "
+            "Both use saved media metadata or a limited read of media files. "
+            "All Data includes app installation files and searches full media contents. "
+            "Selected Data and bookmark groups search the files in that scope.")
         if groups is None:
             groups = []
             if getattr(self, '_case_dir', None):
@@ -1846,19 +1926,22 @@ class KeywordSearchMixin:
                     if e[0].lstrip('/') in physical_names]
         return filtered, scoped_nested
 
-    def _resolve_search_scope(self, scope) -> tuple:
+    def _resolve_search_scope(self, scope, *, names_only=False) -> tuple:
         """Return (scoped_entries, scoped_nested_map, scope_label, scope_ui_paths).
 
         scoped_entries=None means pass all entries to the worker (it handles filtering).
         scope_ui_paths is the list of ui_paths for BM/selected scopes, None otherwise.
         """
         nested_map = getattr(self, '_nested_archive_map', {})
+        if scope == 'user_data' and nested_map and not names_only:
+            skip = app_install_skip(self._adapter)
+            nested_map = {p: v for p, v in nested_map.items() if not skip(self._adapter.resolve(p))}
 
         if isinstance(scope, dict) and scope.get('type') == 'bookmark':
             group_id   = scope['group_id']
             group_name = scope.get('name', 'Bookmarks')
             ui_paths   = self._get_ui_paths_for_search_scope(group_id)
-            entries, nm = self._filter_entries_by_ui_paths(ui_paths, nested_map)
+            entries, nm = (None, {}) if names_only else self._filter_entries_by_ui_paths(ui_paths, nested_map)
             return entries, nm, f"BM: {group_name}", ui_paths
 
         if scope == 'selected':
@@ -1871,15 +1954,16 @@ class KeywordSearchMixin:
                     if child not in seen:
                         seen.add(child)
                         ui_paths.append(child)
-            entries, nm = self._filter_entries_by_ui_paths(ui_paths, nested_map)
+            ui_paths.extend(p for p in getattr(self, '_checked_files', ()) if p not in seen)
+            entries, nm = (None, {}) if names_only else self._filter_entries_by_ui_paths(ui_paths, nested_map)
             return entries, nm, f"selected files ({len(ui_paths):,})", ui_paths
 
         if scope == 'app_data':
             entries = (
-                [e for e in self._search_entries if 'mobile/Containers' in e[0] or 'data/data' in e[0]]
-                if self._search_entries is not None else None
+                [e for e in self._search_entries if _is_app_user_path(e[0])]
+                if self._search_entries is not None and not names_only else None
             )
-            return entries, nested_map, "App Data", None
+            return entries, {p: v for p, v in nested_map.items() if _is_app_user_path(p)}, "App Data", None
 
         # "all" — exclude Cellebrite internal metadata entries, and on iOS the
         # system partition, which is not included anywhere (A-82)
@@ -1889,7 +1973,9 @@ class KeywordSearchMixin:
             else ()
         )
         system = self._ios_system_entry_check()
-        if self._search_entries is not None and (exclude or system):
+        if names_only:
+            entries = None
+        elif self._search_entries is not None and (exclude or system):
             entries = [e for e in self._search_entries
                        if not any(e[0].lstrip('/').startswith(p) for p in exclude)
                        and not (system and system(e[0]))]
@@ -1897,7 +1983,7 @@ class KeywordSearchMixin:
             entries = self._search_entries
         else:
             entries = None
-        return entries, nested_map, "all files", None
+        return entries, nested_map, "All User Data" if scope == "user_data" else "all files", None
 
     def _search_media_names(self) -> frozenset:
         """Zip names of the files the header scan typed as a picture or video
@@ -2011,14 +2097,28 @@ class KeywordSearchMixin:
         self._search_scope_files_btn.setVisible(False)
         self._current_scope_ui_paths = None
         if self._load_search_from_db(db_key):
+            self._current_search_db_key = db_key
             self._update_search_status_bar()
             return
         self._start_keyword_search()
 
     def _set_search_scope_by_label(self, scope_label: str):
         """Set the scope combo to the entry matching scope_label."""
+        names_suffix = ', names and paths'
+        names = scope_label.endswith(names_suffix)
+        if names:
+            scope_label = scope_label.removesuffix(names_suffix)
+        self.search_mode_combo.setCurrentIndex(1 if names else 0)
+        skipped_apps = scope_label.endswith(', no app folders')
+        for suffix in (', no app folders', ', media metadata only', ', no base64'):
+            scope_label = scope_label.removesuffix(suffix)
+        if scope_label == 'all files' and skipped_apps:
+            scope_label = 'All User Data'
         for i in range(self.search_scope_combo.count()):
             d = self.search_scope_combo.itemData(i)
+            if d == 'user_data' and scope_label == 'All User Data':
+                self.search_scope_combo.setCurrentIndex(i)
+                return
             if d == 'all' and scope_label == 'all files':
                 self.search_scope_combo.setCurrentIndex(i)
                 return
@@ -2032,7 +2132,7 @@ class KeywordSearchMixin:
                     and f"BM: {d.get('name','')}" == scope_label):
                 self.search_scope_combo.setCurrentIndex(i)
                 return
-        self.search_scope_combo.setCurrentIndex(0)  # default to All Files
+        self.search_scope_combo.setCurrentIndex(0)  # default to All User Data
 
     # ── Row selection ─────────────────────────────────────────────────────────
 
@@ -2045,7 +2145,7 @@ class KeywordSearchMixin:
             # than leaving another tab's content showing under this one.
             self._clear_hex_preview()
             return
-        item = self.search_results_model.itemFromIndex(indexes[0])
+        item = self.search_results_model.itemFromIndex(self._search_source_index(indexes[0]))
         if not item:
             self._clear_hex_preview()
             return
@@ -2072,6 +2172,191 @@ class KeywordSearchMixin:
             self.status_bar.showMessage(path)
 
     # ── Tree helpers ──────────────────────────────────────────────────────────
+
+    def _set_search_results_layout(self, names_only: bool, flat: bool | None = None):
+        if flat is None:
+            flat = names_only
+        self._search_names_results = names_only
+        self._search_flat_results = flat
+        self.search_layout_combo.blockSignals(True)
+        self.search_layout_combo.setCurrentIndex(int(flat))
+        self.search_layout_combo.blockSignals(False)
+        view = self.search_results_view
+        proxy = self._search_flat_proxy
+        proxy.setFilterRegularExpression('')
+        proxy.sort(-1)
+        if proxy.sourceModel() is not self.search_results_model:
+            proxy.setSourceModel(self.search_results_model)
+        model = proxy if flat else self.search_results_model
+        if view.model() is not model or not hasattr(self, '_search_selection_model'):
+            old_selection = getattr(self, '_search_selection_model', None)
+            view.setModel(model)
+            default_selection = view.selectionModel()
+            selection = QItemSelectionModel(model, view)
+            view.setSelectionModel(selection)
+            selection.selectionChanged.connect(self._on_search_row_selected)
+            self._search_selection_model = selection
+            if old_selection is not None:
+                old_selection.deleteLater()
+            if (isinstance(default_selection, QItemSelectionModel)
+                    and default_selection is not old_selection and default_selection.parent() is view):
+                default_selection.deleteLater()
+        view.setRootIsDecorated(not flat)
+        view.setItemsExpandable(not flat)
+        type_column = flat and names_only
+        labels = ["Name", "Type", "Path"] if type_column else ["Name", "Hits", "Context", "Offset"]
+        if flat and not names_only:
+            labels.append("Path")
+        self.search_results_model.setHorizontalHeaderLabels(labels)
+        if type_column:
+            self.search_results_model.setHeaderData(
+                1, Qt.Orientation.Horizontal, "Click or right-click to filter by type",
+                Qt.ItemDataRole.ToolTipRole)
+        header = view.header()
+        header.setSectionsClickable(flat)
+        header.setSortIndicatorShown(False)
+        header.setStretchLastSection(flat)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        header.resizeSection(0, 220)
+        header.resizeSection(1, 80 if type_column else 50)
+        if not type_column:
+            header.resizeSection(2, 300)
+            header.resizeSection(3, 90)
+
+    _SEARCH_LAYOUT_STATE = (
+        'search_results_model', '_search_folder_items', '_search_file_items',
+        '_search_file_hits', '_search_file_shown', '_search_file_page_end',
+        '_search_file_ancestors', '_search_counts', '_search_counts_dirty',
+    )
+
+    def _on_search_layout_changed(self, _index):
+        flat = bool(self.search_layout_combo.currentData())
+        if flat == self._search_flat_results:
+            return
+        discovery = getattr(self, '_sql_discovery_worker', None)
+        if (self._sql_interpret_workers or (discovery and discovery.isRunning())
+                or getattr(self, '_sql_prompt_pending', None)):
+            self.search_layout_combo.blockSignals(True)
+            self.search_layout_combo.setCurrentIndex(int(self._search_flat_results))
+            self.search_layout_combo.blockSignals(False)
+            self.status_bar.showMessage("Wait for the SQL search results to finish before switching views.", 5000)
+            return
+        if not self._search_file_items:
+            self.search_results_model.clear()
+            self._set_search_results_layout(self._search_names_results, flat)
+            return
+
+        saved_hits = self._search_file_hits
+        layouts = self._search_layout_cache
+        layouts[self._search_flat_results] = {
+            attr: getattr(self, attr) for attr in self._SEARCH_LAYOUT_STATE}
+        previous = layouts.pop(flat, None)
+        if previous is not None:
+            for attr, value in previous.items():
+                setattr(self, attr, value)
+            self._set_search_results_layout(self._search_names_results, flat)
+            return
+
+        self.search_results_model = QStandardItemModel()
+        self._search_folder_items = {}
+        self._search_file_items = {}
+        self._search_reset_hit_store(preserve_layouts=True)
+        self._set_search_results_layout(self._search_names_results, flat)
+        self.search_layout_combo.setEnabled(False)
+        self._live_hit_buffer.extend(saved_hits.items())
+        self._after_hits_added(lambda: self.search_layout_combo.setEnabled(True))
+
+    def _search_source_index(self, index):
+        if index.model() is self._search_flat_proxy:
+            return self._search_flat_proxy.mapToSource(index)
+        return index
+
+    def _sort_flat_search_results(self, column, order):
+        self._search_flat_proxy.sort(column, order)
+        header = self.search_results_view.header()
+        header.setSortIndicator(column, order)
+        header.setSortIndicatorShown(True)
+
+    def _on_search_header_clicked(self, column):
+        if not self._search_flat_results:
+            return
+        header = self.search_results_view.header()
+        if column == 1 and self._search_names_results:
+            self._search_type_menu().popup(
+                header.mapToGlobal(QPoint(header.sectionViewportPosition(column), header.height())))
+            return
+        proxy = self._search_flat_proxy
+        order = Qt.SortOrder.AscendingOrder
+        if proxy.sortColumn() == column and proxy.sortOrder() == order:
+            order = Qt.SortOrder.DescendingOrder
+        self._sort_flat_search_results(column, order)
+
+    def _on_search_header_context_menu(self, pos):
+        header = self.search_results_view.header()
+        if self._search_flat_results and self._search_names_results and header.logicalIndexAt(pos) == 1:
+            self._search_type_menu().popup(header.viewport().mapToGlobal(pos))
+
+    def _search_type_menu(self):
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        current = self._search_flat_proxy.filterRegularExpression().pattern()
+        for text, pattern in (('All', ''), ('Files', '^File$'), ('Folders', '^Folder$')):
+            action = menu.addAction(text)
+            action.setCheckable(True)
+            action.setChecked(pattern == current)
+            action.triggered.connect(lambda _checked, p=pattern: self._filter_flat_search_type(p))
+        menu.addSeparator()
+        menu.addAction('Sort A to Z', lambda: self._sort_flat_search_results(1, Qt.SortOrder.AscendingOrder))
+        menu.addAction('Sort Z to A', lambda: self._sort_flat_search_results(1, Qt.SortOrder.DescendingOrder))
+        return menu
+
+    def _filter_flat_search_type(self, pattern):
+        self._search_flat_proxy.setFilterRegularExpression(pattern)
+        labels = {'^File$': 'Type (Files)', '^Folder$': 'Type (Folders)'}
+        self.search_results_model.setHeaderData(1, Qt.Orientation.Horizontal, labels.get(pattern, 'Type'))
+        self.search_results_view.header().resizeSection(1, 115 if pattern else 80)
+
+    def _search_add_flat_results(self, filename: str, hits: list):
+        if not hits:
+            return
+        saved = self._search_file_hits.get(filename)
+        if saved is not None:
+            saved.extend(hits)
+            if not self._search_names_results:
+                self._hits_cell_for(self._search_file_items[filename]).setData(
+                    len(saved), Qt.ItemDataRole.DisplayRole)
+            return
+        hit = hits[0]
+        virtual = len(hit) == 7 and (hit[2] or hit[4] is not None)
+        path = filename if virtual else (
+            self._adapter.ui_path_from_physical(filename) or self._strip_archive_prefix(filename))
+        basename = path.rsplit('/', 1)[-1]
+        term, _ = _decode_search_key(self._current_search_db_key)
+        if self._search_names_results:
+            file_item = QStandardItem(self._display_name(basename))
+            file_item.setData(path, Qt.ItemDataRole.UserRole)
+            file_item.setData(filename, Qt.ItemDataRole.UserRole + 2)
+            kind = 'Folder' if hit[1].startswith('[folder name] ') else 'File'
+            term = term.replace('\\', '/')
+            shown_path, span = (
+                _match_name_or_path(path, name_matches(term), '/' in term, self._display_path)
+                if term else (path, None))
+            path_item = QStandardItem(shown_path)
+            if span is not None:
+                path_item.setData(span, Qt.ItemDataRole.UserRole)
+            row = [file_item, QStandardItem(kind), path_item]
+        else:
+            row = self._search_hit_row(path, filename, hit, term)
+            row[0].setText(self._display_name(basename))
+            row[1].setData(len(hits), Qt.ItemDataRole.DisplayRole)
+            path_item = QStandardItem(self._display_path(path))
+            row.append(path_item)
+        path_item.setToolTip(path)
+        for cell in row:
+            cell.setEditable(False)
+        self.search_results_model.appendRow(row)
+        self._search_file_items[filename] = row[0]
+        self._search_file_hits[filename] = list(hits)
 
     def _hits_cell_for(self, item: QStandardItem) -> QStandardItem | None:
         """Return the Hits (column 1) sibling of *item*."""
@@ -2109,10 +2394,13 @@ class KeywordSearchMixin:
         once per batch: callers must call _search_apply_counts() after
         adding hits.
         """
+        hit = (offset, context, stored_path, entry_path,
+               leveldb_folder, leveldb_record_index, offset_label)
+        if self._search_flat_results:
+            self._search_add_flat_results(filename, [hit])
+            return
         file_item = self._search_ensure_file(filename, stored_path, entry_path)
-        self._search_file_hits[filename].append(
-            (offset, context, stored_path, entry_path,
-             leveldb_folder, leveldb_record_index, offset_label))
+        self._search_file_hits[filename].append(hit)
         self._search_counted(filename, file_item, 1)
 
     def _search_add_file_hits(self, filename: str, hits: list):
@@ -2120,7 +2408,11 @@ class KeywordSearchMixin:
         search worker's [(offset, context), ...] list, kept as it is.
         Per-file work only, so a common word's hundreds of thousands of
         hits cost the GUI thread one call per file."""
-        file_item = self._search_ensure_file(filename, None, None)
+        if self._search_flat_results:
+            self._search_add_flat_results(filename, hits)
+            return
+        stored_path, entry_path = hits[0][2:4] if hits and len(hits[0]) == 7 else (None, None)
+        file_item = self._search_ensure_file(filename, stored_path, entry_path)
         self._search_file_hits[filename].extend(hits)
         self._search_counted(filename, file_item, len(hits))
 
@@ -2197,9 +2489,11 @@ class KeywordSearchMixin:
             c.setEditable(False)
         return row
 
-    def _search_reset_hit_store(self):
+    def _search_reset_hit_store(self, *, preserve_layouts=False):
         """Forget the previous results' hits; called wherever
         _search_file_items is cleared."""
+        if not preserve_layouts:
+            self._search_layout_cache.clear()
         self._search_file_hits: dict[str, list] = {}
         self._search_file_shown: dict[str, int] = {}
         self._search_file_page_end: dict[str, int] = {}
@@ -2243,8 +2537,9 @@ class KeywordSearchMixin:
         if n and file_item.child(n - 1, 0).data(self._SEARCH_MARKER_ROLE):
             file_item.removeRow(n - 1)   # the placeholder or the old 'more' row
         full_file_path = file_item.data(Qt.ItemDataRole.UserRole)
+        term, _ = _decode_search_key(self._current_search_db_key or self.search_field.text().strip())
         for i in range(shown, end):
-            file_item.appendRow(self._search_hit_row(full_file_path, filename, hits[i]))
+            file_item.appendRow(self._search_hit_row(full_file_path, filename, hits[i], term))
         self._search_file_shown[filename] = max(shown, end)
         left = len(hits) - self._search_file_shown[filename]
         if left > 0:
@@ -2262,7 +2557,7 @@ class KeywordSearchMixin:
                 limit=len(hits) - self._search_file_shown.get(filename, 0))
 
     @staticmethod
-    def _search_hit_row(full_file_path: str, filename: str, hit: tuple) -> list:
+    def _search_hit_row(full_file_path: str, filename: str, hit: tuple, term: str = '') -> list:
         if len(hit) == 2:            # main-archive hit: (offset, context)
             (offset, context), stored_path = hit, None
             leveldb_folder = offset_label = None
@@ -2270,6 +2565,8 @@ class KeywordSearchMixin:
             (offset, context, stored_path, entry_path,
              leveldb_folder, leveldb_record_index, offset_label) = hit
         hit_item = QStandardItem('')
+        if len(hit) == 2 and context.startswith(('[file name] ', '[folder name] ')):
+            offset, offset_label = None, ''
         hit_item.setData(full_file_path, Qt.ItemDataRole.UserRole)
         hit_item.setData(offset, Qt.ItemDataRole.UserRole + 1)
         hit_item.setData(filename, Qt.ItemDataRole.UserRole + 2)
@@ -2279,7 +2576,11 @@ class KeywordSearchMixin:
         if leveldb_folder is not None:
             hit_item.setData(leveldb_folder,       Qt.ItemDataRole.UserRole + 5)
             hit_item.setData(leveldb_record_index, Qt.ItemDataRole.UserRole + 6)
-        row = [hit_item, QStandardItem(''), QStandardItem(context),
+        text, span = _display_search_context(context, term)
+        context_item = QStandardItem(text)
+        if span is not None:
+            context_item.setData(span, Qt.ItemDataRole.UserRole)
+        row = [hit_item, QStandardItem(''), context_item,
                QStandardItem(offset_label if offset_label is not None else str(offset))]
         for cell in row:
             cell.setEditable(False)
@@ -2287,7 +2588,7 @@ class KeywordSearchMixin:
 
     def _search_materialize_index(self, idx) -> None:
         """A file row expanded for the first time builds its first page."""
-        if idx is None or not idx.isValid():
+        if self._search_flat_results or idx is None or not idx.isValid():
             return
         item = self.search_results_model.itemFromIndex(idx.siblingAtColumn(0))
         if item is None or item.data(Qt.ItemDataRole.UserRole + 1) is not None:
@@ -2299,7 +2600,7 @@ class KeywordSearchMixin:
             self._search_show_hits(item, filename)
 
     def _on_search_results_double_clicked(self, idx):
-        col0  = idx.siblingAtColumn(0)
+        col0  = self._search_source_index(idx).siblingAtColumn(0)
         model = self.search_results_model
         view  = self.search_results_view
 
@@ -2308,6 +2609,11 @@ class KeywordSearchMixin:
         if jump_data is not None:
             script_name, report_rowid = jump_data
             self._art_jump_to_report_row(script_name, report_rowid)
+            return
+
+        if self._search_flat_results:
+            if jump_item is not None:
+                self._open_flat_search_result(jump_item)
             return
 
         if jump_item is not None and jump_item.data(self._SEARCH_MARKER_ROLE) == 'more':
@@ -2379,7 +2685,7 @@ class KeywordSearchMixin:
             view.setUpdatesEnabled(True)
 
     def _on_search_results_context_menu(self, pos):
-        idx = self.search_results_view.indexAt(pos)
+        idx = self._search_source_index(self.search_results_view.indexAt(pos))
         if not idx.isValid():
             return
         item = self.search_results_model.itemFromIndex(idx.siblingAtColumn(0))
@@ -2391,9 +2697,11 @@ class KeywordSearchMixin:
             return
         offset = item.data(Qt.ItemDataRole.UserRole + 1)   # only set on a real hit row, never a file/folder row
         leveldb_folder = item.data(Qt.ItemDataRole.UserRole + 5)   # set only for a LevelDB/IndexedDB-sourced hit
+        path = self._search_row_ui_path(item)
 
         menu   = QMenu(self)
-        action = menu.addAction("Open Parent Folder")
+        open_folder = self._search_names_results and path in self.folder_map
+        action = menu.addAction("Open Folder in File Browser" if open_folder else "Open Parent Folder")
         sql_action = None
         leveldb_action = None
         if leveldb_folder is not None:
@@ -2406,19 +2714,31 @@ class KeywordSearchMixin:
             # this same menu's existing "Interpret as SQL Record" ->
             # "Jump to this row in the report" precedent.
             leveldb_action = menu.addAction("Show Record in File Browser")
-        elif offset is not None:
+        elif offset is not None and not self._search_flat_results:
             sql_action = menu.addAction("Interpret as SQL Record")
         # The hit's file times on the Timeline (an archive file only; a
         # nested-archive or LevelDB record has no archive metadata).
-        self._timeline_add_time_menu(
-            menu, self._timeline_file_times(self._search_row_ui_path(item)))
+        self._timeline_add_time_menu(menu, self._timeline_file_times(path))
         chosen = menu.exec(self.search_results_view.viewport().mapToGlobal(pos))
         if chosen == action:
-            self._open_parent_folder_from_search(self._search_row_ui_path(item), full_path)
+            if open_folder or self._search_flat_results:
+                self._open_flat_search_result(item)
+            else:
+                self._open_parent_folder_from_search(path, full_path)
         elif sql_action is not None and chosen == sql_action:
             self._interpret_search_hit_as_sql(item)
         elif leveldb_action is not None and chosen == leveldb_action:
             self._show_leveldb_hit_in_browser(item)
+
+    def _open_flat_search_result(self, item):
+        path = self._search_row_ui_path(item)
+        if path in self.folder_map:
+            self.center_tabs.setCurrentIndex(0)
+            if self._selected_only_mode:
+                self._apply_selected_only(False)
+            self.navigate_tree_to_path(path)
+        else:
+            self._open_parent_folder_from_search(path, item.data(Qt.ItemDataRole.UserRole))
 
     def _interpret_search_hit_as_sql(self, item: QStandardItem, on_done=None):
         """Kick off a background SqlHitInterpretWorker for the hit *item*
@@ -2969,14 +3289,15 @@ class KeywordSearchMixin:
                 self._start_keyword_search()
                 return True
 
+        names_only = scope_label.endswith(', names and paths')
         if count == 0:
             self.search_results_model.clear()
             self._search_generation += 1
-            self.search_results_model.setHorizontalHeaderLabels(
-                ["Name", "Hits", "Context", "Offset"])
+            self._set_search_results_layout(names_only)
             self._search_folder_items.clear()
             self._search_file_items.clear()
             self._search_reset_hit_store()
+            self.search_layout_combo.setEnabled(True)
             if not complete:
                 self._set_incomplete_banner(files_searched, total_files)
                 self.search_status.setText(
@@ -3002,11 +3323,11 @@ class KeywordSearchMixin:
 
         self.search_results_model.clear()
         self._search_generation += 1
-        self.search_results_model.setHorizontalHeaderLabels(
-            ["Name", "Hits", "Context", "Offset"])
+        self._set_search_results_layout(names_only)
         self._search_folder_items.clear()
         self._search_file_items.clear()
         self._search_reset_hit_store()
+        self.search_layout_combo.setEnabled(False)
         self.search_status.setText(f"Loading '{term}'{scope_tag} from cache…")
 
         self._db_loader_term   = term
@@ -3032,6 +3353,7 @@ class KeywordSearchMixin:
         self._after_hits_added(lambda: self._on_db_loader_finished_now(total))
 
     def _on_db_loader_finished_now(self, total: int):
+        self.search_layout_combo.setEnabled(True)
         db_key = self._db_loader_db_key or self._db_loader_term
         term, scope_label = _decode_search_key(db_key)
         scope_tag = f" in {scope_label}" if scope_label != 'all files' else ''
@@ -3062,6 +3384,11 @@ class KeywordSearchMixin:
         self._current_scope_ui_paths = None
         self._set_incomplete_banner()   # clear any banner left from the previous archive
         self.search_results_model.clear()
+        self._search_folder_items.clear()
+        self._search_file_items.clear()
+        self._search_reset_hit_store()
+        self.search_layout_combo.setEnabled(True)
+        self._set_search_results_layout(self.search_mode_combo.currentData() == 'names')
         self._search_generation += 1
         self.search_field.clear()
         self.search_status.setText("")
@@ -3106,8 +3433,10 @@ class KeywordSearchMixin:
     def _start_keyword_search(self):
         from PySide6.QtWidgets import QMessageBox, QCheckBox
         term = self.search_field.text().strip()
-        if not term or not self.zip_path:
+        if not term or not self.zip_path or not self.search_btn.isEnabled():
             return
+        if self.search_mode_combo.currentData() == 'names':
+            return self._start_keyword_search_run(term)
         skip_once = getattr(self, '_skip_search_reminder_once', False)
         self._skip_search_reminder_once = False
         unextracted_archives = self._unextracted_archive_count()
@@ -3242,10 +3571,10 @@ class KeywordSearchMixin:
         from PySide6.QtWidgets import QMessageBox
         self._stop_keyword_search()
         self._set_incomplete_banner()
+        names_only = self.search_mode_combo.currentData() == 'names'
         self.search_results_model.clear()
         self._search_generation += 1
-        self.search_results_model.setHorizontalHeaderLabels(
-            ["Name", "Hits", "Context", "Offset"])
+        self._set_search_results_layout(names_only)
         self._search_folder_items.clear()
         self._search_file_items.clear()
         self._search_reset_hit_store()
@@ -3260,38 +3589,29 @@ class KeywordSearchMixin:
 
         # For restricted scopes (bookmark / selected), we need the index to already
         # be ready so we can resolve ui_paths to physical entry names.
-        if is_restricted and self._search_entries is None:
+        if is_restricted and not names_only and self._search_entries is None:
             QMessageBox.information(
                 self, "Index Building",
                 "The search index is still building — please wait a moment and try again.")
             return
 
-        scoped_entries, scoped_nested_map, scope_label, scope_ui_paths = self._resolve_search_scope(scope)
+        scoped_entries, scoped_nested_map, scope_label, scope_ui_paths = self._resolve_search_scope(scope, names_only=names_only)
         self._current_scope_ui_paths = scope_ui_paths
         self._search_scope_files_btn.setVisible(False)
 
-        if is_restricted and not scoped_entries and not scoped_nested_map:
+        if is_restricted and not (scope_ui_paths if names_only else scoped_entries or scoped_nested_map):
             what = ("No files are currently selected."
                     if scope == 'selected'
                     else "This bookmark group has no entries yet.")
             QMessageBox.information(self, "Nothing to Search", what)
             return
 
-        # A search without base64 finds fewer hits, so it is saved and
-        # listed under its own key ("..., no base64"), never mixed up with
-        # the same term searched with it.
-        search_b64 = self.search_b64_check.isChecked()
-        if not search_b64:
-            scope_label = f"{scope_label}, no base64"
-        # Likewise a search of media files' start and end only is kept apart
-        # from one of every byte.
-        search_media_limited = self.search_media_check.isChecked()
-        if search_media_limited:
+        search_media_limited = scope in ('user_data', 'app_data')
+        skip_entry = app_install_skip(self._adapter) if scope == 'user_data' else None
+        if names_only:
+            scope_label = f"{scope_label}, names and paths"
+        elif search_media_limited:
             scope_label = f"{scope_label}, media metadata only"
-        # The app install folders are left out of an all-files search only.
-        skip_apps = (self.search_skip_apps_check.isChecked() and scope == 'all')
-        if skip_apps:
-            scope_label = f"{scope_label}, no app folders"
         db_key = _encode_search_key(term, scope_label)
         self._current_search_db_key = db_key
         self._save_recent_search(db_key)
@@ -3313,10 +3633,10 @@ class KeywordSearchMixin:
         scope_tag = f" in {scope_label}" if scope_label != 'all files' else ''
         self.search_status.setText(f"Searching '{term}'{scope_tag}…")
         self.search_btn.setEnabled(False)
+        self.search_layout_combo.setEnabled(False)
         self.search_stop_btn.setEnabled(True)
 
-        self._search_progress_dlg = SearchProgressDialog(term, parent=self)
-        self._search_progress_dlg.cancelled.connect(self._cancel_keyword_search)
+        self._search_progress_dlg = None
 
         # Registered BEFORE any worker starts, so a worker that happens to
         # finish (and fire its own .finished signal) before the next one
@@ -3325,51 +3645,52 @@ class KeywordSearchMixin:
         # bug this fixes.
         self._search_pending_workers = {'main'}
 
-        self._search_worker = KeywordSearchWorker(
-            self.zip_path, term,
-            entries=scoped_entries,
-            scope=worker_scope,
-            exclude_prefixes=worker_exclude,
-            exclude_entry=self._ios_system_entry_check() if worker_scope == 'all' else None,
-            case_dir=self._case_dir,
-            delta=getattr(self, '_local_extra_delta', None),
-            base64=search_b64,
-            media_head_tail=keyword_scan.MEDIA_HEAD_TAIL if search_media_limited else 0,
-            media_meta=search_media_limited,
-            resolve=self._adapter.resolve if search_media_limited else None,
-            media_names=self._search_media_names() if search_media_limited else frozenset(),
-            skip_entry=app_install_skip(self._adapter) if skip_apps else None)
-        self._search_worker.status_update.connect(self._search_progress_dlg.append_status)
-        self._search_worker.results_found.connect(self._on_search_results)
-        self._search_worker.progress.connect(self._on_search_progress)
-        self._search_worker.finished.connect(self._on_main_search_finished)
-        self._search_worker.start()
+        if names_only:
+            self._search_worker = None
+        else:
+            self._search_progress_dlg = SearchProgressDialog(term, parent=self)
+            self._search_progress_dlg.cancelled.connect(self._cancel_keyword_search)
+            self._search_worker = KeywordSearchWorker(
+                self.zip_path, term,
+                entries=scoped_entries,
+                scope=worker_scope,
+                exclude_prefixes=worker_exclude,
+                exclude_entry=self._ios_system_entry_check() if worker_scope == 'all' else None,
+                case_dir=self._case_dir,
+                delta=getattr(self, '_local_extra_delta', None),
+                media_head_tail=keyword_scan.MEDIA_HEAD_TAIL if search_media_limited else 0,
+                media_meta=search_media_limited,
+                resolve=self._adapter.resolve if search_media_limited else None,
+                media_names=self._search_media_names() if search_media_limited else frozenset(),
+                skip_entry=skip_entry)
+            self._search_worker.status_update.connect(self._search_progress_dlg.append_status)
+            self._search_worker.results_found.connect(self._on_search_results)
+            self._search_worker.progress.connect(self._on_search_progress)
+            self._search_worker.finished.connect(self._on_main_search_finished)
+            self._search_worker.start()
 
-        # Start nested archive search in parallel (scoped_nested_map is already
-        # filtered for restricted scopes; for unrestricted scopes it equals
-        # the full nested_archive_map).
-        if scoped_nested_map:
-            self._search_pending_workers.add('nested')
-            self._nested_search_worker = NestedArchiveSearchWorker(
-                scoped_nested_map, term, base64=search_b64)
-            self._nested_search_worker.result_found.connect(self._on_nested_search_result)
-            self._nested_search_worker.progress.connect(self._on_search_hits_updated)
-            self._nested_search_worker.finished.connect(self._on_nested_search_finished)
-            self._nested_search_worker.start()
+            # Start nested archive search in parallel (scoped_nested_map is already
+            # filtered for restricted scopes; for unrestricted scopes it equals
+            # the full nested_archive_map).
+            if scoped_nested_map:
+                self._search_pending_workers.add('nested')
+                self._nested_search_worker = NestedArchiveSearchWorker(
+                    scoped_nested_map, term)
+                self._nested_search_worker.result_found.connect(self._on_nested_search_result)
+                self._nested_search_worker.progress.connect(self._on_search_hits_updated)
+                self._nested_search_worker.finished.connect(self._on_nested_search_finished)
+                self._nested_search_worker.start()
 
         # Start the LevelDB/IndexedDB search index in parallel too — added
         # 2026-09-19. Scoped to 'all'/'app_data' only for this first version
         # (a real, disclosed limitation, not silently pretended away):
         # 'selected'/bookmark scopes are about specific FILES, and mapping
         # those onto which decoded LevelDB RECORDS fall "inside" them isn't
-        # implemented yet. Since the real archive's own LevelDB stores are
-        # overwhelmingly under data/data/ anyway (measured: 228 of 234 real
-        # folders in this project's own test archive), 'app_data' is scoped
-        # with the same 'data/data/' prefix the main worker's own app_data
-        # filter already uses, via LevelDbSearchWorker's path_prefix.
+        # implemented yet. App User Data uses the same path rule as the
+        # archive search, including iOS and Android secondary profiles.
         # File and folder names in the same scope, on their own thread
         # (2026-11-22: a keyword in a name was never found before).
-        if self.full_metadata:
+        if self.full_metadata or names_only:
             if scope_ui_paths is not None:
                 in_scope = list(scope_ui_paths)
                 files = [p for p in in_scope if p not in self.folder_map]
@@ -3379,29 +3700,58 @@ class KeywordSearchMixin:
                     else list(self.full_metadata)
                 folders = self._all_folder_names() if hasattr(self, '_all_folder_names') \
                     else list(self.folder_map)
-                if worker_scope == 'app_data':
-                    keep = ('mobile/Containers', 'data/data')
-                    files = [p for p in files if any(k in p for k in keep)]
-                    folders = [p for p in folders if any(k in p for k in keep)]
-            self._search_pending_workers.add('names')
-            self._name_search_worker = NameSearchWorker(
-                term, files, folders, self._adapter.resolve,
-                skip_entry=app_install_skip(self._adapter) if skip_apps else None)
-            self._name_search_worker.results_found.connect(self._on_search_results)
-            self._name_search_worker.finished.connect(
-                lambda _n: self._mark_search_subworker_done('names'))
-            self._name_search_worker.start()
+            app_scope = worker_scope == 'app_data'
+            system_entry = self._ios_system_entry_check()
 
-        if worker_scope in ('all', 'app_data'):
+            def include(path):
+                return not app_scope or _is_app_user_path(path)
+
+            def skip(name):
+                return (bool(skip_entry and skip_entry(name))
+                        or bool(system_entry and system_entry(name))
+                        or name.lstrip('/').startswith(worker_exclude))
+
+            worker = NameSearchWorker(
+                term, files, folders, self._adapter.resolve, skip_entry=skip,
+                include_path=include, full_path=names_only, is_folder=self.folder_map.__contains__,
+                display_path=self._display_path if names_only and self.guid_to_bundle else None)
+            self._name_search_worker = worker
+            generation = self._search_generation
+
+            def name_results(name, hits):
+                if generation == self._search_generation:
+                    self._on_search_results(name, hits)
+
+            def names_finished(n):
+                if generation != self._search_generation:
+                    return
+                if names_only:
+                    self._on_main_search_finished(n, worker.visited, worker.total, worker.was_stopped)
+                else:
+                    self._mark_search_subworker_done('names')
+
+            worker.results_found.connect(name_results)
+            worker.finished.connect(names_finished)
+            if not names_only:
+                self._search_pending_workers.add('names')
+                worker.finished.connect(lambda _n: self._mark_search_subworker_done('names'))
+            worker.start()
+
+        if not names_only and worker_scope in ('all', 'app_data'):
             self._search_pending_workers.add('leveldb')
-            path_prefix = 'data/data/' if worker_scope == 'app_data' else None
-            self._leveldb_search_worker = LevelDbSearchWorker(self._case_dir, term, path_prefix)
+            include_path = _is_app_user_path if worker_scope == 'app_data' else None
+            if skip_entry is not None:
+                resolve = self._adapter.resolve
+                include_path = lambda p: not skip_entry(resolve(p))
+            self._leveldb_search_worker = LevelDbSearchWorker(
+                self._case_dir, term, include_path=include_path)
             self._leveldb_search_worker.result_found.connect(self._on_leveldb_search_result)
             self._leveldb_search_worker.progress.connect(self._on_search_hits_updated)
             self._leveldb_search_worker.finished.connect(self._on_leveldb_search_finished)
             self._leveldb_search_worker.start()
 
-        self._search_progress_dlg.exec()
+        if self._search_progress_dlg is not None:
+            self._search_progress_dlg.exec()
 
     def _cancel_keyword_search(self):
         names = getattr(self, '_name_search_worker', None)
@@ -3627,6 +3977,9 @@ class KeywordSearchMixin:
         term, scope_label = _decode_search_key(db_key)
         scope_tag = f" in {scope_label}" if scope_label != 'all files' else ''
         n_files = len(self._search_file_items)
+        names_only = scope_label.endswith(', names and paths')
+        hits_label = (f"{n_files:,} matching file or folder name{'s' if n_files != 1 else ''}"
+                      if names_only else f"hits in {n_files:,} file{'s' if n_files != 1 else ''}")
         dlg     = self._search_progress_dlg
 
         complete       = 0 if stopped else 1
@@ -3664,27 +4017,26 @@ class KeywordSearchMixin:
             self._search_scope_files_btn.setText(f"Files searched ({n:,})")
             self._search_scope_files_btn.setVisible(True)
 
-        if dlg:
-            if stopped:
+        if stopped:
+            if dlg:
                 dlg.mark_interrupted(n_files)
-                self._set_incomplete_banner(files_searched, total_files)
-                self.search_status.setText(
-                    f"'{term}'{scope_tag} — partial search, interrupted  "
-                    f"({n_files:,} file{'s' if n_files != 1 else ''} with hits)")
-            else:
-                dlg.mark_finished(n_files, self._search_hit_count)
-                self._set_incomplete_banner()
-                self.search_status.setText(
-                    f"'{term}'{scope_tag} — hits in {n_files:,} file{'s' if n_files != 1 else ''}")
+            self._set_incomplete_banner(files_searched, total_files)
+            self.search_status.setText(
+                f"'{term}'{scope_tag} — partial search, interrupted ({hits_label})")
         else:
+            if dlg:
+                dlg.mark_finished(n_files, self._search_hit_count)
             self._set_incomplete_banner()
             self.search_status.setText(
-                f"'{term}'{scope_tag} — hits in {n_files:,} file{'s' if n_files != 1 else ''}")
+                f"'{term}'{scope_tag} — {hits_label}")
         self._update_search_status_bar()
-        for col in range(self.search_results_model.columnCount()):
-            self.search_results_view.resizeColumnToContents(col)
+        if not names_only:
+            for col in range(self.search_results_model.columnCount()):
+                self.search_results_view.resizeColumnToContents(col)
 
         # Last step of the search, per direct design instruction — never
         # interleaved with the search itself, and never for a search with
         # no hits at all. See TODO.md item 1 / _start_sql_hit_discovery.
-        self._start_sql_hit_discovery()
+        if not names_only:
+            self._start_sql_hit_discovery()
+        self.search_layout_combo.setEnabled(True)

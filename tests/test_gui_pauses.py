@@ -243,6 +243,223 @@ def _main_module():
     return m
 
 
+def test_names_and_paths_search_uses_scope_without_reading_contents(monkeypatch, tmp_path):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtWidgets import QApplication, QMenu
+    import keyword_search
+
+    app = QApplication.instance() or QApplication([])
+    m = _main_module()
+    browser = m.FastZipBrowser()
+    browser.zip_path = '/unused.zip'
+    browser._case_dir = None
+    browser._adapter = m.FfsAdapter(m.FfsAdapter.FORMAT_ZIP_EXTRAS, 'Dump', '')
+    user_file, code_file = 'data/user/10/example/base.apk', 'data/app/example/base.apk'
+    browser.full_metadata = {user_file: {}, code_file: {}}
+    folder = 'data/user/10/example'
+    browser.folder_map = {folder: [user_file], 'data/app/example': [code_file]}
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError('name search opened a content scanner or dialog')
+
+    def search_and_wait():
+        browser._start_keyword_search()
+        deadline = time.monotonic() + 5
+        while not browser.search_btn.isEnabled() and time.monotonic() < deadline:
+            app.processEvents()
+        assert browser.search_btn.isEnabled()
+        assert not browser.search_stop_btn.isEnabled()
+
+    def switch_layout(label):
+        chooser = browser.search_layout_combo
+        chooser.setCurrentIndex(chooser.findText(label))
+        deadline = time.monotonic() + 5
+        while not chooser.isEnabled() and time.monotonic() < deadline:
+            app.processEvents()
+        assert chooser.isEnabled()
+        assert chooser.currentText() == label
+
+    monkeypatch.setattr(keyword_search, 'KeywordSearchWorker', unexpected)
+    monkeypatch.setattr(keyword_search, 'SearchProgressDialog', unexpected)
+    try:
+        assert [browser.search_scope_combo.itemText(i) for i in range(4)] == [
+            'All User Data', 'App User Data', 'All Data', 'Selected Data',
+        ]
+        assert browser.search_scope_combo.currentData() == 'user_data'
+        browser.search_mode_combo.setCurrentIndex(1)
+        assert browser.search_scope_combo.currentData() == 'all'
+        browser.search_field.setText('base.apk')
+        search_and_wait()
+        assert set(browser._search_file_hits) == {'Dump/' + user_file, 'Dump/' + code_file}
+
+        browser.search_scope_combo.setCurrentIndex(0)
+        search_and_wait()
+        assert list(browser._search_file_hits) == ['Dump/' + user_file]
+
+        browser.search_scope_combo.setCurrentIndex(1)
+        browser.search_field.setText('user/10/example')
+        search_and_wait()
+        assert set(browser._search_file_hits) == {'Dump/' + folder, 'Dump/' + user_file}
+        assert browser._current_search_db_key.endswith('App Data, names and paths')
+        model = browser.search_results_model
+        assert [model.horizontalHeaderItem(i).text() for i in range(model.columnCount())] == [
+            'Name', 'Type', 'Path',
+        ]
+        assert model.rowCount() == 2
+        assert {tuple(model.item(row, i).text() for i in range(3)) for row in range(2)} == {
+            ('example', 'Folder', folder), ('base.apk', 'File', user_file),
+        }
+        assert all(model.item(row, 0).rowCount() == 0 for row in range(2))
+        assert not browser.search_results_view.rootIsDecorated()
+
+        browser.search_field.setText(r'user\10/example')
+        search_and_wait()
+        assert set(browser._search_file_hits) == {'Dump/' + folder, 'Dump/' + user_file}
+        for row in range(2):
+            path_cell = model.item(row, 2)
+            start, end = path_cell.data(Qt.ItemDataRole.UserRole)
+            assert path_cell.text()[start:end] == 'user/10/example'
+
+        opened = []
+        monkeypatch.setattr(browser, 'navigate_tree_to_path', opened.append)
+        view = browser.search_results_view
+        proxy = view.model()
+        header = view.header()
+        header.sectionClicked.emit(0)
+        assert [proxy.index(i, 0).data() for i in range(2)] == ['base.apk', 'example']
+        header.sectionClicked.emit(0)
+        assert [proxy.index(i, 0).data() for i in range(2)] == ['example', 'base.apk']
+        browser._on_search_results_double_clicked(proxy.index(0, 0))
+        assert opened == [folder]
+
+        menu = browser._search_type_menu()
+        next(a for a in menu.actions() if a.text() == 'Files').trigger()
+        assert proxy.rowCount() == 1 and proxy.index(0, 2).data() == user_file
+        next(a for a in menu.actions() if a.text() == 'Folders').trigger()
+        assert proxy.rowCount() == 1 and proxy.index(0, 2).data() == folder
+        browser._checked_files = {user_file}
+        browser._selected_only_mode = True
+
+        class ChooseFolderMenu(QMenu):
+            def exec(self, _pos):
+                return next(a for a in self.actions() if a.text() == 'Open Folder in File Browser')
+
+        with monkeypatch.context() as patch:
+            patch.setattr(view, 'indexAt', lambda _: proxy.index(0, 0))
+            patch.setattr(keyword_search, 'QMenu', ChooseFolderMenu)
+            browser._on_search_results_context_menu(QPoint())
+        assert opened == [folder, folder]
+        assert not browser._selected_only_mode
+        assert browser._checked_files == {user_file}
+        next(a for a in menu.actions() if a.text() == 'All').trigger()
+        assert proxy.rowCount() == 2
+        next(a for a in menu.actions() if a.text() == 'Sort A to Z').trigger()
+        assert [proxy.index(i, 1).data() for i in range(2)] == ['File', 'Folder']
+        header.sectionClicked.emit(2)
+        assert [proxy.index(i, 2).data() for i in range(2)] == [folder, user_file]
+        menu.deleteLater()
+
+        browser._checked_files = {user_file}
+        browser.search_scope_combo.setCurrentIndex(3)
+        browser.search_field.setText('base.apk')
+        search_and_wait()
+        assert list(browser._search_file_hits) == ['Dump/' + user_file]
+
+        browser._refresh_search_scope_combo([{'id': 1, 'name': 'App files', 'count': 1}])
+        browser.search_mode_combo.setCurrentIndex(0)
+        assert browser.search_scope_combo.currentData() == 'user_data'
+        monkeypatch.setattr(browser, '_get_ui_paths_for_search_scope', lambda _: [code_file])
+        browser._set_search_scope_by_label('BM: App files, names and paths')
+        search_and_wait()
+        assert list(browser._search_file_hits) == ['Dump/' + code_file]
+
+        browser._case_dir = str(tmp_path)
+        browser.search_scope_combo.setCurrentIndex(2)
+        search_and_wait()
+        db_key = browser._current_search_db_key
+        assert browser._load_search_from_db(db_key)
+        deadline = time.monotonic() + 5
+        while model.rowCount() != 2 and time.monotonic() < deadline:
+            app.processEvents()
+        assert model.rowCount() == 2
+        assert {model.item(row, 2).text() for row in range(2)} == {user_file, code_file}
+
+        guid = '036E363A-EDC5-4A3E-B440-3EB20331A7FA'
+        plist = f'mobile/Containers/Data/Application/{guid}/.com.apple.mobile_container_manager.metadata.plist'
+        bundle_path = plist.replace(guid, 'com.apple.reminders')
+        browser._adapter = m.FfsAdapter(m.FfsAdapter.FORMAT_CELLEBRITE, 'filesystem1', '', True)
+        browser.guid_to_bundle = {guid: 'com.apple.reminders'}
+        browser.full_metadata = {plist: {}}
+        browser.folder_map = {}
+        browser.search_field.setText(bundle_path)
+        search_and_wait()
+        physical = 'filesystem1/private/var/' + plist
+        assert list(browser._search_file_hits) == [physical]
+        assert model.item(0, 2).text() == bundle_path
+        assert model.item(0, 2).toolTip() == plist
+        assert browser._search_row_ui_path(model.item(0, 0)) == plist
+        browser.search_field.setText(plist)
+        search_and_wait()
+        assert list(browser._search_file_hits) == [physical]
+        assert model.item(0, 2).text() == plist
+        assert browser.search_layout_combo.currentText() == 'Table'
+        switch_layout('Tree')
+        assert browser.search_results_view.rootIsDecorated()
+        assert list(browser._search_file_hits) == [physical]
+        switch_layout('Table')
+        assert browser.search_results_model is model
+        assert model.item(0, 2).text() == plist
+
+        browser._set_search_scope_by_label('all files, media metadata only, no app folders')
+        assert browser.search_scope_combo.currentData() == 'user_data'
+        assert browser.search_mode_combo.currentData() == 'keyword'
+        model.clear()
+        browser._search_file_items.clear()
+        browser._search_folder_items.clear()
+        browser._search_reset_hit_store()
+        browser._set_search_results_layout(False)
+        browser._current_search_db_key = 'base'
+        name = 'Dump/' + user_file
+        hits = [(12, '[base]'), (32, 'other [base]')]
+        browser._search_add_file_hits(name, hits)
+        assert [model.horizontalHeaderItem(i).text() for i in range(model.columnCount())] == [
+            'Name', 'Hits', 'Context', 'Offset',
+        ]
+        assert browser.search_results_view.rootIsDecorated()
+        file_item = browser._search_file_items[name]
+        assert file_item.parent() is not None
+        assert file_item.rowCount() == 1
+        browser._search_show_hits(file_item, name)
+        assert file_item.rowCount() == 2
+        assert browser.search_layout_combo.currentText() == 'Tree'
+
+        switch_layout('Table')
+        table = browser.search_results_view.model()
+        assert table.rowCount() == 1
+        assert [table.index(0, i).data() for i in range(4)] == ['base.apk', 2, 'base', '12']
+        assert browser._search_file_hits[name] == hits
+        assert not browser.search_results_view.rootIsDecorated()
+
+        switch_layout('Tree')
+        assert browser.search_results_model is model
+        assert browser._search_file_items[name] is file_item
+        assert file_item.rowCount() == 2
+    finally:
+        browser.zip_path = None
+        browser.close()
+
+
+def test_search_progress_stops_animating_without_a_file_count():
+    from PySide6.QtWidgets import QApplication
+    from keyword_search import SearchProgressDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = SearchProgressDialog('test')
+    assert dialog._bar.maximum() == 0
+    dialog.mark_finished(0, 0)
+    assert dialog._bar.maximum() == dialog._bar.value() == 1
+
+
 def test_ticks_same_result_without_walking_every_file():
     """Ticking a big folder walked every folder's whole child list (22.7 s
     for the root of 2.19 million entries, 2026-11-21). The descendant

@@ -1188,6 +1188,33 @@ recipients.** *Decision (owner), 2026-10-24.*
   On CTF23, Felix Davey's 6 missing messages are explained by the 7-day
   timer Felix set.
 
+**A-100. What each Keyword Search scope covers.** *Decision (owner,
+2026-11-29), replacing the Base64, "Media: metadata only" and "Skip app
+install folders" checkboxes.*
+- **All User Data (the default):** every stored file except app install
+  files (`app_install_skip`): inside each iOS `.app` bundle, and Android app
+  code under `data/app`. Pictures and videos are searched by the metadata
+  Process Case saved for them, plus any data after a picture's end; one
+  without saved metadata at its first and last 256 KB.
+- **App User Data:** only app data folders: iOS `mobile/Containers/Data/`
+  and `mobile/Containers/Shared/`; Android `data/data/`, `data/user/` and
+  `data/user_de/`. Media limited as above. `Containers/Bundle` (app
+  installs) is not included; before this date "App Data" matched any path
+  containing `mobile/Containers`, so it did.
+- **All Data:** every stored file, app installs included, and every byte of
+  every media file.
+- **Selected Data and bookmark groups:** the files in that scope, including
+  files ticked one at a time (before this date only ticked folders counted).
+- **Base64 is always searched.** A saved search from before this date
+  labelled ", no base64" still loads under its own key.
+- **Names & Paths:** file and folder names only, no contents. A term with
+  `/` or `\` matches partial paths; an iOS container matches by its bundle
+  name too.
+- **Hit context** is shown with the match highlighted, not in `[ ]`; the
+  saved hits are unchanged.
+- **Where:** `app/keyword_search.py` (`_resolve_search_scope`,
+  `_is_app_user_path`, `app_install_skip`, `NameSearchWorker`).
+
 ## 11. In-app format decoding
 
 **A-42. Binary plists:** decoded with `plistlib`, with NSKeyedArchiver

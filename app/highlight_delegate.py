@@ -18,10 +18,27 @@ class HighlightDelegate(QStyledItemDelegate):
     _HL_BG = "#ffeb3b"
     _HL_FG = "#000000"
 
-    def __init__(self, get_term, column: int | None = None, parent=None):
+    def __init__(self, get_term, column: int | None = None, parent=None, *, span_role=None):
         super().__init__(parent)
         self._get_term = get_term
         self._column = column
+        self._span_role = span_role
+
+    def _highlighted_html(self, text, term, span):
+        if span:
+            start, end = span
+            matches = [(start, end)]
+        else:
+            matches = [m.span() for m in re.finditer(re.escape(term), text, re.IGNORECASE)]
+        parts = []
+        pos = 0
+        for start, end in matches:
+            parts.append(html.escape(text[pos:start]))
+            parts.append(f'<span style="background:{self._HL_BG};color:{self._HL_FG};">'
+                         f'{html.escape(text[start:end])}</span>')
+            pos = end
+        parts.append(html.escape(text[pos:]))
+        return ''.join(parts)
 
     def paint(self, painter, option, index):
         if self._column is not None and index.column() != self._column:
@@ -30,7 +47,8 @@ class HighlightDelegate(QStyledItemDelegate):
 
         text = index.data(Qt.ItemDataRole.DisplayRole) or ''
         term = self._get_term()
-        if not term or not text:
+        span = index.data(self._span_role) if self._span_role is not None else None
+        if not text or (not term and not span):
             super().paint(painter, option, index)
             return
 
@@ -40,13 +58,7 @@ class HighlightDelegate(QStyledItemDelegate):
         option.text = ''
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, option, painter, option.widget)
 
-        escaped = html.escape(text)
-        pattern = re.compile(re.escape(html.escape(term)), re.IGNORECASE)
-        highlighted = pattern.sub(
-            lambda m: (f'<span style="background:{self._HL_BG};color:{self._HL_FG};">'
-                       f'{m.group()}</span>'),
-            escaped
-        )
+        highlighted = self._highlighted_html(text, term, span)
 
         if option.state & QStyle.StateFlag.State_Selected:
             fg = option.palette.highlightedText().color().name()

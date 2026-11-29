@@ -459,3 +459,45 @@ def test_file_and_folder_names_are_searched():
     got = run('bl\u00e5b\u00e6r')                  # composed keyword, decomposed name
     assert list(got) == [f'fs/mobile/Documents/{nfd}.txt']
     assert set(run('trips')) == {'fs/mobile/Trips'}   # the folder, not the files in it
+
+
+def test_keyword_hit_displays_highlight_without_marker_brackets():
+    from PySide6.QtCore import Qt
+    from keyword_search import KeywordSearchMixin
+
+    cases = [
+        ('[metadata: EXIF Comment] [note] <[Needle]>', 'needle',
+         '[metadata: EXIF Comment] [note] <Needle>', 'Needle'),
+        ('A [[needle]] in the source', 'needle', 'A [needle] in the source', 'needle'),
+        ('[folder name] [Folder name]', 'folder name', '[folder name] Folder name', 'Folder name'),
+        ('base64: [a&b]', 'a&b', 'base64: a&b', 'a&b'),
+        ('phone number, with separators: [919-555-1234]', '9195551234',
+         'phone number, with separators: 919-555-1234', '919-555-1234'),
+    ]
+    for context, term, expected, matched in cases:
+        row = KeywordSearchMixin._search_hit_row('file', 'file', (0, context), term)
+        assert row[2].text() == expected
+        start, end = row[2].data(Qt.ItemDataRole.UserRole)
+        assert expected[start:end] == matched
+
+
+def test_name_search_finds_both_app_bundle_and_container_paths():
+    from PySide6.QtCore import QCoreApplication
+    from keyword_search import NameSearchWorker
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    container = '036E363A-EDC5-4A3E-B440-3EB20331A7FA'
+    folder = f'mobile/Containers/Data/Application/{container}'
+    path = folder + '/.com.apple.mobile_container_manager.metadata.plist'
+    bundle_path = path.replace(container, 'com.apple.reminders')
+    physical = 'filesystem1/private/var/' + path
+
+    for term, expected in ((path, physical), (bundle_path, physical),
+                           ('com.apple.reminders', 'filesystem1/private/var/' + folder)):
+        found = []
+        worker = NameSearchWorker(
+            term, [path], [folder], lambda p: 'filesystem1/private/var/' + p,
+            full_path=True, display_path=lambda p: p.replace(container, 'com.apple.reminders'))
+        worker.results_found.connect(lambda filename, _: found.append(filename))
+        worker.run()
+        assert found == [expected]

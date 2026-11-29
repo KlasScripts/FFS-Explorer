@@ -1,0 +1,207 @@
+"""LazySelectionModel (prototype of the recursive File Browser view,
+2026-11-28) keeps the same rows, in the same order, as FileTableModel for
+the same sort and filter, over every selected path; a filter set while only
+the first page is in still covers the whole selection, and only the newest
+request is shown."""
+import importlib.util
+import os
+import random
+import sys
+import time
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, 'app'), ROOT]
+
+HEADERS = ['Name', 'Modified', 'Type', 'Size (Bytes)', 'Files', 'Path']
+
+
+def _main():
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    spec = importlib.util.spec_from_file_location('ffs_main_lazy_sel',
+                                                  os.path.join(ROOT, 'ffs-explorer.py'))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def _rows(n=30000):
+    rnd = random.Random(7)
+    out = {}
+    for i in range(n):
+        p = f'd{i % 97}/f{i:06d}.{rnd.choice(["jpg", "txt", "db"])}'
+        name = p.rsplit('/', 1)[1]
+        mod = f'2024-0{rnd.randint(1, 9)}-1{rnd.randint(0, 9)} 0{rnd.randint(0, 9)}:00:00'
+        out[p] = ([name, mod, name.rsplit('.', 1)[1], f'{rnd.randint(0, 5000):,}', '', p],
+                  p, -1, False, False, False)
+    return out
+
+
+def _drain(app, cond, limit=60):
+    t = time.time() + limit
+    while not cond() and time.time() < t:
+        app.processEvents()
+    assert cond()
+
+
+def _visible(model):
+    return [r[1] for r in model._rows]
+
+
+def test_same_rows_as_file_table_model():
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    m = _main()
+    app = QApplication.instance()
+    rows = _rows()
+    paths = list(rows)
+    ref = m.FileTableModel(HEADERS)
+    ref.append_rows_batch([rows[p] for p in paths])
+    built = []
+    lazy = m.LazySelectionModel(HEADERS, lambda p: (built.append(p), rows[p])[1], lambda p: False)
+    lazy.set_paths(paths[:2000], complete=False)
+    assert lazy.rowCount() == 2000 and built == []           # nothing built until read
+
+    # a filter set while only the first page is in
+    done = []
+    lazy.filter_done.connect(lambda v, t: done.append((v, t)))
+    args = dict(text='f0001', col=-1, text_cols=[0])
+    lazy.set_filter(**args)
+    lazy.set_paths(paths, complete=True)
+    _drain(app, lambda: done and done[-1][1] == len(paths))
+    ref_done = []
+    ref.filter_done.connect(lambda v, t: ref_done.append(v))
+    ref.set_filter(**args)
+    _drain(app, lambda: bool(ref_done))
+    assert _visible(lazy) == _visible(ref) and len(_visible(ref)) > 0
+
+    # sort by each column both ways, the filter still on
+    for col in range(1, len(HEADERS) + 1):
+        for order in (Qt.SortOrder.AscendingOrder, Qt.SortOrder.DescendingOrder):
+            for model in (ref, lazy):
+                laid = []
+                model.layoutChanged.connect(lambda *a, l=laid: l.append(1))
+                model.sort(col, order)
+                _drain(app, lambda l=laid: bool(l))
+            assert _visible(lazy) == _visible(ref), (HEADERS[col - 1], order)
+            assert [r[1] for r in lazy._all_rows] == [r[1] for r in ref._all_rows]
+    assert lazy.row_of_path(_visible(ref)[-1]) == ref.row_of_path(_visible(ref)[-1])
+
+
+def test_only_the_newest_request_is_shown():
+    from PySide6.QtWidgets import QApplication
+    m = _main()
+    app = QApplication.instance()
+    rows = _rows(60000)
+    paths = list(rows)
+    lazy = m.LazySelectionModel(HEADERS, rows.__getitem__, lambda p: False)
+    lazy.set_paths(paths, complete=True)
+    done = []
+    lazy.filter_done.connect(lambda v, t: done.append(v))
+    lazy.set_filter(text='.jpg', col=-1, text_cols=[0])
+    lazy.set_filter(text='f00004', col=-1, text_cols=[0])     # before the first is done
+    _drain(app, lambda: bool(done))
+    for _ in range(20):
+        app.processEvents()
+    assert len(done) == 1
+    assert _visible(lazy) == [p for p in paths if 'f00004' in p.rsplit('/', 1)[1]]
+
+
+def test_wide_folder_yields_before_listing_all_children():
+    from types import SimpleNamespace
+
+    m = _main()
+    files = [f'wide/{i:07d}.txt' for i in range(4 * m._SLICE)]
+    window = SimpleNamespace(folder_map={'wide': files}, full_metadata={},
+                             _empty_folder_entries=set(), _hide_empty_folders=True,
+                             _nested_virtual_paths=set(), _LAZY_FIRST_PAGE=2000)
+    window._classify_entry = m.FastZipBrowser._classify_entry.__get__(window)
+    pages, visited = [], []
+    listing = m.FastZipBrowser._selection_paths(
+        window, {'wide'}, [], lambda paths, *_: pages.append(paths),
+        lambda path, _: visited.append(path))
+    while not pages:
+        next(listing)
+    assert pages == [files[:2000]]
+    assert visited == files[:m._SLICE]
+    for _ in listing:
+        pass
+    assert visited == files
+
+
+def test_size_sort_and_type_filter_do_not_format_rows():
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    m = _main()
+    app = QApplication.instance()
+    sizes = {'small': 1, 'text': 1000, 'large': 2000}
+    built = []
+    model = m.LazySelectionModel(
+        HEADERS, built.append, lambda _: False,
+        path_type=lambda p, _: 'Text' if p == 'text' else 'Picture',
+        path_size=sizes.__getitem__)
+    model.set_paths(list(sizes), complete=False)
+    model.sort(HEADERS.index('Size (Bytes)') + 1, Qt.SortOrder.DescendingOrder)
+    model.set_filter('', type_col=HEADERS.index('Type'), types={'Picture'})
+    _drain(app, lambda: list(model._path_list) == ['large', 'small'])
+    assert built == []
+
+
+def test_processing_refresh_keeps_lazy_selection_sort_and_type_filter(monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    monkeypatch.setenv('FFS_LAZY_SELECTION', '1')
+    m = _main()
+    app = QApplication.instance()
+    window = m.FastZipBrowser()
+    # Use the real File Browser, row builder, and Process Case completion
+    # handlers. The scan output is supplied directly so the test is repeatable.
+    n = int(os.environ.get('FFS_TEST_LAZY_REFRESH_ROWS', '22000'))
+    small, large, discovered = 'selected/a.jpg', 'selected/z.jpg', 'selected/m.unknown'
+    ordinary = [f'selected/f{i:07d}.txt' for i in range(n - 3)]
+    files = [small, large, *ordinary, discovered]
+    window.folder_map = {'': ['selected'], 'selected': files}
+    window.full_metadata = dict.fromkeys(files, {'size': 1})
+    window.full_metadata[large] = {'size': 3}
+    window.full_metadata[discovered] = {'size': 2}
+    window._zip_ui_paths = set(files)
+    window._empty_folder_entries = set()
+    window._checked_folders = {'selected'}
+    window._media_exif = {}
+    window._attachment_links = {}
+    window._duplicate_files = {}
+    window._has_link_count_data = False
+    window._meta_col_keys = ()
+    monkeypatch.setattr(window, '_refresh_bookmark_panel', lambda: None)
+
+    try:
+        window._rebuild_file_view_from_checked()
+        _drain(app, lambda: window.file_model.complete)
+        model = window.file_model
+        assert isinstance(model, m.LazySelectionModel)
+        window._set_type_filter({'Picture'})
+        model.sort(model._headers.index('Size (Bytes)') + 1, Qt.SortOrder.DescendingOrder)
+        _drain(app, lambda: _visible(model) == [large, small])
+
+        types = dict.fromkeys(ordinary, 'Text')
+        types.update(dict.fromkeys((small, large, discovered), 'Picture'))
+        window._on_header_scan_done(types)
+        model = window.file_model
+        _drain(app, lambda: model.complete and model.rowCount() == 3)
+        assert _visible(model) == [large, discovered, small]
+
+        media = dict.fromkeys(files, {'camera': 'Test Camera'})
+        window._on_media_metadata_scan_done(media)
+        model = window.file_model
+        _drain(app, lambda: model.complete and model.rowCount() == 3)
+        assert _visible(model) == [large, discovered, small]
+        row = model._rows[1]
+        assert 'Test Camera' in row[0]
+        assert len(model._all_rows) == n
+        assert len(window._header_type_overrides) == len(window._media_exif) == n
+        assert window._checked_folders == {'selected'}
+    finally:
+        window.close()

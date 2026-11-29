@@ -2490,6 +2490,17 @@ class MediaViewerMixin:
             return (self._is_media_type(r[1])
                     and r[0][sc].replace(',', '').strip('0 ') != '')
         model.set_row_flagger(flag, (id(over), len(over)))
+        if hasattr(model, 'set_path_flagger') and sc >= 0:
+            # The same flag from the path, without building the row
+            # (LazySelectionModel): a file row's Size cell is its size
+            # field written with commas (_build_entry_cols), so "the cell
+            # is not 0" is "the size is not 0"; a folder is never media.
+            meta = self.full_metadata
+
+            def path_flag(p, is_folder):
+                return (not is_folder and self._is_media_type(p)
+                        and bool(meta.get(p, {}).get('size', 0)))
+            model.set_path_flagger(path_flag, (id(over), len(over)))
 
     def _load_media_from_file_model(self):
         """Load the media tab using exactly the current visible file model

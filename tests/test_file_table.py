@@ -78,6 +78,22 @@ def test_reads_back_exactly(table):
     assert t.value(1, 'size') == ui[t.name(1)]['size']
 
 
+def test_lazy_children_and_size_reads_respect_overlays(table):
+    ui, fm, path = table
+    files, folders = ft.open_maps(path)
+    assert all(files.get_size(p) == meta.get('size', 0) for p, meta in ui.items())
+    assert all(list(folders.iter_children(p)) == children for p, children in fm.items())
+    file = next(iter(ui))
+    folder = next(iter(fm))
+    files[file] = {'size': 42}
+    folders[folder] = ['new child']
+    assert files.get_size(file) == 42
+    assert list(folders.iter_children(folder)) == ['new child']
+    del files[file], folders[folder]
+    assert files.get_size(file, -1) == -1
+    assert list(folders.iter_children(folder)) == []
+
+
 def test_behaves_like_a_dict(table):
     ui, fm, path = table
     rnd = random.Random(5)

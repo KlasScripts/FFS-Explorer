@@ -32,7 +32,7 @@ import warnings
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from functools import partial
-from itertools import chain, islice
+from itertools import chain, compress, islice
 from operator import itemgetter
 
 _APP_DIR             = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'app')    # adapters, db_utils, etc.
@@ -1795,10 +1795,26 @@ def _count_selected_files(checked_folders, checked_files, folder_map: dict,
                           is_folder) -> int:
     """How many distinct real files a tick selection resolves to: every
     file at any depth under each ticked folder, plus each ticked file.
-    Reads folder_map only through .get() (no dict iteration), so it can
-    run on _BG_POOL with copies of the two tick sets — see
-    FastZipBrowser._refresh_selected_files_panel_label."""
+    Reads folder_map only through .get() (no dict iteration). The work is
+    _count_selected_files_steps, run here to the end."""
+    steps = _count_selected_files_steps(checked_folders, checked_files, folder_map, is_folder)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as stop:
+            return stop.value
+
+
+def _count_selected_files_steps(checked_folders, checked_files, folder_map: dict,
+                                is_folder):
+    """Generator form of _count_selected_files, for _run_in_slices on the
+    window thread (FastZipBrowser._refresh_selected_files_panel_label):
+    yields every few thousand entries, returns the count. On a worker
+    thread the count competed with the window for Python's lock and
+    doubled every tick step's time: untick pauses 0.24 -> 0.48 s with
+    340,485 ticked folders (2026-11-29)."""
     seen: set[str] = set()
+    work = 0
     # Only folders with no ticked folder above them: every other ticked
     # folder lies inside one of these, so its files are already found.
     # Walking all of them counted each file once per ticked folder above
@@ -1814,7 +1830,8 @@ def _count_selected_files(checked_folders, checked_files, folder_map: dict,
             visited = {folder}
             stack = [folder]
             while stack:
-                for child in folder_map.get(stack.pop(), []):
+                kids = folder_map.get(stack.pop(), [])
+                for child in kids:
                     if child in visited:
                         continue
                     visited.add(child)
@@ -1822,6 +1839,14 @@ def _count_selected_files(checked_folders, checked_files, folder_map: dict,
                         stack.append(child)
                     else:
                         seen.add(child)
+                work += len(kids) + 1
+                if work >= 2048:
+                    work = 0
+                    yield
+        work += 1
+        if work >= 2048:
+            work = 0
+            yield
     seen.update(checked_files)
     return len(seen)
 
@@ -3257,53 +3282,20 @@ class FileTableModel(QAbstractTableModel):
 
     # ── filtering ────────────────────────────────────────────────────────────
 
-    def set_filter(self, text, col=-1, text_cols=None,
-                   date_col=-1, date_from='', date_to='',
-                   type_col=-1, types=None,
-                   extra_date_filters=None, extra_text_filters=None):
-        """Start an incremental filter. Clears visible rows immediately, then
-        adds matching rows in chunks so the UI count updates live.
-
-        text/text_cols — substring match across the given columns (all if None
-                         and col < 0, the single column if col >= 0).
-        date_col/from/to — keep rows whose 'YYYY-MM-DD …' cell date is within
-                           [date_from, date_to] (inclusive, 'YYYY-MM-DD').
-        type_col/types — keep rows whose type cell is in the *types* set
-                         (None = no type filtering).
-
-        extra_date_filters/extra_text_filters — added 2026-10-11 for the
-        File Browser's preset dropdown (see app/file_browser_presets.py),
-        which can need several independent date ranges and/or several
-        independent column criteria ANDed together, something the single
-        date_col/text_cols pair above (designed for the plain filter bar,
-        which only ever has ONE of each) can't express. Each is a list:
-          extra_date_filters: [{'col': int, 'from': 'YYYY-MM-DD', 'to': 'YYYY-MM-DD'}, ...]
-          extra_text_filters: [{'cols': [int, ...], 'mode': 'contains'|'ends_with'|'equals',
-                                'values': [str, ...]}, ...]
-        — every list entry is ANDed with the others and with the plain
-        text/date_col/type_col checks above; within one text entry,
-        'values' is OR'd (see file_browser_presets.match_text) and so are
-        the columns in 'cols'. Plain filter-bar callers never pass these
-        (default None), so existing behavior is unchanged."""
-        self._filter_gen += 1
-        my_gen = self._filter_gen
+    def _filter_predicate(self, text, col=-1, text_cols=None,
+                          date_col=-1, date_from='', date_to='',
+                          type_col=-1, types=None,
+                          extra_date_filters=None, extra_text_filters=None):
+        """(row_ok(row) -> bool, trivial) for set_filter's arguments (see
+        there); trivial when only the files/folders choice applies. Shared
+        by FileTableModel.set_filter and LazySelectionModel.set_filter, so
+        both keep exactly the same rows."""
         needle = text.casefold()
         ncols  = self.columnCount()
         if text_cols is not None:
             check_cols = [c for c in text_cols if c < ncols]
         else:
             check_cols = list(range(ncols)) if col < 0 else [col]
-        total  = len(self._all_rows)
-
-        # Clear visible rows immediately
-        self.beginResetModel()
-        self._rows = []
-        self._rows_version += 1
-        self._path_list = []
-        if self._flag_state is not None:
-            self._flag_state = [[], 0]
-        self.endResetModel()
-
         show_files   = self._show_files
         show_folders = self._show_folders
 
@@ -3337,9 +3329,55 @@ class FileTableModel(QAbstractTableModel):
                                for c in tf['cols']):
                         return False
             return True
+        trivial = (not needle and date_col < 0 and types is None
+                   and not extra_date_filters and not extra_text_filters)
+        return _row_ok, trivial
 
-        if (not needle and date_col < 0 and types is None
-                and not extra_date_filters and not extra_text_filters):
+    def set_filter(self, text, col=-1, text_cols=None,
+                   date_col=-1, date_from='', date_to='',
+                   type_col=-1, types=None,
+                   extra_date_filters=None, extra_text_filters=None):
+        """Start an incremental filter. Clears visible rows immediately, then
+        adds matching rows in chunks so the UI count updates live.
+
+        text/text_cols — substring match across the given columns (all if None
+                         and col < 0, the single column if col >= 0).
+        date_col/from/to — keep rows whose 'YYYY-MM-DD …' cell date is within
+                           [date_from, date_to] (inclusive, 'YYYY-MM-DD').
+        type_col/types — keep rows whose type cell is in the *types* set
+                         (None = no type filtering).
+
+        extra_date_filters/extra_text_filters — added 2026-10-11 for the
+        File Browser's preset dropdown (see app/file_browser_presets.py),
+        which can need several independent date ranges and/or several
+        independent column criteria ANDed together, something the single
+        date_col/text_cols pair above (designed for the plain filter bar,
+        which only ever has ONE of each) can't express. Each is a list:
+          extra_date_filters: [{'col': int, 'from': 'YYYY-MM-DD', 'to': 'YYYY-MM-DD'}, ...]
+          extra_text_filters: [{'cols': [int, ...], 'mode': 'contains'|'ends_with'|'equals',
+                                'values': [str, ...]}, ...]
+        — every list entry is ANDed with the others and with the plain
+        text/date_col/type_col checks above; within one text entry,
+        'values' is OR'd (see file_browser_presets.match_text) and so are
+        the columns in 'cols'. Plain filter-bar callers never pass these
+        (default None), so existing behavior is unchanged."""
+        self._filter_gen += 1
+        my_gen = self._filter_gen
+        _row_ok, trivial = self._filter_predicate(
+            text, col, text_cols, date_col, date_from, date_to, type_col, types,
+            extra_date_filters, extra_text_filters)
+        total  = len(self._all_rows)
+
+        # Clear visible rows immediately
+        self.beginResetModel()
+        self._rows = []
+        self._rows_version += 1
+        self._path_list = []
+        if self._flag_state is not None:
+            self._flag_state = [[], 0]
+        self.endResetModel()
+
+        if trivial:
             visible = [r for r in self._all_rows if _row_ok(r)]
             if visible:
                 # beginInsertRows(0, -1) is an invalid range per Qt docs —
@@ -3506,6 +3544,425 @@ class FileTableModel(QAbstractTableModel):
         self._flag_state = None
         self._path_list = None
         self.layoutChanged.emit()
+
+
+class _LazyRows:
+    """Rows for a list of row numbers, each built when read
+    (LazySelectionModel): len() and the order are the numbers', so a count
+    or a loop over every row still covers the whole selection."""
+    __slots__ = ('ids', 'row')
+
+    def __init__(self, ids, row):
+        self.ids, self.row = ids, row
+
+    def __len__(self):
+        return len(self.ids)
+
+    def __bool__(self):
+        return bool(self.ids)
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return [self.row(j) for j in self.ids[i]]
+        return self.row(self.ids[i])
+
+    def __iter__(self):
+        return map(self.row, self.ids)
+
+
+class _PathsOf:
+    """The paths of a list of row numbers, in order (FileTableModel's
+    _path_list, for row_of_path), without a second list of strings."""
+    __slots__ = ('ids', 'paths')
+
+    def __init__(self, ids, paths):
+        self.ids, self.paths = ids, paths
+
+    def __len__(self):
+        return len(self.ids)
+
+    def __iter__(self):
+        return map(self.paths.__getitem__, self.ids)
+
+    def __getitem__(self, i):
+        return self.paths[self.ids[i]]
+
+    def index(self, path):
+        # paths are unique: its number, then where that number is shown
+        return self.ids.index(self.paths.index(path))
+
+
+def _run_in_slices(steps, alive, done) -> None:
+    """Run the generator *steps* on the window thread, about one frame
+    (FRAME_BUDGET_SECS) per event-loop turn, then done(its return value).
+    Stops silently once alive() is False. On the window thread, not a
+    worker thread: a Python thread doing row work made each of the
+    window's many re-entries into Python (every cell drawn, every timer)
+    wait up to 5 ms for Python's lock, 2.5 s pauses on 1.25 million rows
+    (prototype, 2026-11-28)."""
+    def turn():
+        if not alive():
+            return
+        deadline = time.monotonic() + FRAME_BUDGET_SECS
+        try:
+            while time.monotonic() < deadline:
+                next(steps)
+        except StopIteration as stop:
+            # in a turn of its own: not on top of this turn's frame of work
+            value = stop.value
+            QTimer.singleShot(0, lambda: done(value) if alive() else None)
+            return
+        QTimer.singleShot(0, turn)
+    QTimer.singleShot(0, turn)
+
+
+_SLICE = 2048         # items between yields of a sliced job
+
+
+def _sorted_order_in_slices(rows, steps):
+    """Generator returning the positions of *rows* in the order
+    _sorted_rows(rows, rows, steps) gives (stable; keys made in Python,
+    chunks sorted, merged by heapq.merge), yielding between small pieces."""
+    n = len(rows)
+    order = range(n)
+    builds_rows = isinstance(rows, _LazyRows)
+    for key, rev in steps:
+        keys = []
+        for lo in range(0, n, _SLICE // 4):
+            keys.extend(key(rows[i]) for i in order[lo:lo + _SLICE // 4])
+            if builds_rows and (lo // (_SLICE // 4)) % 16 == 15:
+                gc.freeze()
+            yield
+        chunks = []
+        for lo in range(0, n, 20000):
+            chunks.append(sorted(range(lo, min(lo + 20000, n)), key=keys.__getitem__, reverse=rev))
+            yield
+        if len(chunks) > 1:
+            merged = []
+            it = heapq.merge(*chunks, key=keys.__getitem__, reverse=rev)
+            while True:
+                piece = list(islice(it, 4096))
+                if not piece:
+                    break
+                merged.extend(piece)
+                yield
+        else:
+            merged = chunks[0] if chunks else []
+        new = []
+        for lo in range(0, n, 8 * _SLICE):
+            new.extend(map(order.__getitem__, merged[lo:lo + 8 * _SLICE]))
+            yield
+        order = new
+    return order
+
+
+class LazySelectionModel(FileTableModel):
+    """The File Browser's recursive selection view (PROTOTYPE, 2026-11-28,
+    off unless FFS_LAZY_SELECTION=1): holds the selected paths and a list
+    of row numbers, not the rows. A row is built
+    (FastZipBrowser._build_entry_row, the same as FileTableModel's) when
+    it is drawn or read, and kept. Sorting and filtering run in slices
+    (_run_in_slices) over every selected path, and only the newest
+    request's result is shown; the filtered rows are the ones
+    FileTableModel.set_filter keeps (_filter_predicate). The paths are set
+    whole (set_paths), after a first page that is their start
+    (complete=False)."""
+
+    warm_done = Signal()        # empty-column check finished
+
+    def __init__(self, headers, build_row, is_folder, parent=None, *,
+                 path_type=None, path_size=None):
+        super().__init__(headers, parent)
+        self._build_row = build_row
+        self._is_folder = is_folder
+        self._path_type = path_type
+        self._path_size = path_size
+        self._paths: list = []           # in listing order; a row number indexes it
+        self._built: list = []           # row number -> its row, or None
+        self._ids: list = []             # every row number, in the current order
+        self._vis: list = []             # the shown ones, in the same order
+        self._all_rows = _LazyRows(self._ids, self._row)
+        self._rows = _LazyRows(self._vis, self._row)
+        self._path_list = _PathsOf(self._vis, self._paths)
+        self.complete = False
+        self.warm = False
+        self._warming = False
+        self._job_gen = 0
+        self._sel_gen = 0
+        self._sort_steps = None          # the newest sort (least significant first)
+        self._sorted_by = None           # the sort _ids is already in
+        self._filter_args = None         # the newest filter's set_filter arguments
+        self._no_data_cols = set()       # until warm: hide no column
+        self._flags = self._dirs = None  # row number -> media flag / is a folder
+        self._path_flag = None
+        self._flag_gen = 0
+
+    def _row(self, i):
+        r = self._built[i]
+        if r is None:
+            r = self._built[i] = self._build_row(self._paths[i])
+        return r
+
+    def _rows_of(self, ids) -> list:
+        """The rows of *ids*, in order: one C-level pass over the built
+        rows, building only the missing ones."""
+        rs = list(map(self._built.__getitem__, ids))
+        if None in rs:
+            row = self._row
+            rs = [r if r is not None else row(i) for i, r in zip(ids, rs)]
+        return rs
+
+    # ── the selection ────────────────────────────────────────────────────
+    def set_paths(self, paths: list, complete: bool, dirs=None, flags=None, flag_key=None) -> None:
+        """*dirs*/*flags*: is-folder and the media flag per path, worked out
+        while listing (FastZipBrowser._selection_paths); flags count only
+        if made with the current path flagger (*flag_key*)."""
+        n_old = len(self._paths)
+        if paths[:n_old] != self._paths:          # not a longer list of the same start
+            n_old = 0
+            self._built = []
+        self._built.extend([None] * (len(paths) - n_old))
+        self._paths = paths
+        self._sel_gen += 1
+        self.complete = complete
+        ids = range(len(paths))
+        self._sorted_by = None
+        self._flag_gen = getattr(self, '_flag_gen', 0) + 1
+        if flags is not None and dirs is not None and flag_key == getattr(self, '_path_flag_key', None):
+            self._flags, self._dirs = flags, dirs
+        else:
+            self._flags = self._dirs = None
+            if complete:
+                self._start_flags()
+        if (self._sort_steps is None and self._filter_args is None
+                and ((self._show_files and self._show_folders) or len(ids) <= _SLICE)):
+            self._show(ids, self._type_visible(ids))
+            if complete:
+                self._start_warm()
+            return
+        self._ids = ids
+        self._schedule()
+
+    def _type_visible(self, ids):
+        if self._show_files and self._show_folders:
+            return ids          # the lists are never changed in place, only replaced
+        isf, sf, sd, paths = self._is_folder, self._show_files, self._show_folders, self._paths
+        return [i for i in ids if (sd if isf(paths[i]) else sf)]
+
+    def _install(self, ids, vis) -> None:
+        self._ids, self._vis = ids, vis
+        self._all_rows = _LazyRows(ids, self._row)
+        self._rows = _LazyRows(vis, self._row)
+        self._path_list = _PathsOf(vis, self._paths)
+
+    def _show(self, ids, vis) -> None:
+        self.beginResetModel()
+        self._install(ids, vis)
+        self._rows_version += 1
+        self._flag_state = None
+        self.endResetModel()
+
+    def append_rows_batch(self, rows):
+        raise RuntimeError('LazySelectionModel: rows come from set_paths')
+
+    # ── filter and sort: one sliced job, the newest wins ─────────────────
+    def set_filter(self, text, col=-1, text_cols=None, date_col=-1, date_from='', date_to='',
+                   type_col=-1, types=None, extra_date_filters=None, extra_text_filters=None):
+        self._filter_gen += 1
+        self._filter_args = (text, col, text_cols, date_col, date_from, date_to, type_col,
+                             types, extra_date_filters, extra_text_filters)
+        # cleared at once, as FileTableModel.set_filter does: never the old
+        # rows under the new filter
+        self._show(self._ids, [])
+        self._schedule()
+
+    def _start_sort(self, steps) -> None:
+        self._sort_gen += 1
+        self._sort_steps = steps
+        self._schedule()
+
+    def cancel_pending_work(self) -> None:
+        self._job_gen += 1
+        self._sel_gen += 1
+        self._flag_gen += 1
+
+    def _schedule(self) -> None:
+        self._job_gen += 1
+        gen = self._job_gen
+        ids = self._ids
+        steps = self._sort_steps if self._sort_steps is not self._sorted_by else None
+        if self._filter_args is not None:
+            row_ok, trivial = self._filter_predicate(*self._filter_args)
+        else:
+            row_ok, trivial = None, True
+        isf, sf, sd, paths = self._is_folder, self._show_files, self._show_folders, self._paths
+        rows_of = self._rows_of
+        size_sort = (steps and self._path_size is not None and self._sort_col > 0
+                     and self._sort_col - 1 == self._size_col)
+        filter_types = None
+        if self._path_type is not None and self._filter_args is not None:
+            text, _, _, date_col, _, _, type_col, types, extra_dates, extra_text = self._filter_args
+            if (not text and date_col < 0 and not extra_dates and not extra_text
+                    and types is not None and 0 <= type_col < len(self._headers)
+                    and self._headers[type_col] == 'Type'):
+                filter_types = types
+        if steps:
+            self.sort_busy.emit(True)
+
+        def job():
+            out = ids
+            if steps:
+                if size_sort:
+                    order = yield from _sorted_order_in_slices(
+                        ids, [(lambda i: self._path_size(paths[i]), steps[0][1])])
+                else:
+                    order = yield from _sorted_order_in_slices(_LazyRows(ids, self._row), steps)
+                out = []
+                for lo in range(0, len(order), 8 * _SLICE):
+                    out.extend(map(ids.__getitem__, order[lo:lo + 8 * _SLICE]))
+                    yield
+            if trivial:
+                if sf and sd:
+                    vis = out   # never changed in place, only replaced
+                else:
+                    vis = []
+                    for lo in range(0, len(out), _SLICE):
+                        vis.extend(i for i in out[lo:lo + _SLICE] if (sd if isf(paths[i]) else sf))
+                        yield
+            elif filter_types is not None:
+                vis = []
+                for lo in range(0, len(out), _SLICE):
+                    for i in out[lo:lo + _SLICE]:
+                        path = paths[i]
+                        folder = isf(path)
+                        if (sd if folder else sf) and self._path_type(path, folder) in filter_types:
+                            vis.append(i)
+                    yield
+            else:
+                vis = []
+                for lo in range(0, len(out), _SLICE):
+                    piece = out[lo:lo + _SLICE]
+                    vis.extend(compress(piece, map(row_ok, rows_of(piece))))
+                    if (lo // _SLICE) % 16 == 15:
+                        gc.freeze()     # rows built here: see _start_warm
+                        self.filter_progress.emit(len(vis), len(out))
+                    yield
+            return out, vis
+
+        def done(res):
+            out, vis = res
+            if steps:
+                self.layoutAboutToBeChanged.emit()
+                self._install(out, vis)
+                self._sorted_by = steps
+                self._sorted_applied()
+                self._path_list = _PathsOf(vis, self._paths)
+                self.sort_busy.emit(False)
+            else:
+                self._show(out, vis)
+            if self._filter_args is not None:
+                self.filter_done.emit(len(vis), len(out))
+            if self.complete and not self.warm and not self._warming:
+                self._start_warm()
+
+        _run_in_slices(job(), lambda: gen == self._job_gen, done)
+
+    # ── empty-column check ───────────────────────────────────────────────
+    def _start_warm(self) -> None:
+        self._warming = True
+        n, headers = len(self._paths), self._headers
+        sel = self._sel_gen
+
+        def job():
+            no_data = [i for i, h in enumerate(headers) if h != 'Name']
+            for lo in range(0, n, _SLICE // 4):
+                if not no_data:
+                    break
+                piece = self._rows_of(range(lo, min(lo + _SLICE // 4, n)))
+                cells = [r[0] for r in piece]
+                no_data = [i for i in no_data
+                           if _NO_DATA_VALUES.issuperset(map(str, map(itemgetter(i), cells)))]
+                if (lo // (_SLICE // 4)) % 16 == 15:
+                    # the built rows out of later garbage-collection passes,
+                    # as _rebuild_file_view_from_checked does: a young pass
+                    # over them took up to 72 ms (1.25 million rows)
+                    gc.freeze()
+                yield
+            gc.freeze()
+            return set(no_data)
+
+        def done(res):
+            self._no_data_cols = res
+            self.warm = True
+            self.warm_done.emit()
+        _run_in_slices(job(), lambda: sel == self._sel_gen, done)
+
+    def set_row_flagger(self, flag, key) -> None:
+        # the media flag comes from set_path_flagger (no row built)
+        self._row_flagger, self._row_flags_key = flag, key
+        self._flag_state = None
+
+    def set_path_flagger(self, flag, key) -> None:
+        """flag(path, is_folder) -> the same bool as the row flagger's
+        (MediaViewerMixin._install_media_flagger), worked out for every
+        path in slices once they are all in (_start_flags)."""
+        same = key == getattr(self, '_path_flag_key', None) and self._path_flag is not None
+        self._path_flag, self._path_flag_key = flag, key
+        if same:
+            return      # called before every media read: only a new key works them out again
+        self._flags = self._dirs = None
+        self._flag_gen = getattr(self, '_flag_gen', 0) + 1
+        self._rows_version += 1          # what flagged_rows kept is out of date
+        if self.complete:
+            self._start_flags()
+
+    def _flags_for(self, lo, hi):
+        isf, pf, paths = self._is_folder, self._path_flag, self._paths
+        dirs = [isf(p) for p in paths[lo:hi]]
+        return list(map(pf, paths[lo:hi], dirs)), dirs
+
+    def _start_flags(self) -> None:
+        if getattr(self, '_path_flag', None) is None:
+            return
+        gen, sel, n = self._flag_gen, self._sel_gen, len(self._paths)
+
+        def job():
+            flags, dirs = [], []
+            for lo in range(0, n, _SLICE):
+                f, d = self._flags_for(lo, min(lo + _SLICE, n))
+                flags.extend(f)
+                dirs.extend(d)
+                yield
+            return flags, dirs
+
+        def done(res):
+            self._flags, self._dirs = res
+        _run_in_slices(job(), lambda: gen == self._flag_gen and sel == self._sel_gen, done)
+
+    def flagged_rows(self) -> tuple[tuple, int]:
+        """As FileTableModel's: (paths of the shown media files in order,
+        number of shown files), kept until the shown rows change."""
+        def compute():
+            flags, dirs = self._flags, self._dirs
+            if flags is None or len(flags) != len(self._paths):
+                # asked before the sliced pass is done: the rest now
+                # (path checks only, no rows built)
+                flags, dirs = self._flags_for(0, len(self._paths)) \
+                    if getattr(self, '_path_flag', None) is not None \
+                    else ([False] * len(self._paths), [False] * len(self._paths))
+                self._flags, self._dirs = flags, dirs
+            paths, vis = self._paths, self._vis
+            return (tuple(paths[i] for i in vis if flags[i]),
+                    len(vis) - sum(map(dirs.__getitem__, vis)))
+        return self.cached('flagged', getattr(self, '_path_flag_key', None), compute)
+
+    def distinct_values(self, header: str) -> list[str]:
+        try:
+            col = self._headers.index(header)
+        except ValueError:
+            return []
+        return sorted({c for r in self._all_rows
+                       if col < len(r[0]) and (c := r[0][col])})
 
 
 class BookmarkSplitColorDelegate(QStyledItemDelegate):
@@ -9613,6 +10070,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if hasattr(self, 'file_model'):
             model._show_files   = self.file_model._show_files
             model._show_folders = self.file_model._show_folders
+            if isinstance(self.file_model, LazySelectionModel):
+                self.file_model.cancel_pending_work()
         # setSourceModel first: Qt's proxy releases its C++ pointer to the old
         # model before Python drops the last reference to it.  Reversing this
         # order lets a paint event fire between the Python decref and the C++
@@ -11549,15 +12008,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 cols.append(meta['mtime_local'])     # nested DOS time, local
             else:
                 cols.append(self.format_ts(meta.get(key)))
-        if is_folder and (path in self._nested_archive_map or path in self._leveldb_folder_map
-                         or path in self._embedded_media_containers):
-            size_val = meta.get('size', 0)   # original archive size, or (LevelDB/embedded
-                                             # media) the precomputed sum of all real
-                                             # record/hit values
-        elif is_folder:
-            size_val = self._folder_total_size(path)
-        else:
-            size_val = meta.get('size', 0)
+        size_val = self._entry_display_size(path, is_folder, meta)
         if display_parent is None:
             disp_path = self._display_path(path)
         else:
@@ -11571,6 +12022,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             disp_path,
         ]
         return cols
+
+    def _entry_display_size(self, path: str, is_folder: bool, meta: dict):
+        if is_folder and (path not in self._nested_archive_map
+                          and path not in self._leveldb_folder_map
+                          and path not in self._embedded_media_containers):
+            return self._folder_total_size(path)
+        return meta.get('size', 0)
 
     def _app_for_path(self, path: str) -> str:
         """The owning app's bundle id / package name for the new "App"
@@ -11991,6 +12449,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._cascade_check(child, state)
 
     def _rebuild_file_view_from_checked(self, preserve_filter: bool = False, select_path: str | None = None):
+        if os.environ.get('FFS_LAZY_SELECTION') == '1':      # prototype, off by default
+            return self._rebuild_file_view_lazy(preserve_filter, select_path)
         checked = set(self._checked_folders)   # copy — set may change while batches run
         # Individually-ticked files whose own containing folder ISN'T
         # itself a checked folder — added 2026-10-02 alongside the
@@ -12200,6 +12660,173 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                     self._load_media_from_file_model()
 
         self._sort_lists_then((folders, extra_files), my_gen, _process_batch)
+
+    # The first page of a recursive view is shown at this many paths.
+    _LAZY_FIRST_PAGE = 2000
+
+    def _selection_paths(self, folders, extra_files, first_page=None, path_flag=None):
+        """Generator (run by _run_in_slices) returning every path the
+        recursive view shows, in the order _rebuild_file_view_from_checked
+        adds them: each ticked folder's children (folders sorted), then the
+        individually ticked files, less what _build_entry_row hides
+        (_classify_entry's skip), as (paths, is_folder list, media flag
+        list); the flags from path_flag(path, is_folder), or None.
+        first_page(paths, dirs, flags) is called once with the first
+        _LAZY_FIRST_PAGE."""
+        folders = list(folders)
+        extra_files = sorted(extra_files)
+        # the same order as list.sort, a slice of the work at a time
+        chunks = []
+        for lo in range(0, len(folders), 20000):
+            chunks.append(sorted(folders[lo:lo + 20000]))
+            yield
+        if len(chunks) > 1:
+            folders, it = [], heapq.merge(*chunks)
+            while True:
+                piece = list(islice(it, 8192))
+                if not piece:
+                    break
+                folders.extend(piece)
+                yield
+        else:
+            folders = chunks[0] if chunks else []
+        fm, meta = self.folder_map, self.full_metadata
+        classify = self._classify_entry
+        empty_entries = self._empty_folder_entries
+        out, dirs, flags, page_sent = [], [], [], first_page is None
+        pf = path_flag or (lambda p, isf: False)
+
+        def add(kids):
+            for p in kids:
+                isf = p in fm
+                if isf or empty_entries is None:
+                    size = meta.get(p, {}).get('size', 0) if not isf else 1
+                    if classify(p, p.rsplit('/', 1)[-1], isf, size_hint=size)[2]:
+                        continue
+                elif self._hide_empty_folders and p in empty_entries and p not in self._nested_virtual_paths:
+                    continue
+                out.append(p)
+                dirs.append(isf)
+                flags.append(pf(p, isf))
+
+        children = getattr(fm, 'iter_children', lambda folder: fm.get(folder, ()))
+        groups = chain(map(children, folders), (extra_files,))
+        candidates = chain.from_iterable(groups)
+        while batch := list(islice(candidates, _SLICE)):
+            add(batch)
+            if not page_sent and len(out) >= self._LAZY_FIRST_PAGE:
+                n = self._LAZY_FIRST_PAGE
+                first_page(out[:n], dirs[:n], flags[:n])
+                page_sent = True
+            yield
+        return out, dirs, (flags if path_flag is not None else None)
+
+    def _rebuild_file_view_lazy(self, preserve_filter: bool = False, select_path: str | None = None):
+        """PROTOTYPE of _rebuild_file_view_from_checked (FFS_LAZY_SELECTION=1):
+        the selected paths are listed on _BG_POOL, a first page shown at
+        once, and rows built as drawn (LazySelectionModel); a sort, filter
+        or preset covers every selected path, not the rows loaded so far."""
+        checked = set(self._checked_folders)
+        extra_files = [f for f in self._checked_files
+                       if (f.rsplit('/', 1)[0] if '/' in f else '') not in checked]
+        self._view_path = ""
+        self._view_is_recursive = bool(checked or extra_files)
+        self._view_folder_recursive = False
+        if checked or extra_files:
+            self.tree_view.clearSelection()
+            self.tree_view.setCurrentIndex(QModelIndex())
+        _filter_args = self._current_filter_args() if preserve_filter else None
+        previous_model = self.file_model
+        sort_column = None
+        if preserve_filter and previous_model._sort_col > 0:
+            sort_column = previous_model._headers[previous_model._sort_col - 1]
+        sort_order = previous_model._sort_order
+        has_photos = bool(self._photo_index) and (
+            any(self._photo_key(f) for f in checked)
+            or any(self._photo_key(f.rsplit('/', 1)[0] if '/' in f else '')
+                   for f in extra_files))
+        has_exif = bool(self._media_exif)
+        has_links = bool(self._attachment_links)
+        has_inode = self._inode_col_available()
+        has_link_count = self._has_link_count_data
+        has_dup = bool(self._duplicate_files or getattr(self, '_possible_duplicates', None))
+        headers = (self.file_headers + (_PHOTO_HEADERS if has_photos else [])
+                  + (_EXIF_HEADERS if has_exif else [])
+                  + ([_LINKED_REPORT_HEADER] if has_links else [])
+                  + ([_INODE_HEADER] if has_inode else [])
+                  + ([_LINK_COUNT_HEADER] if has_link_count else [])
+                  + [_META_COL_HEADERS[k] for k in self._meta_col_keys]
+                  + ([_DUPLICATE_COUNT_HEADER, _MD5_HEADER] if has_dup else []))
+        build = partial(self._build_entry_row, photo_cols=has_photos, exif_cols=has_exif,
+                        link_cols=has_links, inode_cols=has_inode,
+                        link_count_cols=has_link_count, dup_cols=has_dup,
+                        hash_keys=tuple(self._meta_col_keys))
+        is_folder = self.folder_map.__contains__
+        metadata = self.full_metadata
+        file_size = getattr(metadata, 'get_size', lambda path: metadata.get(path, {}).get('size', 0))
+
+        def path_type(path, folder):
+            size = file_size(path) if self._empty_folder_entries is None else 1
+            return self._classify_entry(path, path.rsplit('/', 1)[-1], folder, size_hint=size)[0] or ''
+
+        def path_size(path):
+            if not is_folder(path):
+                return file_size(path)
+            return self._entry_display_size(path, True, metadata.get(path, {}))
+
+        model = LazySelectionModel(headers, build, is_folder, path_type=path_type, path_size=path_size)
+        self._set_file_model(model)
+        my_gen = self._load_gen
+        _type_sel   = self._type_filter_selected
+        _type_label = self.filter_type_btn.text()
+        self._update_filter_columns(headers)
+        if preserve_filter:
+            self._type_filter_selected = _type_sel
+            self.filter_type_btn.setText(_type_label)
+        if not checked and not extra_files:
+            idx = self.tree_view.currentIndex()
+            if idx.isValid():
+                self.on_folder_selected(idx)
+            else:
+                self.table_status_label.setText("0 items")
+                self.status_bar.showMessage("No folders selected")
+            return
+        total_folders, total_extra = len(checked), len(extra_files)
+        self.table_status_label.setText("0 items  (listing…)")
+        self.status_bar.showMessage(f"Listing the files of {total_folders:,} selected folder(s)…")
+        alive = lambda: my_gen == self._load_gen
+
+        def first_page(paths, dirs, flags):
+            model.set_paths(paths, complete=False, dirs=dirs, flags=flags, flag_key=flag_key)
+            self.table_status_label.setText(f"{len(paths):,}+ items  (listing…)")
+
+        def finish(listed):
+            ids, dirs, flags = listed
+            if sort_column in headers and model._sort_steps is None:
+                model.sort(headers.index(sort_column) + 1, sort_order)
+            model.set_paths(ids, complete=True, dirs=dirs, flags=flags, flag_key=flag_key)
+            self.file_view.resizeColumnsToContents()
+            if select_path and (self._active_preset_name or
+                                (_filter_args is not None and self._filter_is_active(_filter_args))):
+                def _on_filter_done_select(*_):
+                    model.filter_done.disconnect(_on_filter_done_select)
+                    self._select_file_by_path(select_path)
+                model.filter_done.connect(_on_filter_done_select)
+            if not self._apply_active_filter(_filter_args) and select_path:
+                self._select_file_by_path(select_path)
+            self._apply_column_visibility()
+            self._refresh_table_status()
+            extra_note = f" + {total_extra:,} individually-ticked file(s)" if total_extra else ""
+            self.status_bar.showMessage(
+                f"{len(ids):,} files from {total_folders:,} selected folder(s){extra_note}")
+            model.warm_done.connect(self._apply_column_visibility)
+            if (self.center_tabs.currentIndex() == 1
+                    and not (self._media_showing_embedded or self._media_showing_user_only)):
+                self._load_media_from_file_model()
+
+        flag_key = getattr(model, '_path_flag_key', None)
+        _run_in_slices(self._selection_paths(checked, extra_files, first_page, model._path_flag),
+                       alive, finish)
 
     # Below this many paths the tick lists are sorted at once.
     _BACKGROUND_PATH_SORT_MIN = 20000
@@ -16898,15 +17525,16 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
     def _select_file_by_path(self, path: str) -> None:
         """Select and scroll to the file-browser row for *path*, if visible."""
-        for row in range(self.file_model.rowCount()):
-            if self.file_model._rows[row][1] == path:
-                src_idx   = self.file_model.index(row, 0)
-                proxy_idx = self.proxy_model.mapFromSource(src_idx)
-                if proxy_idx.isValid():
-                    self.file_view.selectRow(proxy_idx.row())
-                    self.file_view.scrollTo(
-                        proxy_idx, QAbstractItemView.ScrollHint.EnsureVisible)
-                return
+        # the model's path lookup, not a walk through every row (a lazy
+        # model would build each row it passed)
+        row = self.file_model.row_of_path(path)
+        if row >= 0:
+            src_idx   = self.file_model.index(row, 0)
+            proxy_idx = self.proxy_model.mapFromSource(src_idx)
+            if proxy_idx.isValid():
+                self.file_view.selectRow(proxy_idx.row())
+                self.file_view.scrollTo(
+                    proxy_idx, QAbstractItemView.ScrollHint.EnsureVisible)
 
     def on_tree_item_changed(self, item):
         if self._tree_populating:
@@ -17447,11 +18075,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         _refresh_bookmark_panel DB round-trip, which would be pure
         waste just to update one label's text.
 
-        Counted on _BG_POOL when any folder is ticked: after "Recursively
-        Add All Files" on IOS17's root this count walked all 830k entries
-        on the GUI thread (1.6 s of frozen window in the frozen exe). The
-        label reads "counting…" until the result lands; a newer refresh
-        supersedes an older one still running."""
+        Counted in slices when any folder is ticked (_run_in_slices): after
+        "Recursively Add All Files" on IOS17's root this count walked all
+        830k entries on the GUI thread in one go (1.6 s of frozen window in
+        the frozen exe); on _BG_POOL it slowed every tick step after it
+        (_count_selected_files_steps). The label reads "counting…" until
+        the result lands; a newer refresh stops an older one still
+        running."""
         self._selection_count_seq = getattr(self, '_selection_count_seq', 0) + 1
         my_seq = self._selection_count_seq
         if not self._checked_folders:
@@ -17464,8 +18094,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         def _is_folder(p):   # _is_folder_path / _is_empty_folder_entry, inlined
             return p in folder_map or (resolve(p) + "/") in zip_names
 
-        fut = _BG_POOL.submit(_count_selected_files, set(self._checked_folders),
-                              set(self._checked_files), folder_map, _is_folder)
+        steps = _count_selected_files_steps(set(self._checked_folders),
+                                            set(self._checked_files), folder_map, _is_folder)
         btn = getattr(self, '_selected_files_btn', None)
         if btn is not None:
             btn.setText("Selected Files  (counting…)")
@@ -17473,19 +18103,21 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if deselect_btn is not None:
             deselect_btn.setEnabled(True)   # a folder is ticked
 
-        def _poll():
-            if my_seq != self._selection_count_seq:
-                return   # superseded by a newer tick
-            if not fut.done():
-                QTimer.singleShot(20, _poll)
-                return
-            try:
-                n = fut.result()
-            except Exception:
-                n = self._current_selection_item_count()   # e.g. tree changed mid-walk
-            self._update_selected_files_row_display(n)
+        # In slices on the window thread, not on _BG_POOL: see
+        # _count_selected_files_steps. A newer tick stops this one.
+        alive = lambda: my_seq == self._selection_count_seq
 
-        QTimer.singleShot(5, _poll)
+        def guarded():
+            try:
+                return (yield from steps)
+            except Exception:
+                return None              # e.g. tree changed mid-walk
+
+        def done(n):
+            if n is None:
+                n = self._current_selection_item_count()
+            self._update_selected_files_row_display(n)
+        _run_in_slices(guarded(), alive, done)
 
     def _update_selected_files_row_display(self, n_selected: int) -> None:
         """The one place that renders the 'Selected Files' row's own

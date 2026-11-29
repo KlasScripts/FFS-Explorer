@@ -439,9 +439,11 @@ class FileTable:
         return self._folder_index.get(row, -1)
 
     def children(self, j: int) -> list:
+        return list(self.iter_children(j))
+
+    def iter_children(self, j: int):
         st = self._child_start[j]
-        name = self.name
-        return [name(c) for c in self._children[st:st + self._child_len[j]]]
+        return map(self.name, self._children[st:st + self._child_len[j]])
 
     def close(self) -> None:
         try:
@@ -599,6 +601,19 @@ class FileList(_Layered):
     def _load(self, i):
         return self.table.entry(i)
 
+    def get_size(self, path, default=0):
+        if path in self.top:
+            return self.top[path].get('size', default)
+        if path in self.gone:
+            return default
+        i = self._locate(path)
+        if i < 0:
+            return default
+        try:
+            return self.table.value(i, 'size')
+        except KeyError:
+            return default
+
     def _stored(self):
         run, n = self.table.names_run, self.table.n_files
         for a in range(0, n, _RUN):
@@ -618,6 +633,15 @@ class FolderMap(_Layered):
 
     def _load(self, j):
         return self.table.children(j)
+
+    def iter_children(self, path):
+        """Read a folder's children in order, respecting overlay changes."""
+        if path in self.top:
+            return iter(self.top[path])
+        if path in self.gone:
+            return iter(())
+        j = self._locate(path)
+        return self.table.iter_children(j) if j >= 0 else iter(())
 
     def _stored(self):
         name = self.table.name

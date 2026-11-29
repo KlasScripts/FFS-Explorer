@@ -4,8 +4,8 @@ import html
 import re
 
 from PySide6.QtWidgets import QApplication, QStyle, QStyledItemDelegate
-from PySide6.QtGui import QTextDocument
-from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFontMetricsF, QTextDocument, QTextOption
+from PySide6.QtCore import QRectF, Qt
 
 
 class HighlightDelegate(QStyledItemDelegate):
@@ -24,12 +24,14 @@ class HighlightDelegate(QStyledItemDelegate):
         self._column = column
         self._span_role = span_role
 
-    def _highlighted_html(self, text, term, span):
+    @staticmethod
+    def _matches(text, term, span):
         if span:
-            start, end = span
-            matches = [(start, end)]
-        else:
-            matches = [m.span() for m in re.finditer(re.escape(term), text, re.IGNORECASE)]
+            return [tuple(span)]
+        return [m.span() for m in re.finditer(re.escape(term), text, re.IGNORECASE)]
+
+    def _highlighted_html(self, text, term, span):
+        matches = self._matches(text, term, span)
         parts = []
         pos = 0
         for start, end in matches:
@@ -65,16 +67,78 @@ class HighlightDelegate(QStyledItemDelegate):
         else:
             fg = option.palette.text().color().name()
 
-        doc = QTextDocument()
-        doc.setDefaultStyleSheet(f'body {{ color: {fg}; }}')
-        doc.setHtml(f'<body>{highlighted}</body>')
-        doc.setTextWidth(option.rect.width())
-
         text_rect = style.subElementRect(
             QStyle.SubElement.SE_ItemViewItemText, option, option.widget)
+
+        doc = QTextDocument()
+        doc.setDefaultFont(option.font)
+        doc.setDefaultStyleSheet(f'body {{ color: {fg}; }}')
+        doc.setHtml(f'<body>{highlighted}</body>')
+        doc.setTextWidth(text_rect.width())
+
+        hit = self._first_hit(text, term, span)
+        if hit is not None and doc.size().height() > text_rect.height() + 0.5:
+            self._paint_one_line(painter, option, text, term, span, hit, fg, text_rect)
+            return
 
         painter.save()
         painter.translate(text_rect.topLeft())
         painter.setClipRect(text_rect.translated(-text_rect.topLeft()))
         doc.drawContents(painter)
+        painter.restore()
+
+    def _first_hit(self, text, term, span):
+        matches = self._matches(text, term, span) if (span or term) else []
+        return matches[0] if matches else None
+
+    def _paint_one_line(self, painter, option, text, term, span, hit, fg, rect):
+        """Text too long for the cell (a long Search Context or file name in a
+        one-line row). Wrapped, the hit could land on a line below the row,
+        leaving only a yellow edge. Instead: one line, moved left so the hit
+        shows (with some of the text before it when there is room), and "…"
+        where text is cut off on either side."""
+        # Tabs and line breaks as spaces (same length, so the span stays
+        # right); whitespace kept so positions match the text.
+        flat = text.translate({9: 32, 10: 32, 11: 32, 12: 32, 13: 32})
+        doc = QTextDocument()
+        doc.setDefaultFont(option.font)
+        doc.setDocumentMargin(0)
+        doc.setDefaultStyleSheet(f'body {{ color: {fg}; }}')
+        opt = QTextOption()
+        opt.setWrapMode(QTextOption.WrapMode.NoWrap)
+        doc.setDefaultTextOption(opt)
+        doc.setHtml(f'<body style="white-space:pre">'
+                    f'{self._highlighted_html(flat, term, span)}</body>')
+        doc.size()
+        line = doc.firstBlock().layout().lineAt(0)
+        start, end = hit
+        x0, x1 = line.cursorToX(start)[0], line.cursorToX(end)[0]
+        full = line.naturalTextWidth()
+        width = rect.width()
+        ell = QFontMetricsF(option.font).horizontalAdvance('…')
+
+        shift = 0.0
+        if x1 > width - ell:                          # the hit is past the right edge
+            avail = max(1.0, width - 2 * ell)
+            lead = max(0.0, min(avail / 4, avail - (x1 - x0)))
+            shift = max(0.0, x0 - lead)
+        left = ell if shift > 0 else 0.0
+        right = ell if full - shift > width - left else 0.0
+        top = (rect.height() - line.height()) / 2
+
+        painter.save()
+        painter.translate(rect.topLeft())
+        painter.save()
+        painter.setClipRect(QRectF(left, 0, max(0.0, width - left - right), rect.height()))
+        painter.translate(left - shift, top)
+        doc.drawContents(painter)
+        painter.restore()
+        painter.setFont(option.font)
+        painter.setPen(QColor(fg))
+        if left:
+            painter.drawText(QRectF(0, top, ell, line.height()),
+                             int(Qt.AlignmentFlag.AlignLeft), '…')
+        if right:
+            painter.drawText(QRectF(width - ell, top, ell, line.height()),
+                             int(Qt.AlignmentFlag.AlignLeft), '…')
         painter.restore()

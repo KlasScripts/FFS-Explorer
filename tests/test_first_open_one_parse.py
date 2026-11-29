@@ -50,6 +50,10 @@ def _open(m, zp, case):
     deadline = time.time() + 30   # the system check runs on its own thread
     while getattr(w, '_system_check_done', False) is False and time.time() < deadline:
         time.sleep(0.05)
+    # The parse child saves the header-tier counts after it reports done
+    # (ffs_metadata); wait for it, or a slow machine reads the case folder
+    # before that row is written (failed on Windows, 2026-11-29).
+    m.wait_for_parse_tail(case)
     return got, status
 
 

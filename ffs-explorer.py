@@ -3658,7 +3658,7 @@ def _sorted_order_in_slices(rows, steps):
 
 class LazySelectionModel(FileTableModel):
     """The File Browser's recursive selection view (PROTOTYPE, 2026-11-28,
-    off unless FFS_LAZY_SELECTION=1): holds the selected paths and a list
+    the default since 2026-11-29; FFS_LAZY_SELECTION=0 turns it off): holds the selected paths and a list
     of row numbers, not the rows. A row is built
     (FastZipBrowser._build_entry_row, the same as FileTableModel's) when
     it is drawn or read, and kept. Sorting and filtering run in slices
@@ -12452,7 +12452,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._cascade_check(child, state)
 
     def _rebuild_file_view_from_checked(self, preserve_filter: bool = False, select_path: str | None = None):
-        if os.environ.get('FFS_LAZY_SELECTION') == '1':      # prototype, off by default
+        # The lazy view is the default since 2026-11-29 (owner);
+        # FFS_LAZY_SELECTION=0 brings back the one below, kept as the
+        # reference it is checked against.
+        if os.environ.get('FFS_LAZY_SELECTION', '1') != '0':
             return self._rebuild_file_view_lazy(preserve_filter, select_path)
         checked = set(self._checked_folders)   # copy — set may change while batches run
         # Individually-ticked files whose own containing folder ISN'T
@@ -12725,7 +12728,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         return out, dirs, (flags if path_flag is not None else None)
 
     def _rebuild_file_view_lazy(self, preserve_filter: bool = False, select_path: str | None = None):
-        """PROTOTYPE of _rebuild_file_view_from_checked (FFS_LAZY_SELECTION=1):
+        """The recursive view, the default (FFS_LAZY_SELECTION=0 for the old one):
         the selected paths are listed on _BG_POOL, a first page shown at
         once, and rows built as drawn (LazySelectionModel); a sort, filter
         or preset covers every selected path, not the rows loaded so far."""

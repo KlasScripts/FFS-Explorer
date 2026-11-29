@@ -1,32 +1,14 @@
 """Work the window waits for, or does itself, stays short (2026-11-21):
-the search-index load stops when asked, the hex reader stops between
+the hex reader stops between
 chunks instead of being killed, the last search hits are added in slices,
 and a report sort runs off the window thread."""
 import os
 import time
 from contextlib import closing
 
-import msgpack
 import pytest
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-
-
-def test_search_index_load_stops_when_asked(tmp_path):
-    import keyword_search as ks
-    from db_utils import _open_cache_db, save_blob
-    entries = [(f'f/{i}.bin', i * 10, 10) for i in range(200_000)]
-    with closing(_open_cache_db(str(tmp_path))) as db:
-        save_blob(db, 'search_entries', ks._SEARCH_ENTRIES_VERSION,
-                  msgpack.packb(entries, use_bin_type=True))
-    w = ks.SearchIndexWorker('unused.zip', case_dir=str(tmp_path))
-    assert len(w._load_from_db()) == 200_000
-    w.stop()
-    assert w._load_from_db() is None             # stopped at the first 20k check
-    got = []
-    w.entries_ready.connect(got.append)
-    w.run()
-    assert got == []                             # nothing handed to the window
 
 
 def test_hex_reader_is_set_aside_not_waited_for():

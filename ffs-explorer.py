@@ -2338,7 +2338,7 @@ class ZipMetadataWorker(QThread):
         import zip_index
         path = zip_index.index_path(self.zip_path, self.case_dir)
         try:
-            if os.path.getmtime(path) >= os.path.getmtime(
+            if zip_index.is_current(path, require_offsets=True) and os.path.getmtime(path) >= os.path.getmtime(
                     zip_cd_cache.cache_path(self.zip_path, self.case_dir)):
                 return
         except OSError:
@@ -13421,7 +13421,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._possible_duplicates = {}    # same size + CRC32, not read (duplicate_scan.POSSIBLE)
         self._duplicate_groups: dict = {}   # md5 -> every member ui_path, rebuilt alongside
         self._photos_prompt_shown = False
-        self._search_entries = None   # clear cached index for the new archive
         self.zip_path = zip_path
         # Clear search UI from the previous archive
         self._stop_keyword_search()
@@ -13450,16 +13449,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # when skipped. See ProcessDialog's own "Index LevelDB..."
         # checkbox for where this moved to.
         self._load_recent_searches_from_db()
-        # Stop the old index worker before replacing the tree model — a running
-        # worker thread can trigger Python GC which traverses freed Qt wrappers.
-        if self._search_index_worker and self._search_index_worker.isRunning():
-            self._search_index_worker.stop()
-            self._search_index_worker.wait()
         self._log(f"SESSION START — Archive loaded: {zip_path}")
         self._reset_tree_model()
         self.tree_view.setModel(self.tree_model)
         self.tree_view.selectionModel().currentChanged.connect(self._on_tree_current_changed)
-        self._start_search_index_build()
+        self._reset_search_for_archive()
         # Clear hex viewer from the previous archive
         # Cooperative, never terminate(): killing a thread mid-read can leave
         # Python and the file handle in an undefined state (2026-11-21).
@@ -15472,9 +15466,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._tree_done = True
             self._maybe_hide_load_progress()
             return
-        if self._search_index_worker and self._search_index_worker.isRunning():
-            self._search_index_worker.stop()
-            self._search_index_worker.wait()
         self._reset_tree_model()
         self.tree_view.setModel(self.tree_model)
         self.tree_view.selectionModel().currentChanged.connect(self._on_tree_current_changed)
@@ -19003,7 +18994,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         _stop(getattr(self, '_media_page_prefetch_worker', None), method='stop')
         _stop(getattr(self, '_art_media_thumb_worker', None), method='stop')
         self._timeline_stop_worker()
-        _stop(getattr(self, '_search_index_worker', None), method='stop')
         _stop(getattr(self, 'ex_worker', None), method='cancel')
         _stop(getattr(self, '_sql_preview_worker', None), method='requestInterruption')
         _stop(getattr(self, '_single_file_embedded_worker', None))

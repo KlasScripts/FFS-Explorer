@@ -10,6 +10,7 @@ actually put the data — never against another implementation.
 """
 import os
 import struct
+import zipfile
 import zlib
 
 import pytest
@@ -214,4 +215,96 @@ def test_gap_equal_to_header_shape_difference_is_read_not_guessed(tmp_path):
     entries = _entries(300, cd_zip64=lambda i: i >= 100,
                        gap_after=lambda i: 12 if i == 150 else 0)
     zip_path, infos, expected = _load(tmp_path, entries)
+    assert zc.compute_data_offsets(zip_path, infos) == expected
+
+
+def test_keyword_jobs_reuse_sidecar_and_keep_physical_offsets(tmp_path, monkeypatch):
+    import threading
+    import keyword_search
+    import zip_index
+
+    archive = str(tmp_path / "search.zip")
+    case_dir = str(tmp_path)
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("folder/stored", b"first evidence")
+        z.writestr("folder/compressed", b"not in the stored scope", zipfile.ZIP_DEFLATED)
+        z.writestr("folder/empty", b"")
+        with z.open("folder/ñ-last", "w", force_zip64=True) as f:
+            f.write(b"last evidence")
+    assert zc.save(archive, case_dir)
+    index_file = zip_index.index_path(archive, case_dir)
+    with open(index_file, "wb") as f:
+        f.write(b"FFSIDX\x00\x03")  # the archive already had an old sidecar
+    zc.build_index_child(archive, case_dir, processes=1)
+    assert zip_index.is_current(index_file, require_offsets=True)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("keyword search read a local header from a complete index")
+
+    monkeypatch.setattr(keyword_search, "_local_data_offset", unexpected)
+    monkeypatch.setattr(zc, "_build_data_offset_column", unexpected)
+    stop = threading.Event()
+    entries, missing = keyword_search._read_search_entries(archive, case_dir, stop, lambda _: True)
+    assert missing == 0
+    with open(archive, "rb") as f:
+        for name, offset, size in entries:
+            f.seek(offset)
+            assert f.read(size) == (b"first evidence" if name.endswith("stored") else b"last evidence")
+    assert [name for name, _, _ in entries] == ["folder/stored", "folder/ñ-last"]
+    scoped, missing = keyword_search._read_search_entries(
+        archive, case_dir, stop, lambda name: name.endswith("stored"))
+    assert (scoped, missing) == (entries[:1], 0)
+    hits = []
+    worker = keyword_search.KeywordSearchWorker(
+        archive, "evidence", case_dir=case_dir, archive_names={"folder/ñ-last"})
+    worker.results_found.connect(lambda name, results: hits.append((name, results)))
+    worker.run()
+    assert [(name, results[0][0]) for name, results in hits] == [("folder/ñ-last", 5)]
+    stop.set()
+    assert keyword_search._read_search_entries(archive, case_dir, stop, lambda _: True) == ([], 0)
+
+
+def test_incomplete_index_reports_missing_search_jobs_and_retries_on_open(tmp_path):
+    import threading
+    import keyword_search
+    import zip_index
+
+    archive = tmp_path / "evidence.zip"
+    offline = tmp_path / "offline.zip"
+    case_dir = str(tmp_path)
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("evidence.txt", b"evidence")
+    assert zc.save(str(archive), case_dir)
+    archive.rename(offline)
+    zc.build_index_child(str(archive), case_dir, processes=1)
+    index_file = zip_index.index_path(str(archive), case_dir)
+    assert zip_index.is_current(index_file)
+    assert not zip_index.is_current(index_file, require_offsets=True)
+    finished = []
+    worker = keyword_search.KeywordSearchWorker(str(archive), "evidence", case_dir=case_dir)
+    worker.finished.connect(lambda *args: finished.append(args))
+    worker.run()
+    assert finished == [(0, 0, 1, True)]
+    assert "1 file(s)" in worker.archive_error
+
+    offline.rename(archive)
+    entries, missing = keyword_search._read_search_entries(
+        str(archive), case_dir, threading.Event(), lambda _: True)
+    assert len(entries) == 1 and missing == 0
+    zc.build_index_child(str(archive), case_dir, processes=1)
+    assert zip_index.is_current(index_file, require_offsets=True)
+
+
+def test_one_damaged_local_header_leaves_only_that_file_out(tmp_path):
+    # A damaged local header (signature overwritten) must not cost the rest
+    # of the batch its offsets; that one file is missing, never guessed.
+    import zipfile
+    zip_path = str(tmp_path / 'raw.zip')
+    expected = _write_zip(zip_path, _entries(20))
+    infos = zipfile.ZipFile(zip_path).infolist()
+    bad = infos[5]
+    with open(zip_path, 'r+b') as fh:
+        fh.seek(bad.header_offset)
+        fh.write(b'XXXX')
+    del expected[bad.filename]
     assert zc.compute_data_offsets(zip_path, infos) == expected

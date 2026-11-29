@@ -11,10 +11,9 @@ from contextlib import closing
 from functools import lru_cache
 from itertools import batched
 
-import msgpack
 
 from adapters import FfsAdapter
-from db_utils import (_open_cache_db, _open_results_db, OldSchemaError, save_blob, load_blob,
+from db_utils import (_open_cache_db, _open_results_db, OldSchemaError,
                       load_bookmark_groups, load_bookmark_entries,
                       save_search_scope_files, load_search_scope_files,
                       save_evidence_page_map, load_evidence_page_map,
@@ -22,10 +21,9 @@ from db_utils import (_open_cache_db, _open_results_db, OldSchemaError, save_blo
 from highlight_delegate import HighlightDelegate
 import keyword_scan
 from zip_cd_cache import CachedZipView, load as _zcd_load, compute_data_offsets as _compute_data_offsets
+from zip_cd_cache import open_index as _open_zip_index, _local_data_offset
 from zip_entry import ZipEntry
 from zip_reader import ZipReader, read_nested_entry
-
-_SEARCH_ENTRIES_VERSION = '3'   # 2: offsets past the 4 GiB ZIP64 boundary were 12 bytes off; 3: earlier captures of repeated paths (A-72)
 
 # Cellebrite internal metadata entries — excluded from "all files" searches.
 _CELLEBRITE_META_PREFIXES = ('metadata1/', 'metadata2/')
@@ -169,123 +167,45 @@ _REPORT_JUMP_ROLE = Qt.ItemDataRole.UserRole + 10
 
 # ── Shared zip-entry scanner ─────────────────────────────────────────────────
 
-def _build_zip_entries(zip_path: str, stop,
-                       case_dir: str | None = None,
-                       delta: int | None = None) -> list:
-    """Return list of (name, data_offset, file_size) for all STORED entries.
-    *stop* is a threading.Event; set it to abort early.
-
-    Deliberately NO raw-zipfile fallback on the main archive — per this
-    project's own standing Convention and direct instruction, this never
-    reads the main archive any other way than through the local .zcd
-    sidecar. Returns empty (search finds nothing) rather than a network
-    central-directory read when .zcd genuinely isn't available — which,
-    for every real caller of this function, means the case hasn't
-    finished loading yet, since .zcd creation is the very first step of
-    that load; a keyword search can't run before then regardless."""
-    entries = []
-    if not case_dir:
-        return entries
+def _read_search_entries(zip_path, case_dir, stop, include):
+    """Build this search's jobs from the mapped ZIP columns on its worker."""
+    index = _open_zip_index(zip_path, case_dir) if case_dir else None
+    if index is None:
+        raise OSError("The archive index is unavailable")
+    entries, unresolved = [], []
     try:
-        infolist = _zcd_load(zip_path, case_dir)
-    except Exception:
-        infolist = None
-    if infolist is None:
-        return entries
-
-    stored = [
-        info for info in infolist
-        if info.compress_type == zipfile.ZIP_STORED and info.file_size > 0
-    ]
-    offsets = _compute_data_offsets(zip_path, stored, delta=delta)
-    for info in stored:
-        if stop.is_set():
-            return entries
-        if info.filename in offsets:
-            entries.append((info.filename, offsets[info.filename], info.file_size))
-    return entries
-
-
-# ── SearchIndexWorker ─────────────────────────────────────────────────────────
-
-class SearchIndexWorker(QThread):
-    """Build (or restore from DB) the zip entry index in the background.
-
-    Emits entries_ready once the list is available so the mixin can cache it
-    before the first search is ever started.
-    """
-    # `object`, not `list`: PySide6 turns a `list` argument into a
-    # QVariantList, deep-copying ~830k tuples on emit and back on the GUI
-    # thread (same trap as ZipMetadataWorker.metadata_ready). run() returns
-    # right after emitting, so handing over the list itself is safe.
-    entries_ready = Signal(object)   # list of (name, data_offset, file_size)
-
-    def __init__(self, zip_path: str,
-                 case_dir: str | None = None, delta: int | None = None,
-                 parent=None):
-        super().__init__(parent)
-        self.zip_path        = zip_path
-        self.case_dir        = case_dir
-        self.delta           = delta
-        self._stop           = threading.Event()
-
-    def stop(self):
-        self._stop.set()
-
-    def run(self):
-        # Try the DB cache first (keyed by zip file size for cheap validation)
-        if self.case_dir:
-            cached = self._load_from_db()
-            if self._stop.is_set():
-                return
-            if cached is not None:
-                self.entries_ready.emit(cached)
-                return
-
-        entries = _build_zip_entries(self.zip_path, self._stop,
-                                     case_dir=self.case_dir, delta=self.delta)
-        if self._stop.is_set():
-            return
-
-        if self.case_dir:
-            self._save_to_db(entries)
-
-        self.entries_ready.emit(entries)
-
-    def _load_from_db(self) -> list | None:
-        try:
-            with closing(_open_cache_db(self.case_dir)) as db:
-                raw = load_blob(db, 'search_entries', _SEARCH_ENTRIES_VERSION)
-            if raw is None:
-                return None
-            # One entry at a time rather than msgpack.unpackb(raw): a single
-            # unpackb call holds the GIL until it returns, and on IOS17 this
-            # blob is 90 MB, so the GUI thread froze for the whole unpack at
-            # every case open. Same list, with the GIL yielded every 20k rows.
-            unp = msgpack.Unpacker(raw=False, max_buffer_size=0)
-            unp.feed(raw)
-            del raw
-            # Checks stop every 20k rows too: opening another case waits
-            # for this thread (start_loading), and until 2026-11-21 it
-            # waited for the whole unpack.
-            rows = []
-            for i in range(unp.read_array_header()):
-                rows.append(tuple(next(unp)))
-                if i % 20000 == 19999:
-                    if self._stop.is_set():
-                        return None
-                    time.sleep(0)
-            return rows or None
-        except Exception:
-            return None
-
-    def _save_to_db(self, entries: list) -> None:
-        try:
-            raw = msgpack.packb(entries, use_bin_type=True)
-            with closing(_open_cache_db(self.case_dir)) as db:
-                save_blob(db, 'search_entries', _SEARCH_ENTRIES_VERSION, raw)
-        except Exception:
-            pass
+        for i in range(len(index)):
+            if stop.is_set():
+                break
+            size = index.file_size[i]
+            if not size or index.compress_type[i] != zipfile.ZIP_STORED:
+                continue
+            name = index.name(i)
+            if not include(name):
+                continue
+            offset = index.data_offsets[i]
+            if offset:
+                entries.append((name, offset, size))
+            else:
+                unresolved.append((name, index.header_offset[i], size))
+        missing = 0
+        if unresolved and not stop.is_set():
+            # An index built while the evidence was unavailable can still
+            # open the case. Try only its unresolved headers on this worker.
+            try:
+                with open(zip_path, "rb") as archive:
+                    for name, header, size in unresolved:
+                        if stop.is_set():
+                            break
+                        try:
+                            entries.append((name, _local_data_offset(archive, header), size))
+                        except OSError:
+                            missing += 1
+            except OSError:
+                missing = len(unresolved)
+        return entries, missing
+    finally:
+        index.close()
 
 
 # ── KeywordSearchWorker ───────────────────────────────────────────────────────
@@ -374,7 +294,7 @@ class KeywordSearchWorker(QThread):
     def __init__(self, zip_path: str, keyword: str,
                  entries=None, scope="all",
                  exclude_prefixes: tuple = (), case_dir: str | None = None,
-                 delta: int | None = None, exclude_entry=None, base64: bool = True,
+                 exclude_entry=None, base64: bool = True, archive_names=None,
                  media_head_tail: int = 0, media_names=frozenset(),
                  skip_entry=None, media_meta: bool = False, resolve=None, parent=None):
         super().__init__(parent)
@@ -404,19 +324,9 @@ class KeywordSearchWorker(QThread):
         self._prebuilt_entries = entries
         self._scope            = scope
         self._exclude_prefixes = exclude_prefixes
-        # Only ever actually used when *entries* is None — the first
-        # search of a session, before self._search_entries has been
-        # cached (see _resolve_search_scope). Previously missing
-        # entirely, which meant that first search always fell through to
-        # _build_zip_entries' own (now removed) raw-zipfile fallback,
-        # silently re-reading the WHOLE central directory over the
-        # network a second time despite .zcd already existing by the
-        # time any search can run at all — the exact cost the .zcd
-        # sidecar exists to eliminate, on the single most common path in
-        # the app. Threaded through here to fix that at the source.
-        self._case_dir         = case_dir
-        self._delta            = delta
-        self.entries: list     = []
+        self._case_dir = case_dir
+        self._archive_names = archive_names
+        self.archive_error = ""
         self._patterns: list   = _make_patterns(keyword)
         self._b64: list        = keyword_scan.make_base64_patterns(keyword) if base64 else []
         self._phone: list      = keyword_scan.make_phone_patterns(keyword)
@@ -424,27 +334,30 @@ class KeywordSearchWorker(QThread):
     def stop(self):
         self._stop.set()
 
-    def _build_entries(self) -> list:
-        return _build_zip_entries(self.zip_path, self._stop,
-                                  case_dir=self._case_dir, delta=self._delta)
+    def _include_archive_entry(self, name):
+        if self._archive_names is not None and name.lstrip('/') not in self._archive_names:
+            return False
+        if self._scope == "app_data":
+            return _is_app_user_path(name)
+        return (not name.lstrip('/').startswith(self._exclude_prefixes)
+                and not (self._exclude_entry and self._exclude_entry(name)))
 
     def run(self):
+        missing = 0
         if self._prebuilt_entries is not None:
             entries = self._prebuilt_entries
         else:
-            self.status_update.emit("Preparing search index…")
-            full_entries = self._build_entries()
-            self.entries = full_entries
-            if self._scope == "app_data":
-                entries = [e for e in full_entries if _is_app_user_path(e[0])]
-            elif self._exclude_prefixes or self._exclude_entry:
-                skip = self._exclude_entry
-                entries = [e for e in full_entries
-                           if not any(e[0].lstrip('/').startswith(p)
-                                      for p in self._exclude_prefixes)
-                           and not (skip and skip(e[0]))]
-            else:
-                entries = full_entries
+            try:
+                entries, missing = _read_search_entries(
+                    self.zip_path, self._case_dir, self._stop, self._include_archive_entry)
+            except OSError as exc:
+                self.archive_error = str(exc)
+                self.status_update.emit(self.archive_error)
+                self.finished.emit(0, 0, 0, True)
+                return
+            if missing:
+                self.archive_error = f"ZIP data offsets unavailable for {missing:,} file(s)"
+                self.status_update.emit(self.archive_error)
         if self._skip_entry:
             skip = self._skip_entry
             kept = [e for e in entries if not skip(e[0])]
@@ -490,7 +403,8 @@ class KeywordSearchWorker(QThread):
                 _last_prog = now
                 self.progress.emit(done, total)
         hits += getattr(self, '_meta_hits', 0)
-        self.finished.emit(hits, done + n_meta, total + n_meta, self._stop.is_set())
+        self.finished.emit(hits, done + n_meta, total + n_meta + missing,
+                           self._stop.is_set() or bool(missing))
 
     def _search_media_metadata(self, entries: list) -> tuple[list, int]:
         """Search the saved text metadata of the pictures/videos among
@@ -1696,7 +1610,6 @@ class KeywordSearchMixin:
         self._search_hit_count: int = 0
         self._search_pending_workers: set[str] = set()
         self._search_main_finish_stats: tuple | None = None
-        self._search_index_worker: SearchIndexWorker | None = None
         self._db_loader: DbSearchLoader | None = None
         self._db_loader_term: str = ""
         self._db_loader_db_key: str = ""
@@ -1706,7 +1619,6 @@ class KeywordSearchMixin:
         self._pending_db_hits: list[tuple] = []
         self._live_hit_buffer: list[tuple] = []
         self._live_hit_flush_scheduled = False
-        self._search_entries:     list | None = None
         self._search_incomplete:  bool = False
         self._search_incomplete_files: tuple[int,int] = (0, 0)  # (done, total)
         self._search_folder_items: dict[str, QStandardItem] = {}
@@ -1887,11 +1799,11 @@ class KeywordSearchMixin:
             self.search_scope_combo.setCurrentIndex(0)
         self.search_scope_combo.blockSignals(False)
 
-    def _filter_entries_by_ui_paths(self, ui_paths: list, nested_map: dict) -> tuple:
-        """Return (filtered_zip_entries, filtered_nested_map) for the given ui_paths.
+    def _resolve_restricted_search_paths(self, ui_paths: list, nested_map: dict) -> tuple:
+        """Return (physical_names, filtered_nested_map) for the given ui_paths.
 
-        Regular files are resolved to physical zip-entry names and matched against
-        self._search_entries.  Extracted archives (in nested_map) are routed to the
+        Regular files are resolved to physical zip-entry names for the search
+        worker. Extracted archives (in nested_map) are routed to the
         NestedArchiveSearchWorker — their content lives outside the FFS zip.
         """
         physical_names: set = set()
@@ -1919,17 +1831,12 @@ class KeywordSearchMixin:
             except Exception:
                 pass
 
-        if not physical_names or self._search_entries is None:
-            return [], scoped_nested
-
-        filtered = [e for e in self._search_entries
-                    if e[0].lstrip('/') in physical_names]
-        return filtered, scoped_nested
+        return physical_names, scoped_nested
 
     def _resolve_search_scope(self, scope, *, names_only=False) -> tuple:
-        """Return (scoped_entries, scoped_nested_map, scope_label, scope_ui_paths).
+        """Return (scoped_names, scoped_nested_map, scope_label, scope_ui_paths).
 
-        scoped_entries=None means pass all entries to the worker (it handles filtering).
+        scoped_names=None leaves archive path filtering to the worker.
         scope_ui_paths is the list of ui_paths for BM/selected scopes, None otherwise.
         """
         nested_map = getattr(self, '_nested_archive_map', {})
@@ -1941,7 +1848,7 @@ class KeywordSearchMixin:
             group_id   = scope['group_id']
             group_name = scope.get('name', 'Bookmarks')
             ui_paths   = self._get_ui_paths_for_search_scope(group_id)
-            entries, nm = (None, {}) if names_only else self._filter_entries_by_ui_paths(ui_paths, nested_map)
+            entries, nm = (None, {}) if names_only else self._resolve_restricted_search_paths(ui_paths, nested_map)
             return entries, nm, f"BM: {group_name}", ui_paths
 
         if scope == 'selected':
@@ -1955,35 +1862,13 @@ class KeywordSearchMixin:
                         seen.add(child)
                         ui_paths.append(child)
             ui_paths.extend(p for p in getattr(self, '_checked_files', ()) if p not in seen)
-            entries, nm = (None, {}) if names_only else self._filter_entries_by_ui_paths(ui_paths, nested_map)
+            entries, nm = (None, {}) if names_only else self._resolve_restricted_search_paths(ui_paths, nested_map)
             return entries, nm, f"selected files ({len(ui_paths):,})", ui_paths
 
         if scope == 'app_data':
-            entries = (
-                [e for e in self._search_entries if _is_app_user_path(e[0])]
-                if self._search_entries is not None and not names_only else None
-            )
-            return entries, {p: v for p, v in nested_map.items() if _is_app_user_path(p)}, "App Data", None
+            return None, {p: v for p, v in nested_map.items() if _is_app_user_path(p)}, "App Data", None
 
-        # "all" — exclude Cellebrite internal metadata entries, and on iOS the
-        # system partition, which is not included anywhere (A-82)
-        exclude = (
-            _CELLEBRITE_META_PREFIXES
-            if self._adapter.format == FfsAdapter.FORMAT_CELLEBRITE
-            else ()
-        )
-        system = self._ios_system_entry_check()
-        if names_only:
-            entries = None
-        elif self._search_entries is not None and (exclude or system):
-            entries = [e for e in self._search_entries
-                       if not any(e[0].lstrip('/').startswith(p) for p in exclude)
-                       and not (system and system(e[0]))]
-        elif self._search_entries is not None:
-            entries = self._search_entries
-        else:
-            entries = None
-        return entries, nested_map, "All User Data" if scope == "user_data" else "all files", None
+        return None, nested_map, "All User Data" if scope == "user_data" else "all files", None
 
     def _search_media_names(self) -> frozenset:
         """Zip names of the files the header scan typed as a picture or video
@@ -3507,12 +3392,8 @@ class KeywordSearchMixin:
 
     # ── Search lifecycle ──────────────────────────────────────────────────────
 
-    def _start_search_index_build(self):
-        """Kick off background index build immediately after an archive is loaded."""
-        if self._search_index_worker and self._search_index_worker.isRunning():
-            self._search_index_worker.stop()
-            self._search_index_worker.wait()
-        self._search_entries = None
+    def _reset_search_for_archive(self):
+        """Clear the previous archive's search state."""
         self._current_scope_ui_paths = None
         self._set_incomplete_banner()   # clear any banner left from the previous archive
         self.search_results_model.clear()
@@ -3525,17 +3406,6 @@ class KeywordSearchMixin:
         self.search_field.clear()
         self.search_status.setText("")
         self._search_scope_files_btn.setVisible(False)
-        worker = SearchIndexWorker(
-            self.zip_path,
-            case_dir=self._case_dir,
-            delta=self._local_extra_delta,
-        )
-        worker.entries_ready.connect(self._on_search_index_ready)
-        self._search_index_worker = worker
-        worker.start()
-
-    def _on_search_index_ready(self, entries: list):
-        self._search_entries = entries or None
 
     def _current_header_scan_tier(self) -> tuple[int, int]:
         """(complete_tier, requested_tier) for the current case.
@@ -3719,19 +3589,11 @@ class KeywordSearchMixin:
         scope = self.search_scope_combo.currentData()
         is_restricted = isinstance(scope, dict) or scope == 'selected'
 
-        # For restricted scopes (bookmark / selected), we need the index to already
-        # be ready so we can resolve ui_paths to physical entry names.
-        if is_restricted and not names_only and self._search_entries is None:
-            QMessageBox.information(
-                self, "Index Building",
-                "The search index is still building — please wait a moment and try again.")
-            return
-
-        scoped_entries, scoped_nested_map, scope_label, scope_ui_paths = self._resolve_search_scope(scope, names_only=names_only)
+        scoped_names, scoped_nested_map, scope_label, scope_ui_paths = self._resolve_search_scope(scope, names_only=names_only)
         self._current_scope_ui_paths = scope_ui_paths
         self._search_scope_files_btn.setVisible(False)
 
-        if is_restricted and not (scope_ui_paths if names_only else scoped_entries or scoped_nested_map):
+        if is_restricted and not (scope_ui_paths if names_only else scoped_names or scoped_nested_map):
             what = ("No files are currently selected."
                     if scope == 'selected'
                     else "This bookmark group has no entries yet.")
@@ -3753,8 +3615,7 @@ class KeywordSearchMixin:
                 'WHERE term_id=(SELECT id FROM search_index WHERE keyword=?)',
                 (db_key,)))
 
-        # For the fallback case (entries=None, worker builds its own list) the
-        # worker still needs scope/exclude_prefixes to do its own filtering.
+        # The archive worker applies these scope rules to the mapped columns.
         worker_scope = scope if scope in ('app_data', 'all') else 'all'
         worker_exclude = (
             _CELLEBRITE_META_PREFIXES
@@ -3784,12 +3645,11 @@ class KeywordSearchMixin:
             self._search_progress_dlg.cancelled.connect(self._cancel_keyword_search)
             self._search_worker = KeywordSearchWorker(
                 self.zip_path, term,
-                entries=scoped_entries,
+                archive_names=scoped_names,
                 scope=worker_scope,
                 exclude_prefixes=worker_exclude,
                 exclude_entry=self._ios_system_entry_check() if worker_scope == 'all' else None,
                 case_dir=self._case_dir,
-                delta=getattr(self, '_local_extra_delta', None),
                 media_head_tail=keyword_scan.MEDIA_HEAD_TAIL if search_media_limited else 0,
                 media_meta=search_media_limited,
                 resolve=self._adapter.resolve if search_media_limited else None,
@@ -4101,8 +3961,6 @@ class KeywordSearchMixin:
 
     def _finalize_search_results_now(self, total_hits: int, files_done: int,
                                      files_total: int, stopped: bool):
-        if self._search_entries is None and self._search_worker is not None:
-            self._search_entries = self._search_worker.entries or None
         self.search_btn.setEnabled(True)
         self.search_stop_btn.setEnabled(False)
         db_key  = self._current_search_db_key or self.search_field.text().strip()
@@ -4153,8 +4011,10 @@ class KeywordSearchMixin:
             if dlg:
                 dlg.mark_interrupted(n_files)
             self._set_incomplete_banner(files_searched, total_files)
+            archive_error = getattr(self._search_worker, "archive_error", "")
+            reason = archive_error or "interrupted"
             self.search_status.setText(
-                f"'{term}'{scope_tag} — partial search, interrupted ({hits_label})")
+                f"'{term}'{scope_tag} — partial search, {reason} ({hits_label})")
         else:
             if dlg:
                 dlg.mark_finished(n_files, self._search_hit_count)

@@ -22,7 +22,6 @@ import msgpack
 
 # Per-key blob versions — increment a version string to invalidate stale data.
 _FOLDER_DATA_VERSION    = '8'
-_SEARCH_ENTRIES_VERSION = '1'
 
 # Bump whenever the schema changes incompatibly — or when data already
 # stored in the cache was computed wrongly and must not survive.

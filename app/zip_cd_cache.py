@@ -375,19 +375,20 @@ def build_index_child(zip_path: str, case_dir: str, processes: int | None = None
     child_priority.lower_this_process()   # the window is served first
     global INDEX_PROCESSES
     INDEX_PROCESSES = processes
-    index = open_index(zip_path, case_dir)
+    index = _open_index(zip_path, case_dir, cache_path(zip_path, case_dir), retry_offsets=True)
     if index is not None:
         index.close()
 
 
-def _open_index(zip_path: str, case_dir: str, zcd_path: str):
+def _open_index(zip_path: str, case_dir: str, zcd_path: str, *, retry_offsets: bool = False):
     """The mapped index for this .zcd, built from it first when it is
     missing, older than the .zcd, or of an older format. None if the .zcd
     cannot be indexed (where zipfile would also have refused it)."""
     import zip_index
     path = zip_index.index_path(zip_path, case_dir)
     try:
-        if os.path.getmtime(path) >= os.path.getmtime(zcd_path):
+        if (os.path.getmtime(path) >= os.path.getmtime(zcd_path)
+                and zip_index.is_current(path, require_offsets=retry_offsets)):
             return zip_index.ZipIndex(path)
     except (OSError, zip_index.IndexError_, ValueError, KeyError):
         pass
@@ -398,6 +399,7 @@ def _open_index(zip_path: str, case_dir: str, zcd_path: str):
             payload = fh.read()
         parsed = zip_index.parse_directory(payload, zcd_path=zcd_path, payload_file_off=len(_MAGIC),
                                            processes=_index_processes())
+        parsed["data_offsets"], parsed["offsets_ready"] = _build_data_offset_column(zip_path, parsed)
         zip_index.write(parsed, path, hashlib.sha256(payload).hexdigest())
         return zip_index.ZipIndex(path)
     except (OSError, zip_index.IndexError_, UnicodeDecodeError):
@@ -721,10 +723,17 @@ def _zip64_len(extra: bytes) -> int:
     return 0 if off == n else -1
 
 
+def _local_data_offset(fh, header_offset: int) -> int:
+    fh.seek(header_offset)
+    header = fh.read(30)
+    if len(header) != 30 or header[:4] != b'PK\x03\x04':
+        raise OSError(f"Invalid ZIP local header at {header_offset}")
+    fname_len, extra_len = struct.unpack_from('<HH', header, 26)
+    return header_offset + 30 + fname_len + extra_len
+
+
 def _header_offset_read(fh, info: zipfile.ZipInfo) -> int:
-    fh.seek(info.header_offset + 26)
-    fname_len, extra_len = struct.unpack('<HH', fh.read(4))
-    return info.header_offset + 30 + fname_len + extra_len
+    return _local_data_offset(fh, info.header_offset)
 
 
 def _learn_sample(infos) -> tuple[list, dict]:
@@ -753,7 +762,6 @@ def _learn_sample(infos) -> tuple[list, dict]:
             spread(group, _SAMPLE_PER_GROUP)
         return list(picks.values()), {o: nxt[o] for o in picks if o in nxt}
 
-    from zip_index import IndexEntry
     index = infos._index
     hdr, flags = index.header_offset, index.flag_bits
     order = sorted(range(len(index)), key=hdr.__getitem__)     # stable: ties keep index order
@@ -785,7 +793,7 @@ def _learn_sample(infos) -> tuple[list, dict]:
             j -= 1
         if j >= 0 and offs[j] == o:
             nxt[o] = offs[j + 1]
-    return [IndexEntry(index, r) for r in rows.values()], nxt
+    return [index.entry(r) for r in rows.values()], nxt
 
 
 def _learn_layout(fh, layout: _Layout) -> bool:
@@ -801,7 +809,10 @@ def _learn_layout(fh, layout: _Layout) -> bool:
         name_len = _name_len(info)
         if z64 < 0 or name_len < 0:
             continue
-        data_off = _header_offset_read(fh, info)
+        try:
+            data_off = _header_offset_read(fh, info)
+        except OSError:
+            continue                                  # a damaged header teaches nothing
         deltas.setdefault(z64, set()).add(
             data_off - info.header_offset - 30 - name_len - len(info.extra))
         if info.header_offset in nxt:
@@ -811,6 +822,81 @@ def _learn_layout(fh, layout: _Layout) -> bool:
     layout.trailer_by_dd = {k: next(iter(v)) for k, v in trailers.items()
                             if len(v) == 1 and next(iter(v)) >= 0}
     return bool(layout.delta_by_zip64 and layout.trailer_by_dd)
+
+
+class _OffsetColumns:
+    """The parsed central-directory columns needed to sample local headers."""
+
+    def __init__(self, parsed):
+        self._cols = parsed["cols"]
+        self._extras = parsed["extras"]
+        self.header_offset = self._cols["header_offset"]
+        self.flag_bits = self._cols["flag_bits"]
+
+    def __len__(self):
+        return len(self.header_offset)
+
+    def extra(self, i):
+        start = self._cols["extra_start"][i]
+        return self._extras[start:start + self._cols["extra_len"][i]]
+
+    def entry(self, i):
+        from types import SimpleNamespace
+        return SimpleNamespace(header_offset=self.header_offset[i], flag_bits=self.flag_bits[i],
+                               compress_size=self._cols["compress_size"][i],
+                               stored_name_len=self._cols["stored_name_len"][i], extra=self.extra(i))
+
+
+def _derive_data_offset(layout, header, name_len, extra, flags, compressed_size):
+    trailer = layout.trailer_by_dd.get(bool(flags & 0x08))
+    delta = layout.delta_by_zip64.get(_zip64_len(extra) if extra else 0)
+    if trailer is None or delta is None or name_len < 0:
+        return 0
+    local_extra = len(extra) + delta
+    data_offset = header + 30 + name_len + local_extra
+    k = bisect_right(layout.offsets, header)
+    if (0 <= local_extra <= 0xFFFF and k < len(layout.offsets)
+            and layout.offsets[k] - data_offset - compressed_size == trailer):
+        return data_offset
+    return 0
+
+
+def _build_data_offset_column(zip_path, parsed):
+    index = _OffsetColumns(parsed)
+    cols = parsed["cols"]
+    data_offsets = array("Q", [0]) * len(index)
+    headers = index.header_offset
+    if not headers:
+        return data_offsets, True
+    order = range(len(index))
+    if any(headers[i] > headers[i + 1] for i in range(len(index) - 1)):
+        order = sorted(order, key=headers.__getitem__)
+    neighbours = headers if isinstance(order, range) else array("Q", (headers[i] for i in order))
+    layout = _Layout(neighbours, _Entries(index))
+    ready = True
+    try:
+        with open(zip_path, "rb") as fh:
+            try:
+                learned = _learn_layout(fh, layout)
+            except OSError:
+                learned = False
+            for i in order:
+                if cols["compress_type"][i] != zipfile.ZIP_STORED or not cols["file_size"][i]:
+                    continue
+                header = headers[i]
+                offset = (_derive_data_offset(layout, header, cols["stored_name_len"][i],
+                                              index.extra(i), index.flag_bits[i],
+                                              cols["compress_size"][i]) if learned else 0)
+                if not offset:
+                    try:
+                        offset = _local_data_offset(fh, header)
+                    except OSError:
+                        ready = False
+                        continue
+                data_offsets[i] = offset
+    except OSError:
+        ready = False  # zero marks offsets unavailable, which search reports as incomplete
+    return data_offsets, ready
 
 
 def probe_delta(zip_path: str, infos: list[zipfile.ZipInfo]) -> None:
@@ -844,32 +930,23 @@ def compute_data_offsets(
                     print(f"[zip_cd_cache] no consistent layout learned for {zip_path} "
                           "— reading every local header (correct, just slower)")
             if layout is not None and layout.trusted:
-                # Inlined: this loop runs over every stored entry of an
-                # 800k-entry archive when the keyword-search index is built.
-                offs, n_offs = layout.offsets, len(layout.offsets)
-                delta_by_zip64, trailer_by_dd = layout.delta_by_zip64, layout.trailer_by_dd
                 for info in infos:
-                    trailer = trailer_by_dd.get(bool(info.flag_bits & 0x08))
-                    extra = info.extra
-                    delta = delta_by_zip64.get(_zip64_len(extra) if extra else 0)
-                    name = info.filename
-                    stored = info.orig_filename
-                    name_len = len(stored) if stored.isascii() else _name_len(info)
-                    k = bisect_right(offs, info.header_offset)
-                    if trailer is None or delta is None or name_len < 0 or k >= n_offs:
-                        unresolved.append(info)
-                        continue
-                    local_extra = len(extra) + delta
-                    data_off = info.header_offset + 30 + name_len + local_extra
-                    if (0 <= local_extra <= 0xFFFF
-                            and offs[k] - data_off - info.compress_size == trailer):
-                        result[name] = data_off
+                    data_off = _derive_data_offset(
+                        layout, info.header_offset, _name_len(info), info.extra,
+                        info.flag_bits, info.compress_size)
+                    if data_off:
+                        result[info.filename] = data_off
                     else:
                         unresolved.append(info)
             else:
                 unresolved = list(infos)
             for info in sorted(unresolved, key=lambda i: i.header_offset):
-                result[info.filename] = _header_offset_read(fh, info)
+                # One damaged local header leaves only that file out (the
+                # caller sees it missing), never the rest of the batch.
+                try:
+                    result[info.filename] = _header_offset_read(fh, info)
+                except OSError:
+                    continue
     except OSError:
         pass
     return result

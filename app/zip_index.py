@@ -48,7 +48,7 @@ import struct
 import zlib
 from array import array
 
-_MAGIC = b"FFSIDX\x00\x03"   # 3: name rule A-80 and the renames section
+_MAGIC = b"FFSIDX\x00\x04"   # 4: stored-file data offsets
 _HEADER = struct.Struct("<8sQ")              # magic, number of sections
 _SECTION = struct.Struct("<16sQQ")           # name, offset, length
 _CD_RECORD = struct.Struct("<4s6H3L5H2L")
@@ -500,11 +500,16 @@ def index_path(zip_path: str, case_dir: str) -> str:
 def write(parsed: dict, path: str, cd_sha256: str) -> None:
     """Write *parsed* to *path* (via a temporary file, so a crash never
     leaves half an index)."""
-    sections = [("cd_sha256", cd_sha256.encode("ascii")), ("names", parsed["names"]),
+    sections = [("offsets_ready", bytes([parsed.get("offsets_ready", False)])),
+                ("cd_sha256", cd_sha256.encode("ascii")), ("names", parsed["names"]),
                 ("origs", parsed["origs"]), ("extras", parsed["extras"]),
                 ("table", parsed["table"].tobytes()), ("order", parsed["order"].tobytes()),
                 ("renames", json.dumps(parsed["renames"], ensure_ascii=False).encode("utf-8"))]
     sections += [(name, parsed["cols"][name].tobytes()) for name, _code in _COLUMNS]
+    offsets = parsed.get("data_offsets")
+    if offsets is None:
+        offsets = array("Q", [0]) * len(parsed["cols"]["header_offset"])
+    sections.append(("data_offsets", offsets.tobytes()))
     head = _HEADER.size + _SECTION.size * len(sections)
     offset = (head + 7) & ~7
     table, blobs = [], []
@@ -520,6 +525,23 @@ def write(parsed: dict, path: str, cd_sha256: str) -> None:
         f.write(b"\x00" * (((head + 7) & ~7) - head))
         f.writelines(blobs)
     os.replace(tmp, path)
+
+
+def is_current(path: str, *, require_offsets: bool = False) -> bool:
+    try:
+        with open(path, "rb") as f:
+            magic, n = _HEADER.unpack(f.read(_HEADER.size))
+            if magic != _MAGIC or not n:
+                return False
+            if not require_offsets:
+                return True
+            name, offset, size = _SECTION.unpack(f.read(_SECTION.size))
+            if name.rstrip(b"\x00") != b"offsets_ready" or size != 1:
+                return False
+            f.seek(offset)
+            return f.read(1) == b"\x01"
+    except (OSError, struct.error):
+        return False
 
 
 class ZipIndex:
@@ -539,6 +561,7 @@ class ZipIndex:
             sec[name.rstrip(b"\x00").decode("ascii")] = mv[off:off + length]
         for name, code in _COLUMNS:
             setattr(self, name, sec[name].cast(code))
+        self.data_offsets = sec["data_offsets"].cast("Q")
         self.cd_sha256 = bytes(sec["cd_sha256"]).decode("ascii")
         self._names, self._origs, self._extras = sec["names"], sec["origs"], sec["extras"]
         self._table = sec["table"].cast("i")
@@ -600,7 +623,7 @@ class ZipIndex:
         return IndexEntry(self, i)
 
     def close(self) -> None:
-        for attr in [name for name, _c in _COLUMNS] + ["_names", "_origs", "_extras", "_table", "order"]:
+        for attr in [name for name, _c in _COLUMNS] + ["data_offsets", "_names", "_origs", "_extras", "_table", "order"]:
             v = getattr(self, attr, None)
             if isinstance(v, memoryview):
                 v.release()

@@ -57,13 +57,10 @@ _PATH_COLUMNS = (
     ("casecache.db", "processing_registry", "ui_path"),
 )
 
-# Saved views built from the old names; each is rebuilt when missing.
-_REBUILT_BLOBS = ("load_snapshot", "folder_data", "search_entries")
-# Of those, the ones only an earlier open can have saved: their presence
-# means an older version used the case. (search_entries is not one: on a
-# case's first open, the search's own file list is being built from the
-# new names at the same time.)
-_EARLIER_OPEN_BLOBS = ("load_snapshot", "folder_data")
+# Saved views rebuilt when missing, plus a retired search cache that
+# can still contain old paths in cases written before the sidecar migration.
+_REBUILT_BLOBS = ("load_snapshot", "folder_data")
+_OBSOLETE_BLOBS = ("search_entries",)
 
 _OR_TERMS = 200          # instr() terms per query
 
@@ -171,11 +168,12 @@ def migrate(zip_path: str, case_dir: str, index_opener) -> dict | None:
                             if db == "casecache.db":
                                 counts[f"{table}.{column}"] = list(_rewrite(cache, renamer, table, column))
                         views_dropped = cache.execute(
-                            f"SELECT COUNT(*) FROM blobs WHERE key IN ({','.join('?' * len(_EARLIER_OPEN_BLOBS))})",
-                            _EARLIER_OPEN_BLOBS).fetchone()[0]
+                            f"SELECT COUNT(*) FROM blobs WHERE key IN ({','.join('?' * len(_REBUILT_BLOBS))})",
+                            _REBUILT_BLOBS).fetchone()[0]
+                        drop_keys = _REBUILT_BLOBS + _OBSOLETE_BLOBS
                         cache.execute(
-                            f"DELETE FROM blobs WHERE key IN ({','.join('?' * len(_REBUILT_BLOBS))})",
-                            _REBUILT_BLOBS)
+                            f"DELETE FROM blobs WHERE key IN ({','.join('?' * len(drop_keys))})",
+                            drop_keys)
                 finally:
                     cache.close()
             with res:

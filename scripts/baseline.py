@@ -41,6 +41,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from collections import Counter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The test archives' folder; FFS_TEST_DATA points elsewhere (e.g. the PC's
@@ -430,7 +431,10 @@ def _child(args):
     return proc.returncode, round(time.monotonic() - t, 1), (proc.stderr or "")[-3000:]
 
 
-def run(out, run_id, labels):
+def run(out, run_id, labels, discard_case=False):
+    _paths()
+    from app.version import app_version
+
     for label in labels:
         zip_path = ARCHIVES[label]
         base = os.path.join(out, label, run_id)
@@ -442,6 +446,7 @@ def run(out, run_id, labels):
         os.makedirs(outputs)
         summary = {"archive": label, "zip": zip_path, "zip_bytes": os.path.getsize(zip_path),
                    "python": sys.version.split()[0], "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                   "app_version": app_version(),
                    "git": subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True,
                                          text=True).stdout.strip(),
                    "steps": {}}
@@ -456,6 +461,8 @@ def run(out, run_id, labels):
             print(f"{label} {run_id} {step}: rc={rc} {secs}s", flush=True)
             with open(os.path.join(base, "summary.json"), "w") as f:
                 json.dump(summary, f, indent=1)
+        if discard_case and _run_problem(out, label, run_id) is None:
+            shutil.rmtree(case_dir)
 
 
 def _load(path):
@@ -516,20 +523,42 @@ def compare(out, a, b, show=5) -> int:
                        | {"reports/" + f for f in os.listdir(os.path.join(da, "reports"))}
                        | {"reports/" + f for f in os.listdir(os.path.join(db_, "reports"))})
         print(f"== {label}")
+        for run_id in (a, b):
+            summary = _load(os.path.join(out, label, run_id, "summary.json")) or {}
+            print(f"  {run_id}: {summary.get('app_version') or 'version unavailable'} ({summary.get('git', '')})")
+        parser_status = []
+        for run_id in (a, b):
+            parsers = _load(os.path.join(out, label, run_id, "parsers.json")) or {}
+            parser_status.append({
+                "load_errors": parsers.get("load_errors"),
+                **{f"report/{name}": {"error": state.get("error"), "notes": state.get("notes")}
+                   for name, state in parsers.get("reports", {}).items()},
+            })
+        for key in sorted(parser_status[0].keys() | parser_status[1].keys()):
+            before, after = (status.get(key) for status in parser_status)
+            if before != after:
+                any_diff = True
+                print(f"  {key} diagnostics: {before!r} -> {after!r}")
         for n in names:
             key = n[:-len(".jsonl.gz")]
+            paths = [os.path.join(d, n) for d in (da, db_)]
+            if not all(os.path.isfile(path) for path in paths):
+                any_diff = True
+                print(f"  {key}: output missing in {a if not os.path.isfile(paths[0]) else b}")
+                continue
             skip = volatile.get(key, {}).get("fields", [])
-            la, lb = _read(os.path.join(da, n), skip), _read(os.path.join(db_, n), skip)
+            la, lb = (_read(path, skip) for path in paths)
             if la == lb:
                 continue
             any_diff = True
-            sa, sb = set(la), set(lb)
-            print(f"  {key}: {len(la)} vs {len(lb)} rows, {len(sa - sb)} only in {a}, {len(sb - sa)} only in {b}"
+            sa, sb = Counter(la), Counter(lb)
+            removed, added = sa - sb, sb - sa
+            print(f"  {key}: {len(la)} vs {len(lb)} rows, {sum(removed.values())} only in {a}, {sum(added.values())} only in {b}"
                   + (f" (ignoring {skip})" if skip else ""))
-            for line in sorted(sa - sb)[:show]:
-                print(f"    - {line[:300]}")
-            for line in sorted(sb - sa)[:show]:
-                print(f"    + {line[:300]}")
+            for line in sorted(removed)[:show]:
+                print(f"    - {removed[line]} × {line[:300]}")
+            for line in sorted(added)[:show]:
+                print(f"    + {added[line]} × {line[:300]}")
         for step in ("open_cold", "session", "parsers"):
             ta, tb = _load(os.path.join(out, label, a, f"{step}.json")), _load(os.path.join(out, label, b, f"{step}.json"))
             if ta and tb:
@@ -584,13 +613,15 @@ def main():
     r.add_argument("--out", required=True)
     r.add_argument("--run", required=True)
     r.add_argument("--archive", action="append", choices=sorted(ARCHIVES), help="default: all six")
+    r.add_argument("--discard-case", action="store_true",
+                   help="delete the generated scratch case after a complete run, keeping comparison outputs")
     c = sub.add_parser("compare")
     c.add_argument("out")
     c.add_argument("a")
     c.add_argument("b")
     args = ap.parse_args()
     if args.cmd == "run":
-        run(os.path.expanduser(args.out), args.run, args.archive or list(ARCHIVES))
+        run(os.path.expanduser(args.out), args.run, args.archive or list(ARCHIVES), args.discard_case)
     else:
         sys.exit(compare(os.path.expanduser(args.out), args.a, args.b))
 

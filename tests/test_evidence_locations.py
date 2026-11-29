@@ -182,7 +182,11 @@ def test_user_type_label():
         'This extraction has 2 users: 0 (owner), 10 (work profile)'
 
 
-_ALICE = os.path.join(ROOT, 'test_data', 'alice_work_profile_user10')
+# The Android test-phone captures live in the private ffs-lab-data repo,
+# not in this public one (2026-11-29): FFS_LAB_DATA, else ffs-lab-data
+# beside this checkout. Skipped where it is not cloned.
+_LAB_DATA = os.environ.get('FFS_LAB_DATA') or os.path.join(os.path.dirname(os.path.abspath(ROOT)), 'ffs-lab-data')
+_ALICE = os.path.join(_LAB_DATA, 'alice_work_profile_user10')
 
 
 @pytest.mark.skipif(not os.path.isdir(_ALICE), reason="Alice lab fixture not on this machine")

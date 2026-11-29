@@ -90,6 +90,21 @@ user 0.
 repeat `data/data` and `data/media/0` path for path (35,267 of 35,267 and
 1,197 of 1,197). Including them counts every file twice.
 
+**Odd folder names under shared storage (Lab: Alice emulator, Android 16,
+2026-11-21).** A folder at `data/media/0/...` (ASCII three periods) or
+`data/media/0/…` (Unicode ellipsis U+2026) is a normal user directory, not
+an OS feature. On this image:
+
+- ASCII `...` did **not** appear in Google Files’ Internal storage list
+  (full scroll) and its PNGs were **not** typed as images in MediaStore
+  (`media_type=0`), so Files’ Images category and typical Photos discovery
+  missed them.
+- Unicode `…` **did** appear in Files and was indexed as an image
+  (bucket `…`).
+- Both remain visible in an FFS extraction / `adb`. Full write-up:
+  `android_ellipsis_hide/README.md` in the private `ffs-lab-data` repo. Not yet checked on a
+  physical phone or older Android.
+
 ## iOS
 
 Paths are written the Cellebrite way (`mobile/...`, no `private/var/`).
@@ -146,7 +161,7 @@ target silently opened the nearest existing parent folder.
     - On Alice (Android 16), `users/10.xml` and `users/0.xml` are binary
       XML and read as "work profile" and "owner" (type attribute, not the
       name). Test: `test_user_type_from_real_android_16_abx`, skipped when
-      `test_data/alice_work_profile_user10/` is absent.
+      `alice_work_profile_user10/` (private `ffs-lab-data` repo) is absent.
     - Alice's user 10 folder listing (package level, plus every folder of
       `data/media/10` and `data/system/users`) finds users 0 and 10.
       Resolved against it:

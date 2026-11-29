@@ -9,6 +9,14 @@ import zip_index
 pytestmark = pytest.mark.filterwarnings('ignore:Duplicate name')
 
 
+def _w(z, name, data):
+    """writestr that keeps a backslash in the name: on Windows ZipInfo(name)
+    turns os.sep into '/', so the name is set after construction."""
+    info = zipfile.ZipInfo('x')
+    info.filename = name
+    z.writestr(info, data)
+
+
 def _payload(tmp_path, n=900):
     p = tmp_path / 'a.zip'
     with zipfile.ZipFile(p, 'w', zipfile.ZIP_STORED) as z:
@@ -17,7 +25,7 @@ def _payload(tmp_path, n=900):
             if i % 50 == 0:
                 z.writestr(f'dir{i % 7}/f{i}.txt', b'again')      # a path stored twice
             if i % 97 == 0:
-                z.writestr(f'odd\\name{i}.bin', b'b')              # a backslash: A-80
+                _w(z, f'odd\\name{i}.bin', b'b')          # a backslash: A-80
     raw = p.read_bytes()
     cd_off = raw.rfind(b'PK\x01\x02', 0, raw.find(b'PK\x05\x06'))
     payload = raw                                                   # .zcd payload: the zip's bytes
@@ -84,7 +92,7 @@ def _zip_payload(tmp_path, entries):
     p = tmp_path / 'r.zip'
     with zipfile.ZipFile(p, 'w', zipfile.ZIP_STORED) as z:
         for n in entries:
-            z.writestr(n, b'x')
+            _w(z, n, b'x')
     return p.read_bytes()
 
 

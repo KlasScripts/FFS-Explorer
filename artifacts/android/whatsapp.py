@@ -9,7 +9,7 @@ description = ("Messages from WhatsApp's local database (msgstore.db, "
               "table."
               " Chat members (Chat Groups summary only, hidden in this report; 2026-10-24): everyone in each conversation, from group members from group_participant_user; the owner's number from shared_prefs/com.whatsapp_preferences_light.xml (registration_jid). Where a group's member list is empty it says so. This is membership as at extraction, not at the time of any message, so no message row claims who received it."
               " Reactions (2026-10-29): message_add_on type 56 with its emoji in message_add_on_reaction, shown on the message that was reacted to as \"emoji person time\", comma separated; that time is written in UTC. Last Reaction Time is the newest one."
-              " Text and Event (2026-10-29): Text is exactly what the database stores. This report's own labels (calls, system lines, Photo/GIF/Sticker, location kind, Poll, unknown types) are in Event, never in Text. Group lines name the person message_system_chat_participant stores, not \"you\". Direction of a system row (type 7) is System, not Sent: the database stores from_me 1 on every system row, including groups dated years before the phone's first message (Pixel 7a image), so it does not show who acted. from_me is a column as stored.")
+              " Text shows the stored message wording. Media Caption separately shows message_media.media_caption. This report's own labels (calls, system lines, Photo/Audio/Video/GIF/Sticker, location kind, Poll, unknown types) are in Event. Group lines name the person message_system_chat_participant stores, not \"you\". Direction of a system row (type 7) is System, not Sent: the database stores from_me 1 on every system row, including groups dated years before the phone's first message (Pixel 7a image), so it does not show who acted. from_me is a column as stored.")
 app_path = "data/data/com.whatsapp"
 files    = {
     "msgstore": "databases/msgstore.db",
@@ -495,9 +495,8 @@ def _load_template_text(conn):
 
 
 def _kind_phrase(message_type):
-    """Short label for a media type confirmed on the same phone.
-    Used only when the message has no caption."""
-    return {1: "Photo", 13: "GIF", 20: "Sticker"}.get(message_type, "")
+    """Short label for a media type confirmed on the test phone."""
+    return {1: "Photo", 2: "Audio", 3: "Video", 13: "GIF", 20: "Sticker"}.get(message_type, "")
 
 
 def _load_call_phrases(conn):
@@ -950,7 +949,9 @@ def run(paths):
     conn.execute("ATTACH DATABASE ? AS contacts_db", (f'file:{paths["wa"]}?mode=ro',))
     cur = conn.cursor()
 
-    cur.execute("""
+    media_columns = {row[1] for row in conn.execute("PRAGMA table_info(message_media)")}
+    media_caption = "message_media.media_caption" if "media_caption" in media_columns else "NULL"
+    cur.execute(f"""
         SELECT
             m._id                                                               AS message_id,
             m.from_me,
@@ -980,6 +981,7 @@ def run(paths):
             m.chat_row_id                                                       AS raw_chat_row_id,
             m.timestamp                                                         AS sent_time,
             m.text_data                                                         AS text,
+            {media_caption}                                                     AS media_caption,
             message_media.file_path                                             AS media_path,
             message_location.latitude,
             message_location.longitude,
@@ -1131,6 +1133,7 @@ def run(paths):
             "deleted_for_everyone": "Deleted for everyone" if r["message_type"] == 15 else "",
             "sent_time":        r["sent_time"],
             "text":             text,
+            "media_caption":    r["media_caption"],
             # Written by this report, not stored as message text: a call,
             # a system line, a media kind, a location kind, a poll.
             "event":            event,

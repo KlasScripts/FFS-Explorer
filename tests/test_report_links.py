@@ -95,6 +95,9 @@ def test_android_whatsapp_chat_type():
     # Event is the report's own words; it never reuses or alters the stored text.
     assert wa._event_label(1, None) == 'Photo'
     assert wa._event_label(1, 'look at this') == 'Photo'
+    assert wa._event_label(2, None) == 'Audio'
+    assert wa._event_label(3, None) == 'Video'
+    assert wa._event_label(3, 'stored caption') == 'Video'
     assert wa._event_label(0, 'meet here', location_kind='Current location') == 'Current location'
     assert wa._event_label(0, 'Video call tonight?') == ''
     assert wa._event_label(90, None, call='Video call, Not answered') == 'Video call, Not answered'
@@ -143,7 +146,7 @@ def test_android_whatsapp_chat_type():
     assert wa._system_phrase('') == ''
     assert wa._kind_phrase(1) == 'Photo'
     assert wa._kind_phrase(13) == 'GIF' and wa._kind_phrase(20) == 'Sticker'
-    assert wa._kind_phrase(2) == ''
+    assert wa._kind_phrase(99) == ''
 
 
 def test_android_whatsapp_poll_vote_rows(tmp_path):

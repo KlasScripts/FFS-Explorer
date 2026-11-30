@@ -9,7 +9,9 @@ Most columns are copied from the database. A few are interpreted. The one that m
 
 **Text** is exactly what the database stores for the message (`message.text_data`; for a template message, the wording in `message_template`). This report never writes its own words into it, so a search, a keyword list, or a quote from Text only finds what is stored.
 
-**Event** is this report's own label for what kind of row it is: a call ("Video call, Not answered"), a system line ("Encryption notice"), a media kind (Photo, GIF, Sticker), a location kind, "Poll", or "Unknown message type N" for an empty row of a type not named here. The tables below give the rules. Chat Groups counts calls from Event, not from Text, so a typed "video call later?" is not a call.
+**Media Caption** shows the linked `message_media.media_caption` value separately from Text. The VM capture has eight document rows with this field populated, including one whose Text is empty. The captioned videos in that capture store their wording in `message.text_data`.
+
+**Event** is this report's own label for what kind of row it is: a call ("Video call, Not answered"), a system line ("Encryption notice"), a media kind (Photo, Audio, Video, GIF, Sticker), a location kind, "Poll", or "Unknown message type N" for an empty row of a type not named here. The tables below give the rules. Chat Groups counts calls from Event, not from Text, so a typed "video call later?" is not a call.
 
 **Poll Options** and **Poll Votes** are the option names from `message_poll_option` and the number of vote rows. The voters are on the WhatsApp Poll Votes report.
 
@@ -234,8 +236,8 @@ For a row of one of these codes, Event says **Unknown message type** and the num
 
 | Code | Rows | Where else a name was offered | Used here |
 |---|---|---|---|
-| Message type 2 | 61, all blank | IPED: audio. The file is `audio/ogg` (opus). The bubble was not opened. | No |
-| Message type 3 | 48, 39 blank | IPED: video. | No |
+| Message type 2 | 61, all blank | Audio. The media row records `audio/ogg; codecs=opus`. | Yes |
+| Message type 3 | 48, 39 blank | Video. VM send rows 9317, 9318 and 9327 have `video/mp4` attachments. | Yes |
 | Message type 9 | 21, 1 blank | IPED: document. | No |
 | Message type 14 | 2, both have text | IPED: contact. The card is in `message_vcard`. | No |
 | Message type 45 | 3, all blank | IPED: a message with buttons or a title (`message_ui_elements`). | No |

@@ -174,6 +174,10 @@ MEDIA_EXTENSIONS = frozenset({
     '.tiff', '.tif', '.raw', '.cr2', '.nef', '.dng',
 })
 VIDEO_THUMB_EXTENSIONS = frozenset({'.mov', '.mp4', '.m4v', '.3gp', '.avi'})
+AUDIO_EXTENSIONS = {
+    '.mp3', '.m4a', '.aac', '.wav', '.flac', '.aiff', '.aif',
+    '.caf', '.opus', '.ogg', '.amr', '.wma',
+}
 TEXT_ATTACHMENT_EXTENSIONS = frozenset({'.txt', '.vcf'})
 # .mhtml/.mht (Chrome's Offline Pages archive format, and the older MS
 # spelling of the same MIME-multipart-HTML format) split into their OWN
@@ -203,11 +207,12 @@ WEBPAGE_ARCHIVE_EXTENSIONS = frozenset({'.mhtml', '.mht'})
 # PNG/GIF (classify_magic now returns 'Graphic' for those, not 'Picture'
 # — see _SIGNATURES) would silently stop being recognized as an image at
 # all through this path.
-_MAGIC_KIND = {'Picture': 'image', 'Graphic': 'image', 'Video': 'video', 'Document': 'pdf'}
+_MAGIC_KIND = {'Picture': 'image', 'Graphic': 'image', 'Video': 'video',
+               'Audio': 'audio', 'Document': 'pdf'}
 
 
 def sniff_media_kind(ext: str, data: bytes) -> str | None:
-    """'image' | 'video' | 'pdf' | 'text' | 'webpage' | None, extension
+    """'image' | 'video' | 'audio' | 'pdf' | 'text' | 'webpage' | None, extension
     first (cheap, no decode needed), falling back to the same magic-byte/
     printable-text classification used app-wide to type an unrecognized
     file (classify_magic / is_text, above) when the extension doesn't say
@@ -230,6 +235,8 @@ def sniff_media_kind(ext: str, data: bytes) -> str | None:
     resolve)."""
     if ext in VIDEO_THUMB_EXTENSIONS:
         return 'video'
+    if ext in AUDIO_EXTENSIONS:
+        return 'audio'
     if ext in MEDIA_EXTENSIONS:
         return 'image'
     if ext == '.pdf':

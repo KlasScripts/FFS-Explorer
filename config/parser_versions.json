@@ -518,8 +518,8 @@
         "3": "record_source expanded from 2 entries (Message, Chat) to 12: every other joined table's rowid status was checked against real WhatsApp casework (jid/message_media/message_location/wa_contacts all confirmed genuine INTEGER PRIMARY KEY rowid aliases -- wa_contacts specifically was previously flagged unconfirmed, now resolved). New SELECT columns added for the four wa_contacts joins' own _id (jid/media/location needed none -- media/location's rowid is provably identical to the already-captured message_id). New entries: Chat/Sender JID + their Mapped (LID) variants, Media, Location, Chat/Sender Contact + Mapped variants -- all newly-added id fields kept out of the Report table via hidden_fields (plumbing only, already resolved into visible columns).",
         "4": "Media/Location record_source entries gained presence_fields (media_path / latitude) -- their reused rowid (message_id) is always populated regardless of whether that LEFT JOIN matched, so it alone couldn't tell the Hex panel's per-row combo whether to list them; now correctly hidden for a row whose join found nothing."
       },
-      "hash": "f990bc0673f5efd5",
-      "version": 28
+      "hash": "dcdf0f0b0e03a586",
+      "version": 29
     },
     "android:whatsapp_deleted": {
       "changelog": {},
@@ -632,6 +632,46 @@
       "changelog": {},
       "hash": "c83a8dbbcfc18424",
       "version": 9
+    },
+    "ios:safari_bookmarks": {
+      "changelog": {},
+      "hash": "e6e3af4eca0bcfe0",
+      "version": 2
+    },
+    "ios:safari_deleted_history_items": {
+      "changelog": {},
+      "hash": "20f3f71d5480e3b1",
+      "version": 2
+    },
+    "ios:safari_deleted_visits": {
+      "changelog": {},
+      "hash": "0f9b616f8735850b",
+      "version": 2
+    },
+    "ios:safari_downloads": {
+      "changelog": {},
+      "hash": "9370e39d2703745a",
+      "version": 3
+    },
+    "ios:safari_history": {
+      "changelog": {},
+      "hash": "2da1e485ab078e5f",
+      "version": 3
+    },
+    "ios:safari_recent_searches": {
+      "changelog": {},
+      "hash": "ae96e8040022c362",
+      "version": 2
+    },
+    "ios:safari_search": {
+      "changelog": {},
+      "hash": "92bcfb3e638e3be6",
+      "version": 2
+    },
+    "ios:safari_tabs": {
+      "changelog": {},
+      "hash": "bc5bba0433daaad5",
+      "version": 3
     },
     "ios:sms_deleted": {
       "changelog": {},

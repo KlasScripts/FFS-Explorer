@@ -729,6 +729,7 @@ class MediaFullViewDialog(QDialog):
         super().__init__(parent)
         self._tmpdir = None
         self._player = None
+        self._audio_output = None
         self._webview = None
         self._scrub_timer = None
         self._scrub_video_widget = None
@@ -753,11 +754,24 @@ class MediaFullViewDialog(QDialog):
         QMediaPlayer, a temp-file copy) before rebuilding."""
         if self._scrub_timer is not None:
             self._scrub_timer.stop()
+            self._scrub_timer.deleteLater()
             self._scrub_timer = None
         self._scrub_video_widget = None
         if self._player is not None:
             self._player.stop()
+            if os.name == 'nt':
+                tmp_path = self._player.source().toLocalFile()
+                if tmp_path:
+                    try:
+                        os.chmod(tmp_path, 0o600)
+                    except OSError:
+                        pass
+            self._player.setSource(QUrl())
+            self._player.deleteLater()
             self._player = None
+        if self._audio_output is not None:
+            self._audio_output.deleteLater()
+            self._audio_output = None
         if self._tmpdir:
             shutil.rmtree(self._tmpdir, ignore_errors=True)
             self._tmpdir = None
@@ -878,8 +892,8 @@ class MediaFullViewDialog(QDialog):
         # always named "..._part_N_.bin" regardless of real content)
         # carries no usable extension.
         kind = sniff_media_kind(ext, data)
-        if kind == 'video':
-            self._build_video(layout, ui_path, data)
+        if kind in ('video', 'audio'):
+            self._build_playback(layout, ui_path, data, video=kind == 'video')
         elif kind == 'webpage':
             self._build_webpage(layout, ui_path, data)
         elif kind == 'text':
@@ -1038,30 +1052,30 @@ class MediaFullViewDialog(QDialog):
             "or the Hex tab, to inspect it."))
         layout.addStretch(1)
 
-    def _build_video(self, layout, ui_path: str, data: bytes) -> None:
+    def _build_playback(self, layout, ui_path: str, data: bytes, *, video: bool) -> None:
         from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-        from PySide6.QtMultimediaWidgets import QVideoWidget
 
         # QMediaPlayer needs a seekable local file; the archive itself is
         # never written to — this is a scratch copy in a locked-down temp
         # dir, chmod'd read-only, removed in closeEvent().
         self._tmpdir = tempfile.mkdtemp(prefix='ffs_media_')
-        tmp_path = os.path.join(self._tmpdir, os.path.basename(ui_path) or 'video')
+        tmp_path = os.path.join(self._tmpdir, os.path.basename(ui_path) or 'attachment')
         with open(tmp_path, 'wb') as f:
             f.write(data)
         os.chmod(tmp_path, 0o444)
 
-        video_widget = QVideoWidget()
-        layout.addWidget(video_widget, 1)
-
         self._player = QMediaPlayer(self)
         self._audio_output = QAudioOutput(self)
         self._player.setAudioOutput(self._audio_output)
-        self._player.setVideoOutput(video_widget)
-        self._player.setSource(QUrl.fromLocalFile(tmp_path))
+        if video:
+            from PySide6.QtMultimediaWidgets import QVideoWidget
+
+            video_widget = QVideoWidget()
+            layout.addWidget(video_widget, 1)
+            self._player.setVideoOutput(video_widget)
 
         controls = QHBoxLayout()
-        play_btn = QPushButton("Pause")
+        play_btn = QPushButton("Play")
 
         def _toggle():
             if self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
@@ -1102,7 +1116,21 @@ class MediaFullViewDialog(QDialog):
         controls.addWidget(play_btn)
         controls.addWidget(slider, 1)
         layout.addLayout(controls)
+        error_label = QLabel()
+        error_label.setWordWrap(True)
+        error_label.hide()
+        layout.addWidget(error_label)
 
+        def _show_error(_error, detail):
+            error_label.setText(f"Could not play this attachment. {detail}")
+            error_label.show()
+            play_btn.setEnabled(False)
+            slider.setEnabled(False)
+
+        self._player.errorOccurred.connect(_show_error)
+        self._player.setSource(QUrl.fromLocalFile(tmp_path))
+        if not video:
+            return
         self._player.play()
 
         # Hover-scrub (Griffeye-style "run the cursor across the frame to
@@ -1200,12 +1228,7 @@ class MediaFullViewDialog(QDialog):
             self._player.setPosition(int(self._scrub_current_ms))
 
     def closeEvent(self, event) -> None:
-        if self._scrub_timer is not None:
-            self._scrub_timer.stop()
-        if self._player is not None:
-            self._player.stop()
-        if self._tmpdir:
-            shutil.rmtree(self._tmpdir, ignore_errors=True)
+        self._teardown_content()
         super().closeEvent(event)
 
 

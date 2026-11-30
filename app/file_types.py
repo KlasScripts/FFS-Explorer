@@ -34,10 +34,7 @@ DOCUMENT_EXTENSIONS = {
     '.doc', '.docx', '.pages', '.numbers', '.key',
     '.xls', '.xlsx', '.ppt', '.pptx',
 }
-AUDIO_EXTENSIONS = {
-    '.mp3', '.m4a', '.aac', '.wav', '.flac', '.aiff', '.aif',
-    '.caf', '.opus', '.ogg', '.amr', '.wma',
-}
+AUDIO_EXTENSIONS = header_scan.AUDIO_EXTENSIONS
 ARCHIVE_EXTENSIONS = {
     '.zip', '.gz', '.tar', '.bz2', '.xz',
     '.tgz', '.tbz', '.zst', '.aar',

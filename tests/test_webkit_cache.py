@@ -48,7 +48,7 @@ def test_blob_record_and_missing_blob():
 
 def test_wrong_layout_is_not_consistent():
     data = bytearray(_record('https://example.org/a', b'text/html', b'body'))
-    data[0] = 17                               # another cache version
+    data[0] = 18                               # a version not checked yet
     assert not wk.parse_record(bytes(data))['consistent']
     with pytest.raises(wk.RecordError):
         wk.parse_record(b'\x10\x00')
@@ -95,3 +95,41 @@ def test_josh_ios17_every_record_decodes():
         assert b'About This AirTag' in page['body']
         assert page['time'].strftime('%Y-%m-%d %H:%M:%S') == '2024-07-28 17:41:16'
         assert page['partition'] == 'apple.com'
+
+
+# Real data: the gtlab Simulator run safari-cache-gt-1201 (iOS 27.2, cache
+# Version 17), with a server log of every request as ground truth.
+_GT1201 = os.path.expanduser('~/.gtlab/ios/safari-cache-gt-1201-a-cache/EXTRACTION_FFS.zip')
+
+
+@pytest.mark.skipif(not os.path.isfile(_GT1201), reason='gtlab run safari-cache-gt-1201 not available')
+def test_gt1201_cache_matches_the_server_log():
+    from app import zip_cd_cache as zc
+    marker = '/WebKit/NetworkCache/Version 17/'
+    with tempfile.TemporaryDirectory() as case, tempfile.TemporaryDirectory() as tmp:
+        assert zc.save(_GT1201, case)
+        infos = zc.load(_GT1201, case)
+        view = zc.CachedZipView(_GT1201, infos)
+        for info in infos:
+            if info.is_dir() or marker not in info.filename:
+                continue
+            dst = os.path.join(tmp, info.filename.split(marker, 1)[1])
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with view.open(info) as src, open(dst, 'wb') as out:
+                out.write(src.read())
+        recs = [r for _, r, _ in wk.iter_records(tmp)]
+    assert recs and all(r is not None and r['consistent'] for r in recs)
+    test = {r['url']: r for r in recs if r['url'].startswith(('http://localhost:8741', 'http://127.0.0.1:8742'))}
+    # Fetched by Safari (server log) -> cached; lazy image, never-visited page
+    # and the range-probed video were not fetched whole -> not cached.
+    for path in ('plain.html', 'img/a-plain.jpg', 'img/b-srcset-1200.jpg', 'forum.html',
+                 'img/d-post1.jpg', 'app.html', 'app.js', 'api/items.json', 'img/e-app2.jpg'):
+        assert f'http://localhost:8741/{path}' in test, path
+    for path in ('img/f-lazy.jpg', 'img/g-never.jpg', 'never.html', 'img/h-video.mp4',
+                 'img/b-srcset-400.jpg', 'img/b-srcset-800.jpg'):
+        assert f'http://localhost:8741/{path}' not in test, path
+    cross = test['http://127.0.0.1:8742/c-cross.png']
+    assert cross['partition'] == 'localhost'          # the page's site, not the image's server
+    assert wk.sniff_type(cross['body'], cross['mime']) == 'image/png'
+    assert test['http://localhost:8741/app.html']['mime'] == 'text/html'
+    assert test['http://localhost:8741/plain.html']['time'].strftime('%H:%M:%S') == '05:34:01'

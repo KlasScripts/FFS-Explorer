@@ -1,5 +1,8 @@
 """webkit_cache.py — decode WebKit NetworkCache records (iOS Safari's HTTP cache).
 
+Version 16 and 17 share the record layout below; the folder moved on
+iOS 27.2 (see KNOWN_VERSIONS).
+
 Qt-free. Reads one record file at a time from a folder already extracted from
 the archive; never touches the archive itself.
 
@@ -48,6 +51,10 @@ import re
 import struct
 
 RECORD_VERSION = 16
+# Versions whose record layout was checked byte for byte: 16 (Josh iOS 17,
+# Library/Caches/WebKit/NetworkCache) and 17 (gtlab Simulator iOS 27.2,
+# Library/Caches/com.apple.mobilesafari/WebKit/NetworkCache, 2026-12-01).
+KNOWN_VERSIONS = (16, 17)
 
 _MIME_RE = re.compile(rb'(text|image|application|font|video|audio)/[A-Za-z0-9.+-]+')
 
@@ -72,6 +79,20 @@ def _read_string(b: bytes, o: int) -> tuple[str | None, int]:
         raise RecordError('string past end of record')
     raw = b[o:o + size]
     return (raw.decode('latin-1') if is8 else raw.decode('utf-16le')), o + size
+
+
+def _stored_mime(header: bytes) -> str | None:
+    """The response's MIME type: the first type-shaped string in the
+    header whose own length prefix (u32, then 8-bit flag 1) matches, so a
+    byte after it (the next field's length) is never read as part of it."""
+    for m in _MIME_RE.finditer(header):
+        start = m.start()
+        if start < 5 or header[start - 1] != 1:
+            continue
+        n = struct.unpack_from('<I', header, start - 5)[0]
+        if 0 < n <= len(m.group(0)):
+            return header[start:start + n].decode('ascii', 'replace')
+    return None
 
 
 def parse_record(data: bytes, blob: bytes | None = None) -> dict:
@@ -112,8 +133,8 @@ def parse_record(data: bytes, blob: bytes | None = None) -> dict:
         body = blob
         header_start = len(data) - header_size
     header = data[header_start:header_start + header_size] if header_start >= 0 else b''
-    m = _MIME_RE.search(header)
-    consistent = (version == RECORD_VERSION
+    mime = _stored_mime(header)
+    consistent = (version in KNOWN_VERSIONS
                   and header_start - meta_end == 20
                   and body is not None and len(body) == body_size)
     try:
@@ -131,7 +152,7 @@ def parse_record(data: bytes, blob: bytes | None = None) -> dict:
         'body_size': body_size,
         'body_inline': inline,
         'body_hash': body_hash.hex(),
-        'mime': m.group(0).decode('ascii') if m else None,
+        'mime': mime,
         'header': header,
         'body': body,
         'consistent': consistent,

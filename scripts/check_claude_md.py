@@ -100,8 +100,14 @@ def check_module_table(text: str, blocking: list):
 
     actual = set()
     app_dir = ROOT / "app"
+    # Only files git tracks (staged new files included): another piece of
+    # work's untracked modules must not block this commit (2026-12-01: a
+    # parallel session's app/ufdr*.py stopped an unrelated commit).
+    tracked = _tracked_app_files(app_dir)
     for py_file in app_dir.rglob("*.py"):
         rel = py_file.relative_to(app_dir)
+        if tracked is not None and rel.as_posix() not in tracked:
+            continue
         if any(part in VENDORED for part in rel.parts) or rel.name == "__init__.py":
             continue
         actual.add(rel.as_posix())   # '/' as in the table, on Windows too
@@ -112,6 +118,18 @@ def check_module_table(text: str, blocking: list):
         blocking.append(f"app/{f} exists but isn't listed in the '## app/ modules' table.")
     for f in sorted(stale_in_doc):
         blocking.append(f"'## app/ modules' table lists app/{f}, which no longer exists.")
+
+
+def _tracked_app_files(app_dir):
+    """app/-relative paths git tracks (index, so staged new files count), or
+    None outside a git checkout (then every file on disk is checked)."""
+    import subprocess
+    try:
+        out = subprocess.run(["git", "ls-files", "-z", "--", "."], cwd=app_dir,
+                             capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return {p for p in out.decode("utf-8", "replace").split("\0") if p}
 
 
 def main():

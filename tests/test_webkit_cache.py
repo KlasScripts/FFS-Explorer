@@ -133,3 +133,49 @@ def test_gt1201_cache_matches_the_server_log():
     assert wk.sniff_type(cross['body'], cross['mime']) == 'image/png'
     assert test['http://localhost:8741/app.html']['mime'] == 'text/html'
     assert test['http://localhost:8741/plain.html']['time'].strftime('%H:%M:%S') == '05:34:01'
+
+
+@pytest.mark.skipif(not os.path.isfile(_GT1201), reason='gtlab run safari-cache-gt-1201 not available')
+def test_gt1201_cache_reports_link_media_to_their_pages():
+    """Safari Cache - Media / Pages through the app's own runner, against the
+    test site's known layout (gtlab/ios-test-site, run notes README)."""
+    from app import zip_cd_cache as zc
+    from app.adapters.ffs import FfsAdapter, _build_guid_bundle_map
+    from app.artifact_runner import load_artifacts, run_artifact
+    import safari_cache
+    safari_cache._CACHE.clear()
+    mods = dict(load_artifacts('ios')[0])
+    with tempfile.TemporaryDirectory() as case:
+        zc.save(_GT1201, case)
+        infos = zc.load(_GT1201, case)
+        view = zc.CachedZipView(_GT1201, infos)
+        names = frozenset(i.filename for i in infos)
+        adapter = FfsAdapter.detect(view, names)
+        mapping = _build_guid_bundle_map(_GT1201, names, z=view,
+                                         container_prefix=adapter.resolve('mobile/Containers/'))
+        media, err = run_artifact('safari_cache_media', mods['safari_cache_media'], _GT1201, adapter, case,
+                                  zip_obj=view, guid_to_bundle=mapping)
+        assert err == ''
+        pages, err = run_artifact('safari_cache_pages', mods['safari_cache_pages'], _GT1201, adapter, case,
+                                  zip_obj=view, guid_to_bundle=mapping)
+        assert err == ''
+        m = {r['url']: r for r in media}
+        p = {r['url']: r for r in pages}
+        plain = 'http://localhost:8741/plain.html'
+        for img in ('img/a-plain.jpg', 'img/b-srcset-1200.jpg'):
+            assert m[f'http://localhost:8741/{img}']['referenced_by_pages'] == plain
+        cross = m['http://127.0.0.1:8742/c-cross.png']
+        assert cross['site'] == 'localhost' and cross['referenced_by_pages'] == plain
+        assert m['http://localhost:8741/img/d-post2.jpg']['referenced_by_pages'] == 'http://localhost:8741/forum.html'
+        for img in ('e-app1.jpg', 'e-app2.jpg'):      # named only by app.js -> api/items.json
+            row = m[f'http://localhost:8741/img/{img}']
+            assert row['referenced_by_pages'] is None
+            assert row['referenced_via_page_data'] == 'http://localhost:8741/app.html'
+        assert not any('f-lazy' in u or 'g-never' in u or 'h-video' in u for u in m)
+        assert {plain, 'http://localhost:8741/forum.html', 'http://localhost:8741/app.html'} <= set(p)
+        assert 'http://localhost:8741/never.html' not in p
+        with open(p[plain]['reconstructed_mhtml_path'], 'rb') as f:
+            mhtml = f.read()
+        assert b'NOT a real Safari page snapshot' in mhtml
+        assert b'Content-Location: http://localhost:8741/img/a-plain.jpg' in mhtml
+        assert b'Content-Location: http://127.0.0.1:8742/c-cross.png' in mhtml

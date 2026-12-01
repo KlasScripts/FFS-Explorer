@@ -4693,10 +4693,53 @@ class ArtifactViewerMixin:
             go.triggered.connect(lambda _=False, ix=index: self._art_go_to_chat_at(ix))
         else:
             self._art_add_around_action(menu, index)
+            self._art_add_replay_action(menu, index)
             self._art_add_timeline_action(menu, index)
         if menu.isEmpty():
             return
         menu.exec(self._art_report_view.viewport().mapToGlobal(pos))
+
+    def _art_add_replay_action(self, menu, index) -> None:
+        """"Open replay (scripts on)" on a cache page row: a report that
+        declares replay_fields {url, index, time} (Safari / Chrome Cache -
+        Pages). The window (app/cache_replay.py) answers every request
+        from that report's replay store and fetches nothing."""
+        mod = getattr(self, '_art_current_mod', None)
+        decl = getattr(mod, 'replay_fields', None) if mod is not None else None
+        if not decl:
+            return
+        try:
+            rowid = self._art_table_model._rowids[index.row()]
+        except (IndexError, AttributeError):
+            return
+        table = f'artifact_{self._art_current_script}'
+        cols = [decl.get('url'), decl.get('index'), decl.get('time')]
+        try:
+            with closing(_open_results_db(self._case_dir)) as conn:
+                have = {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')}
+                if not all(c in have for c in cols[:2]):
+                    return
+                sel = ', '.join(f'"{c}"' if c in have else 'NULL' for c in cols)
+                got = conn.execute(f'SELECT {sel} FROM "{table}" WHERE rowid = ?', (rowid,)).fetchone()
+        except Exception:
+            return
+        if not got or not got[0] or not got[1] or not os.path.isfile(got[1]):
+            act = menu.addAction("Open replay (scripts on) - no replay store; re-run the report")
+            act.setEnabled(False)
+            return
+        url, index_path, when = got
+        try:
+            when = float(when) if when not in (None, '') else None
+        except (TypeError, ValueError):
+            when = None
+        act = menu.addAction("Open replay (scripts on)…")
+        act.setToolTip("Run the page's own scripts against the phone's cached files only; "
+                       "nothing is fetched. A view aid, not the evidence.")
+        def _open(_=False, u=url, ix=index_path, t=when):
+            import cache_replay
+            cache_replay.open_replay(self, ix, u, t)
+        act.triggered.connect(_open)
+        menu.addSeparator()
 
     _AROUND_COUNTS = (1, 5, 20)
 

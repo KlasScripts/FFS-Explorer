@@ -102,7 +102,9 @@ link_fields = ["raw_ui_path"]
 # thumbnail shows what the page really looks like, not a filename box.
 webpage_thumbnail_fields = ["reconstructed_mhtml_path"]
 timestamp_fields = {"response_date_epoch": "s"}
-hidden_fields = ["child_asset_urls"]
+hidden_fields = ["child_asset_urls", "replay_index"]
+# Right-click "Open replay (scripts on)": app/cache_replay.py
+replay_fields = {"url": "url", "index": "replay_index", "time": "response_date_epoch"}
 
 
 def run(paths):
@@ -129,5 +131,6 @@ def run(paths):
             "render_note": r["render_note"],
             "child_asset_urls": r["child_asset_urls"],
             "raw_ui_path": r["raw_ui_path"],
+            "replay_index": r.get("replay_index"),
         })
     return out

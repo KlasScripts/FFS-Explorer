@@ -65,8 +65,8 @@
     },
     "android:chrome_cache_pages": {
       "changelog": {},
-      "hash": "fdcba70ad86fcde8",
-      "version": 3
+      "hash": "845952a6340da5c2",
+      "version": 4
     },
     "android:chrome_cookies": {
       "changelog": {},
@@ -635,8 +635,28 @@
     },
     "ios:safari_bookmarks": {
       "changelog": {},
-      "hash": "e6e3af4eca0bcfe0",
+      "hash": "b4755bee9a4cd840",
+      "version": 4
+    },
+    "ios:safari_cache_media": {
+      "changelog": {},
+      "hash": "44ae6beebfb367d7",
       "version": 2
+    },
+    "ios:safari_cache_pages": {
+      "changelog": {},
+      "hash": "4b5090fbe6293123",
+      "version": 2
+    },
+    "ios:safari_cache_records": {
+      "changelog": {},
+      "hash": "a245c11f29e94ec5",
+      "version": 1
+    },
+    "ios:safari_deleted_bookmarks": {
+      "changelog": {},
+      "hash": "773f400322ff6083",
+      "version": 1
     },
     "ios:safari_deleted_history_items": {
       "changelog": {},
@@ -650,8 +670,8 @@
     },
     "ios:safari_downloads": {
       "changelog": {},
-      "hash": "9370e39d2703745a",
-      "version": 3
+      "hash": "e26f6f651f686001",
+      "version": 5
     },
     "ios:safari_favicons": {
       "changelog": {
@@ -679,8 +699,8 @@
     },
     "ios:safari_tabs": {
       "changelog": {},
-      "hash": "bc5bba0433daaad5",
-      "version": 3
+      "hash": "ff3eecf88a589bae",
+      "version": 5
     },
     "ios:sms_deleted": {
       "changelog": {},

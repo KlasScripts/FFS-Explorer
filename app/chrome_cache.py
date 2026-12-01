@@ -621,6 +621,14 @@ def parse_all_entries(paths: dict) -> list[dict]:
         parsed.append(entry)
         url_index[entry["url"]] = entry
 
+    replay_index = None
+    if parser_dir:
+        import replay_store
+        replay_index = replay_store.write(parser_dir, (
+            {'url': e['url'], 'body': e.get('body'), 'type': (e.get('content_type') or '').split(';')[0].strip(),
+             'site': e.get('top_level_site'), 'time': None} for e in parsed if e.get('body')),
+            'Chrome Simple Cache')
+
     # Second pass, page-only: every image/video URL that ANY html page's
     # own reference scan resolved to a sibling in this same cache -- both
     # directions built together (page->assets AND asset->pages) so
@@ -759,5 +767,6 @@ def parse_all_entries(paths: dict) -> list[dict]:
             "referenced_by_pages": referenced_by_pages,
             "referenced_by_page_titles": referenced_by_page_titles,
             "raw_ui_path": entry["_ui_path"],
+            "replay_index": replay_index if (is_html and reconstructed_path) else None,
         })
     return out

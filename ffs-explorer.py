@@ -19076,6 +19076,13 @@ if __name__ == "__main__":
     # without this a stalled or failed start leaves no trace at all.
     startup_log.setup()
     qInstallMessageHandler(_qt_message_handler)
+    # Before the QApplication: the web engine is sealed off from the network
+    # and the cache-replay scheme registered (app/cache_replay.py).
+    try:
+        import cache_replay
+        cache_replay.prepare_web_engine()
+    except Exception as exc:
+        startup_log.message('error', f'cache replay setup failed: {exc}')
     startup_log.step('creating QApplication')
     app = QApplication(sys.argv)
     startup_log.step(f"QApplication ready (Qt platform: {app.platformName()}, "

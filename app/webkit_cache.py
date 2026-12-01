@@ -1,0 +1,191 @@
+"""webkit_cache.py — decode WebKit NetworkCache records (iOS Safari's HTTP cache).
+
+Qt-free. Reads one record file at a time from a folder already extracted from
+the archive; never touches the archive itself.
+
+Where: <Safari container>/Library/Caches/WebKit/NetworkCache/Version 16/
+  Records/<partition hash>/Resource/<key hash>        one cached response
+  Records/<partition hash>/Resource/<key hash>-blob   its body, when not inline
+  Records/<partition hash>/SubResources/<key hash>    subresource lists (not decoded)
+  Blobs/<sha1>                                        shared body store (the -blob
+                                                      files are links to these)
+
+Record layout (Version 16), read from the Josh Hickman iOS 17 image
+(2026-11-30, all 452 Resource records decoded with every byte accounted for):
+  u32 version (16)
+  key: partition (string), type (string, "Resource"), identifier (the URL,
+       string), range (string or null), key hash (20 bytes),
+       partition hash (20 bytes; equals the Records/<partition hash> folder)
+  f64 time stamp (Unix seconds: when the response was stored)
+  header hash (20), u64 header size
+  body hash (20), u64 body size
+  u8 body inline (1 = body at the end of this file, 0 = in <record>-blob)
+  20 bytes not interpreted
+  header (header size bytes: the stored response: URL, MIME type, text
+       encoding, HTTP version, headers)
+  body (body size bytes) when inline
+String: u32 length (0xFFFFFFFF = null), u8 is-8-bit, then length bytes
+(Latin-1) or length*2 bytes (UTF-16LE).
+
+What the fields mean, and what they do not:
+- partition is the top-level site the resource was loaded under (e.g.
+  "nhl.com" for an image on an NHL page). It links a cached image to a site
+  even when no page of that site survives in the cache.
+- time is when Safari stored the response. On the Josh image it matched
+  History and Recent Searches to the second; it is not proof of viewing.
+- A cached item shows it was loaded, not that the user looked at it: ad
+  frames and background requests are cached too.
+- mime is the type the server sent. It can be wrong or invented
+  ("image/private" on nhl.com images, which were JPEG, PNG and JPEG 2000);
+  use sniff_type() on the body for display.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import os
+import re
+import struct
+
+RECORD_VERSION = 16
+
+_MIME_RE = re.compile(rb'(text|image|application|font|video|audio)/[A-Za-z0-9.+-]+')
+
+
+class RecordError(ValueError):
+    """The bytes do not follow the Version 16 layout."""
+
+
+def _read_string(b: bytes, o: int) -> tuple[str | None, int]:
+    if o + 4 > len(b):
+        raise RecordError('string length past end of record')
+    n = struct.unpack_from('<I', b, o)[0]
+    o += 4
+    if n == 0xFFFFFFFF:
+        return None, o
+    if o >= len(b):
+        raise RecordError('string flag past end of record')
+    is8 = b[o]
+    o += 1
+    size = n if is8 else 2 * n
+    if o + size > len(b):
+        raise RecordError('string past end of record')
+    raw = b[o:o + size]
+    return (raw.decode('latin-1') if is8 else raw.decode('utf-16le')), o + size
+
+
+def parse_record(data: bytes, blob: bytes | None = None) -> dict:
+    """Decode one record. *blob* is the content of <record>-blob when the
+    body is not inline (None if that file is missing).
+
+    Returns a dict; 'consistent' is True only when the sizes in the record
+    add up exactly to the file (and blob) length, so a record whose layout
+    differs from the one documented above is never decoded silently."""
+    o = 0
+    if len(data) < 4:
+        raise RecordError('record too short')
+    version = struct.unpack_from('<I', data, o)[0]
+    o += 4
+    partition, o = _read_string(data, o)
+    rtype, o = _read_string(data, o)
+    url, o = _read_string(data, o)
+    _range, o = _read_string(data, o)
+    o += 40                                   # key hash + partition hash
+    if o + 8 + 20 + 8 + 20 + 8 + 1 > len(data):
+        raise RecordError('metadata past end of record')
+    stamp = struct.unpack_from('<d', data, o)[0]
+    o += 8 + 20                               # time, header hash
+    header_size = struct.unpack_from('<Q', data, o)[0]
+    o += 8
+    body_hash = data[o:o + 20]
+    o += 20
+    body_size = struct.unpack_from('<Q', data, o)[0]
+    o += 8
+    inline = bool(data[o])
+    o += 1
+    meta_end = o
+
+    if inline:
+        body = data[len(data) - body_size:] if body_size else b''
+        header_start = len(data) - body_size - header_size
+    else:
+        body = blob
+        header_start = len(data) - header_size
+    header = data[header_start:header_start + header_size] if header_start >= 0 else b''
+    m = _MIME_RE.search(header)
+    consistent = (version == RECORD_VERSION
+                  and header_start - meta_end == 20
+                  and body is not None and len(body) == body_size)
+    try:
+        when = _dt.datetime.fromtimestamp(stamp, _dt.timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        when = None
+    return {
+        'version': version,
+        'partition': partition,
+        'type': rtype,
+        'url': url,
+        'time': when,
+        'time_raw': stamp,
+        'header_size': header_size,
+        'body_size': body_size,
+        'body_inline': inline,
+        'body_hash': body_hash.hex(),
+        'mime': m.group(0).decode('ascii') if m else None,
+        'header': header,
+        'body': body,
+        'consistent': consistent,
+    }
+
+
+def iter_records(version_dir: str):
+    """Every Resource record under an extracted 'Version 16' folder, as
+    (path, record-or-None, error-or-None). Undecodable records are reported,
+    never skipped silently."""
+    records = os.path.join(version_dir, 'Records')
+    if not os.path.isdir(records):
+        return
+    for partition in sorted(os.listdir(records)):
+        folder = os.path.join(records, partition, 'Resource')
+        if not os.path.isdir(folder):
+            continue
+        for name in sorted(os.listdir(folder)):
+            if name.endswith('-blob'):
+                continue
+            path = os.path.join(folder, name)
+            blob_path = path + '-blob'
+            try:
+                with open(path, 'rb') as f:
+                    data = f.read()
+                blob = None
+                if os.path.exists(blob_path):
+                    with open(blob_path, 'rb') as f:
+                        blob = f.read()
+                yield path, parse_record(data, blob), None
+            except (OSError, RecordError, struct.error) as exc:
+                yield path, None, str(exc)
+
+
+_JP2 = bytes.fromhex('0000000c6a5020200d0a870a')
+
+
+def sniff_type(body: bytes, stated: str | None = None) -> str:
+    """The body's real type from its first bytes, else the stated type."""
+    if body[:3] == b'\xff\xd8\xff':
+        return 'image/jpeg'
+    if body[:8] == b'\x89PNG\r\n\x1a\n':
+        return 'image/png'
+    if body[:6] in (b'GIF87a', b'GIF89a'):
+        return 'image/gif'
+    if body[:4] == b'RIFF' and body[8:12] == b'WEBP':
+        return 'image/webp'
+    if body[:12] == _JP2:
+        return 'image/jp2'
+    if body[4:8] == b'ftyp':
+        brand = body[8:12]
+        if brand == b'avif':
+            return 'image/avif'
+        if brand in (b'heic', b'heix', b'mif1'):
+            return 'image/heic'
+        return 'video/mp4'
+    return stated or 'application/octet-stream'

@@ -64,3 +64,49 @@ def test_only_root_private_group_sets_private_mode(tmp_path):
     assert {r["safari_tab_id"]: r["browsing_mode"] for r in rows} == {
         4: "Private", 5: "Normal", 6: "Unknown",
     }
+
+
+def test_favicons_keep_both_tables_and_their_times_apart(tmp_path):
+    """Schema as on iOS 16.5, 17, 18 and the iOS 27.2 Simulator. Values from
+    the gtlab Simulator run (2026-11-30): a Google search, and a control URL
+    deleted from History that stays in rejected_resources."""
+    modules = dict(artifact_runner.load_artifacts("ios")[0])
+    db_path = tmp_path / "Favicons.db"
+    search = ("https://www.google.com/search?q=gtlab+safari+fern+1130&ie=UTF-8&oe=UTF-8"
+              "&hl=en-gb&client=safari&sei=BcINa5-RFsLPhbIP0uvgwQE")
+    with closing(sqlite3.connect(db_path)) as db:
+        db.executescript("""
+            CREATE TABLE page_url (url TEXT NOT NULL ON CONFLICT FAIL UNIQUE ON CONFLICT REPLACE,
+                                   uuid TEXT NOT NULL ON CONFLICT FAIL);
+            CREATE TABLE icon_info (uuid TEXT PRIMARY KEY NOT NULL, url TEXT NOT NULL, timestamp INTEGER,
+                                    width INTEGER DEFAULT 0, height INTEGER DEFAULT 0,
+                                    has_generated_representations INTEGER DEFAULT 0);
+            CREATE TABLE rejected_resources (page_url TEXT NOT NULL ON CONFLICT FAIL,
+                                             icon_url TEXT NOT NULL ON CONFLICT FAIL, timestamp INTEGER,
+                                             UNIQUE(page_url, icon_url));
+        """)
+        db.execute("INSERT INTO icon_info VALUES ('G', 'https://www.gstatic.com/favicon.ico', 817748224.0055, 32, 32, 0)")
+        db.executemany("INSERT INTO page_url VALUES (?, 'G')", [("https://www.google.com",), (search,)])
+        db.execute("INSERT INTO rejected_resources VALUES ('https://example.org/?gtlab-delete-control-1130', "
+                   "'data:,', 817756576.05018306)")
+        db.commit()
+
+    rows = modules["safari_favicons"].run({"favicons": str(db_path)})
+    assert [r["source"] for r in rows] == ["page_url", "page_url", "rejected_resources"]
+    found = rows[1]
+    assert found["search_term"] == "gtlab safari fern 1130"
+    assert found["icon_saved"] == 817748224.0055 and found["icon_rejected"] is None
+    assert found["pages_sharing_icon"] == 2
+    # sei token: 2026-11-30 18:35:49.36 UTC, Safari's visit was 18:35:49.44
+    assert abs(found["google_token_time"] - 1796063749.362655) < 1e-6
+    rejected = rows[2]
+    assert rejected["page_url"] == "https://example.org/?gtlab-delete-control-1130"
+    assert rejected["icon_rejected"] == 817756576.05018306 and rejected["icon_saved"] is None
+    assert rejected["rejected_rowid"] == 1 and rejected["page_rowid"] is None
+
+
+def test_google_token_time_refuses_implausible_values():
+    from safari_shared import google_token_time
+    assert google_token_time("https://www.google.com/search?q=x") is None
+    assert google_token_time("https://www.google.com/search?q=x&ei=AAAA") is None        # too short
+    assert google_token_time("https://www.google.com/search?q=x&ei=AAAAAAA") is None     # 1970

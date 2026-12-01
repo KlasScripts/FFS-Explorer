@@ -653,6 +653,13 @@
       "hash": "9370e39d2703745a",
       "version": 3
     },
+    "ios:safari_favicons": {
+      "changelog": {
+        "1": "First version: page_url and rejected_resources rows, icon time and rejected time kept apart, Google search term and token time."
+      },
+      "hash": "aacc48bedce45f6c",
+      "version": 1
+    },
     "ios:safari_history": {
       "changelog": {},
       "hash": "2da1e485ab078e5f",
@@ -664,9 +671,11 @@
       "version": 2
     },
     "ios:safari_search": {
-      "changelog": {},
-      "hash": "92bcfb3e638e3be6",
-      "version": 2
+      "changelog": {
+        "3": "Google query decoding moved to safari_shared.py (shared with Safari Favicons); output unchanged."
+      },
+      "hash": "69778c36e7ebd672",
+      "version": 3
     },
     "ios:safari_tabs": {
       "changelog": {},

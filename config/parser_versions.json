@@ -598,6 +598,11 @@
       "hash": "a4a26993109c8d7e",
       "version": 5
     },
+    "ios:intent_images": {
+      "changelog": {},
+      "hash": "482a61f6dc12a74a",
+      "version": 2
+    },
     "ios:life360_deleted_messages": {
       "changelog": {},
       "hash": "e2c5706aab30f461",

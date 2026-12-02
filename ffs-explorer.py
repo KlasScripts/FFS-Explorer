@@ -9993,23 +9993,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._nested_time_note.setStyleSheet("color: #e07b00; padding: 2px 4px;")
         self._nested_time_note.setVisible(False)
         file_tab_layout.addWidget(self._nested_time_note)
-        # B-80: what the table is still doing (listing a big selection,
-        # sorting or filtering it), so a long job never looks like an
-        # empty or partial result (_file_busy_show / _file_busy_hide)
-        self._file_busy = QWidget()
-        busy_lay = QHBoxLayout(self._file_busy)
-        busy_lay.setContentsMargins(4, 2, 4, 2)
-        self._file_busy_label = QLabel()
-        self._file_busy_label.setStyleSheet("font-weight: bold; color: #e07b00;")
-        self._file_busy_bar = QProgressBar()
-        self._file_busy_bar.setFixedWidth(260)
-        self._file_busy_bar.setTextVisible(False)
-        busy_lay.addWidget(self._file_busy_label)
-        busy_lay.addWidget(self._file_busy_bar)
-        busy_lay.addStretch()
-        self._file_busy.setVisible(False)
         self._file_listing = False
-        file_tab_layout.addWidget(self._file_busy)
         file_tab_layout.addWidget(self.file_view)
 
         # ── Media Browser tab ───────────────────────────────────────────────
@@ -10073,10 +10057,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setMaximumWidth(200)
-        self.progress_bar.hide()
-        self.status_bar.addPermanentWidget(self.progress_bar)
+        self._setup_job_slot()
         self.status_bar.showMessage("Ready")
 
     def _on_file_sort_busy(self, busy: bool) -> None:
@@ -10558,22 +10539,128 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
     _LISTING_TIP = ("Waiting for the file list to finish loading: a filter or "
                     "sort now would cover only the files listed so far.")
 
-    def _file_busy_show(self, text: str, done: int | None = None, total: int | None = None) -> None:
-        """The strip above the File Browser table (B-80): *text*, and a
-        bar that fills (done of total) or, without them, just moves."""
-        if not hasattr(self, '_file_busy'):
-            return
-        self._file_busy_label.setText(text)
+    # ── the status bar's job slot ───────────────────────────────────────
+    # Long jobs (opening a case, listing/sorting/filtering a big File
+    # Browser selection) show in one permanent widget on the right of the
+    # status bar: ordinary showMessage text is replaced by the next message,
+    # so "Sorting…" and the case-open time were lost (B-80, owner
+    # 2026-12-02: "I would like to be able to see the time the job has
+    # taken to open and sometimes I miss it"). A finished case open leaves
+    # its time there until the next case; a File Browser job shows over it
+    # while it runs.
+
+    def _setup_job_slot(self) -> None:
+        self._job_slot = QWidget()
+        lay = QHBoxLayout(self._job_slot)
+        lay.setContentsMargins(0, 0, 4, 0)
+        self._job_label = QLabel()
+        self._job_label.setStyleSheet("font-weight: bold; color: #e07b00;")
+        self._job_bar = QProgressBar()
+        self._job_bar.setFixedWidth(180)
+        self._job_bar.setTextVisible(False)
+        lay.addWidget(self._job_label)
+        lay.addWidget(self._job_bar)
+        self._job_slot.hide()
+        self.status_bar.addPermanentWidget(self._job_slot)
+        self._job_result = ""          # what stays when no job runs
+        self._case_opening = False
+        self._case_open_stage = ""
+        self._case_open_tree_s = None
+        self._job_clock = QTimer(self)
+        self._job_clock.setInterval(1000)
+        self._job_clock.timeout.connect(self._case_open_tick)
+
+    def _job_slot_show(self, text: str, done: int | None = None, total: int | None = None) -> None:
+        """*text*, and a bar that fills (done of total) or, without them,
+        just moves."""
+        self._job_label.setText(text)
         if total:
-            self._file_busy_bar.setRange(0, 1000)
-            self._file_busy_bar.setValue(int(1000 * min(done or 0, total) / total))
+            self._job_bar.setRange(0, 1000)
+            self._job_bar.setValue(int(1000 * min(done or 0, total) / total))
         else:
-            self._file_busy_bar.setRange(0, 0)
-        self._file_busy.setVisible(True)
+            self._job_bar.setRange(0, 0)
+        self._job_bar.show()
+        self._job_slot.show()
+
+    def _job_slot_idle(self) -> None:
+        """No job: the last result (the case-open time), else nothing."""
+        self._job_bar.hide()
+        self._job_label.setText(self._job_result)
+        self._job_slot.setVisible(bool(self._job_result))
+
+    @staticmethod
+    def _duration_text(secs: float) -> str:
+        if secs < 60:
+            return f"{secs:.1f} s"
+        m, s = divmod(int(round(secs)), 60)
+        return f"{m} min {s:02d} s"
+
+    def _case_open_begin(self) -> None:
+        self._case_open_gen = getattr(self, '_case_open_gen', 0) + 1
+        self._case_opening = True
+        self._case_open_stage = ""
+        self._case_open_tree_s = None
+        self._job_result = ""
+        self._case_open_tick()
+        self._job_clock.start()
+
+    def _case_open_stage_text(self, msg: str) -> None:
+        if self._case_opening:
+            self._case_open_stage = msg if len(msg) <= 70 else msg[:69] + "…"
+            self._case_open_tick()
+
+    def _case_open_tick(self) -> None:
+        if not self._case_opening:
+            self._job_clock.stop()
+            return
+        secs = int(time.monotonic() - getattr(self, '_load_start', time.monotonic()))
+        text = f"Opening case…  {secs // 60}:{secs % 60:02d}"
+        if self._case_open_stage:
+            text += f"  ·  {self._case_open_stage}"
+        self._job_slot_show(text)
+
+    def _case_open_end(self, opened: bool) -> None:
+        """The load bar's end (_maybe_hide_load_progress): tree shown and
+        the load worker done; then, as Process Case does, the case-open
+        background jobs (_load_jobs_running), so the time is to a case
+        that is fully ready. It stays in the slot until the next case, and
+        goes in the case's activity log."""
+        if not self._case_opening:
+            return
+        running = self._load_jobs_running() if opened else []
+        if running:
+            gen = self._case_open_gen
+            self._case_open_stage = "finishing: " + ", ".join(running)
+            self._case_open_tick()
+
+            def again():
+                if self._case_open_gen == gen:     # not a newer case's open
+                    self._case_open_end(opened)
+            QTimer.singleShot(200, again)
+            return
+        self._case_opening = False
+        self._job_clock.stop()
+        secs = time.monotonic() - getattr(self, '_load_start', time.monotonic())
+        if opened:
+            text = f"Case opened in {self._duration_text(secs)}"
+            tree = self._case_open_tree_s
+            if tree is not None and secs - tree >= 1:
+                text += f"  (folder tree at {self._duration_text(tree)})"
+        else:
+            text = f"Case open stopped after {self._duration_text(secs)}"
+        self._job_result = text
+        self._job_slot_idle()
+        self._log(text)
+
+    def _file_busy_show(self, text: str, done: int | None = None, total: int | None = None) -> None:
+        """A File Browser job in the status bar's job slot (B-80); a case
+        still opening keeps the slot."""
+        if not self._case_opening:
+            self._job_slot_show(text, done, total)
 
     def _file_busy_hide(self) -> None:
-        if hasattr(self, '_file_busy'):
-            self._file_busy.setVisible(False)
+        if hasattr(self, '_job_slot') and not self._case_opening:
+            self._job_slot_idle()
 
     def _set_file_listing(self, listing: bool) -> None:
         """While a selection is still being listed, filter, sort and
@@ -13679,9 +13766,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._tree_done   = False
         self._worker_done = False
         self._metadata_ready_fired = False
-        self.progress_bar.setRange(0, 0)
-        self.progress_bar.show()
         self._load_start = time.monotonic()
+        self._case_open_begin()
         # Retire any still-running worker from a previous archive first — same
         # non-blocking pattern as _thumb_worker above, so a stale worker can
         # never clobber this load's state or crash on GC while running.
@@ -13701,6 +13787,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # process case").
         self.worker = ZipMetadataWorker(zip_path, case_dir=self._case_dir)
         self.worker.status_update.connect(self.status_bar.showMessage)
+        self.worker.status_update.connect(self._case_open_stage_text)
         self.worker.metadata_ready.connect(self.on_metadata_ready)
         self.worker.archive_mismatch.connect(
             lambda msg: QMessageBox.critical(self, "Archive Mismatch", msg))
@@ -15762,7 +15849,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         worker thread are done, so it keeps animating while either is still
         working."""
         if getattr(self, '_tree_done', False) and getattr(self, '_worker_done', False):
-            self.progress_bar.hide()
+            self._case_open_end(opened=getattr(self, '_metadata_ready_fired', False))
 
     def _on_tree_loaded(self, root_item):
         self.tree_view.expand(self.tree_model.indexFromItem(root_item))
@@ -15774,6 +15861,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._tree_done = True
         self._maybe_hide_load_progress()
         elapsed = time.monotonic() - getattr(self, '_load_start', time.monotonic())
+        self._case_open_tree_s = elapsed
         self.status_bar.showMessage(
             f"Loaded: {os.path.basename(self.zip_path)}  —  {elapsed:.1f}s")
         if hasattr(self, '_adapter') and self._adapter.format == FfsAdapter.FORMAT_GRAYKEY:

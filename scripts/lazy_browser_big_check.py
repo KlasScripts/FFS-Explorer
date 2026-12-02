@@ -4,10 +4,11 @@ row count, the status line, the busy strip above the table, and whether the
 filter row and header sort are on. Ends by checking the result against
 every listed path.
 
-    venv/bin/python scripts/lazy_browser_big_check.py ZIP CASE_DIR [after|during|scroll]
+    venv/bin/python scripts/lazy_browser_big_check.py ZIP CASE_DIR [after|during|scroll|open]
 
 after:  filter and sort once the list is in; during: try them while it is
-listed; scroll: scroll the full list to its middle and end. CASE_DIR should
+listed; scroll: scroll the full list to its middle and end; open: just
+open the case and print the case-open time in the status bar. CASE_DIR should
 be a scratch folder (the app writes its caches there), never a real case's.
 Settings go to a harness profile, not the examiner's."""
 import os, sys, time, importlib.util
@@ -40,13 +41,19 @@ def main():
         while not cond() and time.time() < t:
             app.processEvents(); time.sleep(step)
             fm = getattr(w, 'file_model', None)
-            cur = (w.table_status_label.text(), w.status_bar.currentMessage(), fm.rowCount() if fm else -1, getattr(fm,'complete',None), (w._file_busy.isVisible() and w._file_busy_label.text()[:70], w._file_busy_bar.value()//100), w.filter_input.isEnabled(), w.file_view.horizontalHeader().sectionsClickable())
+            cur = (w.table_status_label.text(), w.status_bar.currentMessage(), fm.rowCount() if fm else -1, getattr(fm,'complete',None), (w._job_slot.isVisible() and w._job_label.text()[:70], w._job_bar.isVisible() and w._job_bar.value()//100), w.filter_input.isEnabled(), w.file_view.horizontalHeader().sectionsClickable())
             if cur != last[0]:
                 last[0] = cur; print(f'  t={time.time()-T0[0]:6.2f} rows={cur[2]:>9,} complete={cur[3]} label={cur[0]!r} bar={cur[1]!r} busy={cur[4]} filt_on={cur[5]} hdr={cur[6]}', flush=True)
         return cond()
     t0 = time.time(); w.start_loading(ZIP)
     print('loading', flush=True)
     assert pump(lambda: getattr(w, '_metadata_ready_fired', False), 900), 'no metadata'
+    pump(lambda: not w._case_opening, 300)
+    print('case-open slot:', repr(w._job_label.text()), flush=True)
+    if len(sys.argv) > 1 and sys.argv[1] == 'open':
+        pump(lambda: False, 5)
+        print('after 5 s more:', repr(w._job_label.text()), '| bar', repr(w.status_bar.currentMessage()), flush=True)
+        os._exit(0)
     pump(lambda: False, 5)
     print(f'opened in {time.time()-t0:.1f}s; folders={len(w.folder_map):,}')
     scen = sys.argv[1] if len(sys.argv) > 1 else 'after'

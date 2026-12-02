@@ -259,7 +259,7 @@ def test_a_long_sort_reports_progress_and_its_end():
 def test_filter_and_sort_wait_while_a_selection_is_listed(monkeypatch):
     """B-80 (owner: "block filtering until the data has finished loading"):
     while the recursive view lists, the filter row, presets and header sort
-    are off and a strip says the list is still coming; when it ends they are
+    are off and the status bar's job slot says the list is still coming; when it ends they are
     back, and text already in the filter box is applied to the whole list."""
     from PySide6.QtWidgets import QApplication
     m = _main()
@@ -282,16 +282,73 @@ def test_filter_and_sort_wait_while_a_selection_is_listed(monkeypatch):
         window.filter_input.setText('.jpg')
         window._rebuild_file_view_from_checked()
         header = window.file_view.horizontalHeader()
-        assert window._file_listing and window._file_busy.isVisibleTo(window)
+        assert window._file_listing and window._job_slot.isVisibleTo(window)
+        assert window._job_label.text().startswith('Loading the files of 1 selected folder')
         assert not window.filter_input.isEnabled() and not window.preset_combo.isEnabled()
         assert not header.sectionsClickable()
         model = window.file_model
         _drain(app, lambda: model.complete and not model.working
                and window.table_status_label.text().endswith('(filtered)'))
-        assert not window._file_listing and not window._file_busy.isVisibleTo(window)
+        assert not window._file_listing and not window._job_slot.isVisibleTo(window)
         assert window.filter_input.isEnabled() and header.sectionsClickable()
         want = sum(f.endswith('.jpg') for f in files)
         assert model.rowCount() == want
         assert window.table_status_label.text() == f'{want:,} of {n:,} items (filtered)'
+    finally:
+        window.close()
+
+
+def test_case_open_time_stays_in_the_status_bar():
+    """Owner 2026-12-02: the case-open time was an ordinary status message,
+    replaced by the next one, and easy to miss. It stays in the job slot
+    (and goes in the case log) until the next case; a File Browser job
+    shows over it while it runs, then it is back."""
+    from PySide6.QtWidgets import QApplication
+    m = _main()
+    app = QApplication.instance()
+    window = m.FastZipBrowser()
+    logged = []
+    window._log = logged.append
+    try:
+        window._load_start = m.time.monotonic() - 75
+        window._case_open_begin()
+        window._case_open_stage_text('Reading the central directory…')
+        assert window._job_label.text().startswith('Opening case…  1:15')
+        assert 'Reading the central directory' in window._job_label.text()
+        window._case_open_tree_s = 12.3
+        window.status_bar.showMessage('something else')        # no longer replaces it
+        window._case_open_end(opened=True)
+        assert window._job_label.text().startswith('Case opened in 1 min 15 s')
+        assert '(folder tree at 12.3 s)' in window._job_label.text()
+        assert logged == [window._job_label.text()]
+        assert window._job_slot.isVisibleTo(window) and not window._job_bar.isVisibleTo(window)
+
+        window._file_busy_show('Sorting 2,000,000 rows…', 5, 10)
+        assert window._job_label.text() == 'Sorting 2,000,000 rows…'
+        window._file_busy_hide()
+        assert window._job_label.text().startswith('Case opened in 1 min 15 s')
+
+        # background case-open jobs still running: the clock waits for them
+        class Job:
+            finished = False
+
+            def done(self):
+                return self.finished
+        job = Job()
+        window._load_start = m.time.monotonic() - 2
+        window._case_open_begin()
+        window._track_load_job('header-scan counts', job)
+        window._case_open_end(opened=True)
+        assert window._case_opening and 'finishing: header-scan counts' in window._job_label.text()
+        window._set_file_model(m.FileTableModel(HEADERS))     # a folder click meanwhile
+        job.finished = True
+        _drain(app, lambda: not window._case_opening, 10)
+        assert window._job_label.text().startswith('Case opened in 2.')
+
+        window._load_start = m.time.monotonic() - 3
+        window._case_open_begin()
+        window._case_open_end(opened=False)
+        assert window._job_label.text() == 'Case open stopped after 3.0 s'
+        app.processEvents()
     finally:
         window.close()

@@ -561,12 +561,22 @@
       "hash": "d84a627e1ca9f226",
       "version": 1
     },
+    "ios:airdrop_files": {
+      "changelog": {},
+      "hash": "16d591777791647f",
+      "version": 2
+    },
     "ios:app_report": {
       "changelog": {
         "4": "Factored the duplicated run() body (shared with android/app_report.py) into app_intelligence.build_app_report_rows()."
       },
       "hash": "60e9288611b3455f",
       "version": 4
+    },
+    "ios:biome_photos": {
+      "changelog": {},
+      "hash": "7a6ccfa85784e3ce",
+      "version": 3
     },
     "ios:device_info": {
       "changelog": {
@@ -627,6 +637,11 @@
       "changelog": {},
       "hash": "e39cdee6b20434ff",
       "version": 1
+    },
+    "ios:photos_deletion_history": {
+      "changelog": {},
+      "hash": "4033133062d5ed6c",
+      "version": 5
     },
     "ios:photos_metadata": {
       "changelog": {},

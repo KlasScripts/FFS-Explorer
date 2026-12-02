@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QStandardItemModel, QStandardItem, QColor, QBrush
 
-from ccl_segb import ccl_segb1, ccl_segb2
+from ccl_segb.ccl_segb import read_segb_stream
 from ccl_segb.ccl_segb_common import EntryState
 from segb_schemas import stream_key_for_path, get_schema
 from dialog_helpers import error_label
@@ -54,13 +54,8 @@ def is_segb(data: bytes) -> bool:
 
 
 def _read_segb_records(data: bytes):
-    bio = io.BytesIO(data)
-    if ccl_segb1.stream_matches_segbv1_signature(bio):
-        return list(ccl_segb1.read_segb1_stream(bio)), 'v1'
-    bio.seek(0)
-    if ccl_segb2.stream_matches_segbv2_signature(bio):
-        return list(ccl_segb2.read_segb2_stream(bio)), 'v2'
-    return [], None
+    version, records = read_segb_stream(io.BytesIO(data))
+    return list(records), version
 
 
 def _bbp():

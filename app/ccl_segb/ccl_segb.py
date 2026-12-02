@@ -25,6 +25,15 @@ from . import ccl_segb1
 from . import ccl_segb2
 
 
+def read_segb_stream(stream):
+    """Return the SEGB version and record iterator for a binary stream."""
+    if ccl_segb1.stream_matches_segbv1_signature(stream):
+        return "v1", ccl_segb1.read_segb1_stream(stream)
+    if ccl_segb2.stream_matches_segbv2_signature(stream):
+        return "v2", ccl_segb2.read_segb2_stream(stream)
+    return None, iter(())
+
+
 def read_segb_file(file_path: pathlib.Path | os.PathLike | str):
     if ccl_segb1.file_matches_segbv1_signature(file_path):
         return ccl_segb1.read_segb1_file(file_path)

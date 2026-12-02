@@ -31,6 +31,34 @@ def get_schema(stream_key):
     return BUILTIN.get(stream_key)
 
 
+def local_biome_stream(path):
+    """Return the stream name for a direct child of a local Biome stream."""
+    parts = path.split("/")
+    if len(parts) < 6:
+        return None
+    biome, streams, scope, stream, locality, segment = parts[-6:]
+    if (biome.lower() == "biome" and streams == "streams"
+            and scope in {"public", "restricted"} and locality == "local"
+            and segment and not segment.startswith(".")):
+        return stream
+    return None
+
+
+# Field numbers and enum labels from iLEAPP's Biome Photos artifact.
+PHOTOS_TYPES = {
+    "Photos.Delete": {0: "Unknown", 1: "Recent", 2: "Old", 3: "Other"},
+    "Photos.Share": {
+        0: "Unknown", 1: "Extension", 2: "UseAsWallpaper", 3: "CreateWatchFace",
+        4: "AirPlay", 5: "AirDrop", 6: "SaveToFiles", 7: "AssignToContact",
+        8: "AddToAlbum", 9: "AddToSharedAlbum", 10: "Hide", 11: "Recent",
+    },
+    "Photos.Engagement": {
+        0: "Unknown", 1: "Low", 2: "Medium", 3: "High", 4: "Zoom",
+        5: "Eyecatchiness", 6: "Other", 7: "Recent",
+    },
+}
+
+
 BUILTIN = {'App.InFocus': {'hints': {'4': 'cocoa'},
                  'labels': {'3': 'Action', '4': 'Start Time', '6': 'Bundle ID'},
                  'typedef': {'10': {'name': '', 'type': 'str'},
@@ -557,3 +585,10 @@ BUILTIN = {'App.InFocus': {'hints': {'4': 'cocoa'},
                                                 'type': 'message'},
                                           '5': {'name': '', 'type': 'bytes'},
                                           '8': {'name': '', 'type': 'fixed64'}}}}
+
+for _stream in PHOTOS_TYPES:
+    BUILTIN[_stream] = {
+        "labels": {"1": "Asset Identifier", "2": "Subset", "3": "Type"},
+        "typedef": {"1": {"type": "str"}, "2": {"type": "bytes"}, "3": {"type": "int"}},
+        "hints": {},
+    }

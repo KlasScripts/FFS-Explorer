@@ -112,7 +112,7 @@ def read_segb2_stream(stream: typing.BinaryIO) -> typing.Iterable[Segb2Entry]:
     """
     Reads SEGB v2 data from a stream and yields an iterable of Segb2Entry objects
     :param stream: a binary stream containing the SEGB data. The data is assumed to begin at the start of the stream
-    :return: an iterable of Segb1Entry objects
+    :return: an iterable of Segb2Entry objects
     """
     trailer_list: list[EntryMetadata] = []
 
@@ -124,22 +124,35 @@ def read_segb2_stream(stream: typing.BinaryIO) -> typing.Iterable[Segb2Entry]:
     creation_date = decode_cocoa_time(creation_timestamp_raw)  # nothing done with this at the moment...
 
     # To read the trailer we can just calculate its size and seek from end:
+    if entries_count < 0:
+        raise ValueError("Invalid SEGB v2 trailer size")
     trailer_reverse_offset = TRAILER_ENTRY_LENGTH * entries_count
     stream.seek(-trailer_reverse_offset, os.SEEK_END)
+    trailer_start = stream.tell()
+    if trailer_start < HEADER_LENGTH:
+        raise ValueError("Invalid SEGB v2 trailer size")
 
     for _ in range(entries_count):
         meta_offset = stream.tell()
         trailer_entry_raw = stream.read(TRAILER_ENTRY_LENGTH)
         entry_end_offset, entry_state_raw, entry_timestamp_raw = struct.unpack("<2id", trailer_entry_raw)
+        try:
+            entry_state = EntryState(entry_state_raw)
+        except ValueError:
+            if entry_state_raw == 0 and entry_end_offset == 0:
+                continue  # Unused trailer slot
+            raise
         trailer_list.append(
             EntryMetadata(
-                meta_offset, entry_end_offset, EntryState(entry_state_raw), decode_cocoa_time(entry_timestamp_raw)))
+                meta_offset, entry_end_offset, entry_state, decode_cocoa_time(entry_timestamp_raw)))
 
     # To read the records, in order, get to the end of the header:
     stream.seek(HEADER_LENGTH, os.SEEK_SET)
 
     # go through the trailer list in order of offset:
     trailer_list.sort(key=lambda x: x.end_offset)
+    # Trailer handling follows iLEAPP's CCL SEGB reader at 71d0b46.
+    previous_entry = None
     for trailer_entry in trailer_list:
         entry_offset = stream.tell()
 
@@ -147,19 +160,30 @@ def read_segb2_stream(stream: typing.BinaryIO) -> typing.Iterable[Segb2Entry]:
         if trailer_entry.state == 4:
             continue
 
+        if previous_entry is not None and trailer_entry.end_offset == previous_entry.metadata.end_offset:
+            yield dataclasses.replace(previous_entry, metadata=trailer_entry)
+            continue
+
         # NB end offset is relative to the start of entry area
         entry_length = trailer_entry.end_offset - stream.tell() + HEADER_LENGTH
+        if entry_length < ENTRY_HEADER_LENGTH:
+            continue  # Stale trailer offset inside an already consumed region
+        if HEADER_LENGTH + trailer_entry.end_offset > trailer_start:
+            raise ValueError("SEGB v2 record overlaps the trailer")
 
         entry_raw = stream.read(entry_length)
         data = entry_raw[ENTRY_HEADER_LENGTH:]
         crc32_stored, unknown_raw = struct.unpack("Ii", entry_raw[:ENTRY_HEADER_LENGTH])
-        crc32_calculated = calculated_crc = zlib.crc32(data)
+        calculated_crc = zlib.crc32(data)
 
         # align to 4 bytes
         if (remainder := trailer_entry.end_offset % 4) != 0:
             stream.seek(4 - remainder, os.SEEK_CUR)
 
-        yield Segb2Entry(trailer_entry, entry_offset, crc32_stored, calculated_crc, data, _unknown_value=unknown_raw)
+        previous_entry = Segb2Entry(
+            trailer_entry, entry_offset, crc32_stored, calculated_crc, data, _unknown_value=unknown_raw,
+        )
+        yield previous_entry
 
 
 def read_segb2_file(path: pathlib.Path | os.PathLike | str) -> typing.Iterable[Segb2Entry]:

@@ -1275,6 +1275,9 @@ class ArtifactRunnerDialog(QDialog):
             return any(c in zip_names for c in candidates)
 
         def _mod_matches(mod):
+            matches_entry = getattr(mod, 'matches_archive_entry', None)
+            if matches_entry is not None:
+                return any(matches_entry(name) for name in zip_names)
             if getattr(mod, 'device_wide', False):
                 # Scans every app on the device rather than one app's own
                 # files. A device-wide report stays listed on every case

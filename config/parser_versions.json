@@ -65,8 +65,8 @@
     },
     "android:chrome_cache_pages": {
       "changelog": {},
-      "hash": "845952a6340da5c2",
-      "version": 4
+      "hash": "d430634cb17239e8",
+      "version": 7
     },
     "android:chrome_cookies": {
       "changelog": {},
@@ -640,13 +640,13 @@
     },
     "ios:safari_cache_media": {
       "changelog": {},
-      "hash": "44ae6beebfb367d7",
-      "version": 2
+      "hash": "73f4a0f70c8f4784",
+      "version": 3
     },
     "ios:safari_cache_pages": {
       "changelog": {},
-      "hash": "4b5090fbe6293123",
-      "version": 2
+      "hash": "c428d9318ea66940",
+      "version": 6
     },
     "ios:safari_cache_records": {
       "changelog": {},

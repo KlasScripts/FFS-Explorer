@@ -3,7 +3,9 @@ app_group_label = "Safari"
 category = "Browsers"
 group_sort_key = 9
 description = (
-    "Every web page (HTML) in Safari's WebKit cache, rebuilt as a plain page: the cached "
+    "Pages that show no content in either the preview or offline replay are omitted "
+    "when both checks complete. "
+    "Web pages (HTML) from Safari's WebKit cache, rebuilt as a plain page: the cached "
     "HTML plus the cached files it names by exact URL, with scripts off. This is a "
     "reconstruction, not a copy of the screen: anything not in the cache is missing, and "
     "pages that build themselves with scripts (search results, web apps) show little or "
@@ -17,6 +19,10 @@ description = (
 )
 app_bundle_id = "com.apple.mobilesafari"
 files = {}
+existence_check_paths = (
+    "Library/Caches/WebKit/NetworkCache/Version */Records/*/Resource/?*",
+    "Library/Caches/com.apple.mobilesafari/WebKit/NetworkCache/Version */Records/*/Resource/?*",
+)
 timestamp_fields = {"cached": "s"}
 timeline_fields = {
     "cached": {

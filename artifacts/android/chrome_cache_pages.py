@@ -2,7 +2,9 @@ name = "Chrome Cache - Pages"
 app_group_label = "Chrome"
 group_sort_key = 8
 description = (
-    "Every text/html entry in Chrome's own HTTP disk cache (Simple Cache "
+    "Pages that show no content in either the preview or offline replay are omitted "
+    "when both checks complete. "
+    "Reconstructed text/html entries from Chrome's own HTTP disk cache (Simple Cache "
     "format, data/data/com.android.chrome/cache/Cache/Cache_Data/) that "
     "could be reconstructed into a real, openable .mhtml page (see the "
     "Attachment column) -- built by scanning that page's own markup for "

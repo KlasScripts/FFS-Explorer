@@ -100,7 +100,8 @@ def _clock_script(ms: int) -> str:
             "try{navigator.sendBeacon=()=>false;}catch(e){}})();" % ms)
 
 
-def open_replay(parent, index_path: str, url: str, cached_time, *, on_screen: bool = True):
+def open_replay(parent, index_path: str, url: str, cached_time, *, on_screen: bool = True,
+                store=None, quiet: bool = False):
     """Show the replay window for *url* from the store at *index_path*."""
     from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt, QUrl
     from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QPushButton,
@@ -111,12 +112,14 @@ def open_replay(parent, index_path: str, url: str, cached_time, *, on_screen: bo
     from PySide6.QtWebEngineWidgets import QWebEngineView
     import replay_store
 
-    store = replay_store.Store(index_path)
+    if store is None:
+        store = replay_store.Store(index_path)
     log: list[tuple[str, str, str, str]] = []      # (utc, result, url, note)
 
     def note(result, u, extra=''):
         log.append((_dt.datetime.now(_dt.timezone.utc).strftime('%H:%M:%S.%f')[:-3], result, u, extra))
-        refresh_log()
+        if not quiet:
+            refresh_log()
 
     class Handler(QWebEngineUrlSchemeHandler):
         def requestStarted(self, job):
@@ -152,6 +155,19 @@ def open_replay(parent, index_path: str, url: str, cached_time, *, on_screen: bo
                 info.block(True)
                 note(f'blocked ({scheme})', u.toString())
 
+    class ValidationPage(QWebEnginePage):
+        def javaScriptAlert(self, _origin, _message):
+            pass
+
+        def javaScriptConfirm(self, _origin, _message):
+            return False
+
+        def javaScriptPrompt(self, _origin, _message, _default):
+            return (False, '')
+
+        def chooseFiles(self, _mode, _old_files, _accepted_types):
+            return []
+
     dlg = QDialog(parent)
     dlg.setWindowTitle('Replay (scripts on) - not the evidence')
     dlg.resize(1200, 900)
@@ -183,8 +199,10 @@ def open_replay(parent, index_path: str, url: str, cached_time, *, on_screen: bo
     script.setSourceCode(_clock_script(ms))
     profile.scripts().insert(script)
     view = QWebEngineView()
-    page = QWebEnginePage(profile, view)
+    page = (ValidationPage if quiet else QWebEnginePage)(profile, view)
     view.setPage(page)
+    if quiet:
+        page.setAudioMuted(True)
     st = page.settings()
     st.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
     st.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, False)

@@ -20,6 +20,10 @@ description = (
 )
 app_bundle_id = "com.apple.mobilesafari"
 files = {}
+existence_check_paths = (
+    "Library/Caches/WebKit/NetworkCache/Version */Records/*/Resource/?*",
+    "Library/Caches/com.apple.mobilesafari/WebKit/NetworkCache/Version */Records/*/Resource/?*",
+)
 timestamp_fields = {"cached": "s"}
 timeline_fields = {
     "cached": {

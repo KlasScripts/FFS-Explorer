@@ -2,6 +2,33 @@
 
 A forensic viewer for GrayKey and Cellebrite UFED iOS and Android full file system zips. Browse without unpacking, then review the media, search, and read the artifact reports.
 
+## Inspect a Cellebrite report package
+
+Run `python app/ufdr.py path/to/report.ufdr` to emit JSON from the exported
+`report.xml`. The reader exposes file records, bookmark tags and entity links,
+and additional report sections for use by a viewer. Original extraction paths
+and embedded ZIP member paths are separate fields. The reader also identifies
+an optional database dump and reads its accompanying JSON metadata. This is a
+standalone reader. The desktop Open command currently opens FFS acquisitions.
+
+For large reports, use the standard-library-only exporter
+`python app/ufdr_bookmarks.py report.ufdr session.pasx bookmarks.xlsx`.
+This searches the stored XML member directly for PASX bookmark GUIDs. It
+falls back to a streaming XML parser if the search cannot resolve all GUIDs
+or the XML layout differs from the supported format. The terminal reports
+which path was used. It neither extracts the XML nor reads the embedded media.
+The workbook preserves unmatched bookmarks and distinguishes file records
+from packaged files. By default the exporter assumes file GUIDs are unique
+and stops at the last requested match. Use `--verify-unique` to read the whole
+XML, including the ZIP member CRC, and flag duplicate requested GUIDs. A
+missing GUID requires a full scan in either mode. The full JSON reader
+above is intended for smaller reports.
+
+To reproduce the performance test, run
+`python scripts/benchmark_ufdr_bookmarks.py <empty-scratch-folder>`.
+It creates a 3-million-record UFDR, a PASX, and an XLSX and checks the results.
+Use `--deflate` to benchmark a compressed XML member.
+
 ## Install
 
 ### Windows program

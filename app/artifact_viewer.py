@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QHeaderView,
 )
 import artifact_categories
-from PySide6.QtCore import Qt, QThread, Signal, QAbstractTableModel, QModelIndex, QSettings, QSize
+from PySide6.QtCore import Qt, QThread, Signal, Slot, QAbstractTableModel, QModelIndex, QSettings, QSize
 from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont, QPainter, QColor
 from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QToolButton
 
@@ -1002,6 +1002,7 @@ def with_deleted_reports(selected: list) -> list:
 class ArtifactRunnerWorker(QThread):
     log  = Signal(str)
     done = Signal()
+    validate_pages = Signal(list, dict, object, object)
 
     def __init__(self, selected, zip_path, adapter, case_dir, platform: str,
                 guid_to_bundle: dict | None = None):
@@ -1011,7 +1012,36 @@ class ArtifactRunnerWorker(QThread):
         self._adapter         = adapter
         self._case_dir        = case_dir
         self._platform        = platform
+        self.validate_pages.connect(self._start_page_validation, Qt.ConnectionType.QueuedConnection)
         self._guid_to_bundle  = guid_to_bundle or {}
+
+    @Slot(list, dict, object, object)
+    def _start_page_validation(self, rows, fields, done, results):
+        try:
+            from cache_page_validation import CachePageValidation
+            validation = CachePageValidation(rows, fields, self)
+
+            def finish(statuses):
+                results.extend(statuses)
+                validation.deleteLater()
+                done.set()
+
+            validation.finished.connect(finish)
+            validation.start()
+        except Exception:
+            done.set()
+
+    def _filter_cache_pages(self, rows, fields):
+        from threading import Event
+        from cache_page_validation import apply_page_validation
+
+        completed = Event()
+        results = []
+        self.log.emit(f"  Checking previews for {len(rows)} cached pages…")
+        self.validate_pages.emit(rows, fields, completed, results)
+        completed.wait(timeout=15 * len(rows) + 10)
+        kept, _ = apply_page_validation(rows, results)
+        return kept
 
     def run(self):
         from artifact_runner import run_artifact
@@ -1104,6 +1134,11 @@ class ArtifactRunnerWorker(QThread):
                         except Exception:
                             pass
                 else:
+                    replay_fields = getattr(module, 'replay_fields', None)
+                    if rows and replay_fields:
+                        rows = self._filter_cache_pages(rows, replay_fields)
+                        for row in rows:
+                            row.pop('preview_validation')
                     count = write_artifact_results(case_conn, script_name, rows)
                     self.log.emit(f"  Done — {count} rows written.")
                     # What opening the report needs (filled columns, media

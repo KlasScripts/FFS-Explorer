@@ -6,6 +6,7 @@ from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 from PIL import Image
 
@@ -23,7 +24,8 @@ app_path = "mobile/Library/CoreDuet/People"
 files = {}
 optional_files = {"interactions_db": "interactionC.db"}
 core_fields = [
-    "image_path", "width", "height", "image_format", "sha256", "reference_kind", "bundle_id",
+    "image_path", "width", "height", "image_format", "sha256", "filename_sha256_prefix_match",
+    "reference_kind", "bundle_id",
     "contact_display_name", "interaction_start", "interaction_end", "interaction_direction",
     "direction_raw",
     "source_row_id", "proxy_url",
@@ -111,12 +113,20 @@ def run(paths):
                 image_format = image.format
         except (OSError, ValueError, Image.DecompressionBombError):
             continue
+        filename = entry.rsplit("/", 1)[-1].casefold()
+        digest = sha256(data).hexdigest()
+        try:
+            filename_prefix = UUID(filename.rsplit(".", 1)[0]).hex
+        except ValueError:
+            filename_prefix = None
         evidence = {
             "image_path": adapter.ui_path_from_physical(entry), "archive_entry": entry,
             "width": width, "height": height, "image_format": image_format,
-            "sha256": sha256(data).hexdigest(), "size_bytes": len(data),
+            "sha256": digest, "size_bytes": len(data),
+            "filename_sha256_prefix_match": (
+                filename_prefix == digest[:32] if filename_prefix is not None else None
+            ),
         }
-        filename = entry.rsplit("/", 1)[-1].casefold()
         images.append((filename, evidence))
     filenames = Counter(filename for filename, _ in images)
     rows = []

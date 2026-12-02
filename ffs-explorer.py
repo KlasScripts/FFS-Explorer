@@ -3619,19 +3619,26 @@ def _run_in_slices(steps, alive, done) -> None:
 _SLICE = 2048         # items between yields of a sliced job
 
 
-def _sorted_order_in_slices(rows, steps):
+def _sorted_order_in_slices(rows, steps, progress=None):
     """Generator returning the positions of *rows* in the order
     _sorted_rows(rows, rows, steps) gives (stable; keys made in Python,
-    chunks sorted, merged by heapq.merge), yielding between small pieces."""
+    chunks sorted, merged by heapq.merge), yielding between small pieces.
+    progress(done, total), if given, is called now and then while the
+    keys are made, the slow part (B-80: a sort of 1.56 million rows ran
+    15 s or more with nothing on screen saying so)."""
     n = len(rows)
     order = range(n)
     builds_rows = isinstance(rows, _LazyRows)
-    for key, rev in steps:
+    total = n * len(steps)
+    for step_no, (key, rev) in enumerate(steps):
         keys = []
         for lo in range(0, n, _SLICE // 4):
             keys.extend(key(rows[i]) for i in order[lo:lo + _SLICE // 4])
-            if builds_rows and (lo // (_SLICE // 4)) % 16 == 15:
-                gc.freeze()
+            if (lo // (_SLICE // 4)) % 16 == 15:
+                if builds_rows:
+                    gc.freeze()
+                if progress is not None:
+                    progress(step_no * n + lo, total)
             yield
         chunks = []
         for lo in range(0, n, 20000):
@@ -3669,10 +3676,16 @@ class LazySelectionModel(FileTableModel):
     (complete=False)."""
 
     warm_done = Signal()        # empty-column check finished
+    # a sort or filter is under way: (what, done, total), and its end
+    # (B-80: the window shows it, so a long one never looks like an empty
+    # result)
+    work_progress = Signal(str, int, int)
+    work_finished = Signal()
 
     def __init__(self, headers, build_row, is_folder, parent=None, *,
                  path_type=None, path_size=None):
         super().__init__(headers, parent)
+        self.working = False
         self._build_row = build_row
         self._is_folder = is_folder
         self._path_type = path_type
@@ -3785,6 +3798,9 @@ class LazySelectionModel(FileTableModel):
         self._job_gen += 1
         self._sel_gen += 1
         self._flag_gen += 1
+        if self.working:
+            self.working = False
+            self.work_finished.emit()
 
     def _schedule(self) -> None:
         self._job_gen += 1
@@ -3808,15 +3824,24 @@ class LazySelectionModel(FileTableModel):
                 filter_types = types
         if steps:
             self.sort_busy.emit(True)
+        self.working = True
+        n_ids = len(ids)
+        self.work_progress.emit('Sorting' if steps else 'Filtering', 0, n_ids)
+
+        def sort_progress(done, total):
+            self.work_progress.emit('Sorting', done, total)
 
         def job():
             out = ids
             if steps:
                 if size_sort:
                     order = yield from _sorted_order_in_slices(
-                        ids, [(lambda i: self._path_size(paths[i]), steps[0][1])])
+                        ids, [(lambda i: self._path_size(paths[i]), steps[0][1])], sort_progress)
                 else:
-                    order = yield from _sorted_order_in_slices(_LazyRows(ids, self._row), steps)
+                    order = yield from _sorted_order_in_slices(
+                        _LazyRows(ids, self._row), steps, sort_progress)
+                if row_ok is not None or not (sf and sd):
+                    self.work_progress.emit('Filtering', 0, n_ids)
                 out = []
                 for lo in range(0, len(order), 8 * _SLICE):
                     out.extend(map(ids.__getitem__, order[lo:lo + 8 * _SLICE]))
@@ -3846,11 +3871,13 @@ class LazySelectionModel(FileTableModel):
                     if (lo // _SLICE) % 16 == 15:
                         gc.freeze()     # rows built here: see _start_warm
                         self.filter_progress.emit(len(vis), len(out))
+                        self.work_progress.emit('Filtering', lo, len(out))
                     yield
             return out, vis
 
         def done(res):
             out, vis = res
+            self.working = False
             if steps:
                 self.layoutAboutToBeChanged.emit()
                 self._install(out, vis)
@@ -3860,8 +3887,12 @@ class LazySelectionModel(FileTableModel):
                 self.sort_busy.emit(False)
             else:
                 self._show(out, vis)
-            if self._filter_args is not None:
+            # only for the whole selection: a filter over the first page
+            # said "0 of 2,000 items (filtered)" as if it were the answer
+            # (B-80); set_paths(complete=True) runs it again over every path
+            if self._filter_args is not None and self.complete:
                 self.filter_done.emit(len(vis), len(out))
+            self.work_finished.emit()
             if self.complete and not self.warm and not self._warming:
                 self._start_warm()
 
@@ -9962,6 +9993,23 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._nested_time_note.setStyleSheet("color: #e07b00; padding: 2px 4px;")
         self._nested_time_note.setVisible(False)
         file_tab_layout.addWidget(self._nested_time_note)
+        # B-80: what the table is still doing (listing a big selection,
+        # sorting or filtering it), so a long job never looks like an
+        # empty or partial result (_file_busy_show / _file_busy_hide)
+        self._file_busy = QWidget()
+        busy_lay = QHBoxLayout(self._file_busy)
+        busy_lay.setContentsMargins(4, 2, 4, 2)
+        self._file_busy_label = QLabel()
+        self._file_busy_label.setStyleSheet("font-weight: bold; color: #e07b00;")
+        self._file_busy_bar = QProgressBar()
+        self._file_busy_bar.setFixedWidth(260)
+        self._file_busy_bar.setTextVisible(False)
+        busy_lay.addWidget(self._file_busy_label)
+        busy_lay.addWidget(self._file_busy_bar)
+        busy_lay.addStretch()
+        self._file_busy.setVisible(False)
+        self._file_listing = False
+        file_tab_layout.addWidget(self._file_busy)
         file_tab_layout.addWidget(self.file_view)
 
         # ── Media Browser tab ───────────────────────────────────────────────
@@ -10117,6 +10165,14 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         model.check_toggled.connect(self._on_file_row_check_toggled)
         model.filter_progress.connect(self._on_filter_progress)
         model.filter_done.connect(self._on_filter_done)
+        # a new model ends any listing of the one before (B-80); the
+        # recursive view sets it again itself
+        if getattr(self, '_file_listing', False):
+            self._set_file_listing(False)
+        self._file_busy_hide()
+        if isinstance(model, LazySelectionModel):
+            model.work_progress.connect(self._on_file_work_progress)
+            model.work_finished.connect(self._on_file_work_finished)
         self._apply_column_visibility()
         self._apply_column_order()
 
@@ -10477,8 +10533,15 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._log(f"Filter applied: {', '.join(parts)} — "
                       f"{visible:,} of {total:,} rows visible")
 
+    def _file_total(self) -> int:
+        """Every row of the current view, filtered out or not (rowCount
+        is only the shown ones)."""
+        return len(self.file_model._all_rows)
+
     def _apply_filter(self):
-        total = self.file_model.rowCount()
+        if getattr(self, '_file_listing', False):
+            return      # applied to the whole list when listing ends (B-80)
+        total = self._file_total()
         self.table_status_label.setText(f"0 of {total:,} items (filtering…)")
         self.proxy_model.set_filter(**self._current_filter_args())
 
@@ -10491,6 +10554,64 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._log(f"Filter cleared in: {self._view_path}")
 
     # ── Filter+sort presets (app/file_browser_presets.py) ───────────────────
+
+    _LISTING_TIP = ("Waiting for the file list to finish loading: a filter or "
+                    "sort now would cover only the files listed so far.")
+
+    def _file_busy_show(self, text: str, done: int | None = None, total: int | None = None) -> None:
+        """The strip above the File Browser table (B-80): *text*, and a
+        bar that fills (done of total) or, without them, just moves."""
+        if not hasattr(self, '_file_busy'):
+            return
+        self._file_busy_label.setText(text)
+        if total:
+            self._file_busy_bar.setRange(0, 1000)
+            self._file_busy_bar.setValue(int(1000 * min(done or 0, total) / total))
+        else:
+            self._file_busy_bar.setRange(0, 0)
+        self._file_busy.setVisible(True)
+
+    def _file_busy_hide(self) -> None:
+        if hasattr(self, '_file_busy'):
+            self._file_busy.setVisible(False)
+
+    def _set_file_listing(self, listing: bool) -> None:
+        """While a selection is still being listed, filter, sort and
+        presets are off (B-80, owner: "block filtering until the data has
+        finished loading"): on the first page alone they looked like a
+        result for every file. Whatever filter or preset is set is applied
+        to the whole list when listing ends."""
+        self._file_listing = listing
+        if not hasattr(self, 'preset_combo'):
+            return
+        tip = self._LISTING_TIP if listing else ""
+        if listing:
+            self._set_plain_filter_enabled(False)
+        else:
+            self._set_plain_filter_enabled(self._active_preset_name is None)
+        for w in (self.preset_combo, self.preset_edit_btn, self.preset_new_btn):
+            w.setEnabled(not listing)
+        if not listing:
+            self.preset_edit_btn.setEnabled(self.preset_combo.currentText() != self._NO_PRESET_LABEL)
+        self.filter_bar_widget.setToolTip(tip)
+        self.file_view.horizontalHeader().setSectionsClickable(not listing)
+        self.file_view.horizontalHeader().setToolTip(tip)
+
+    def _on_file_work_progress(self, what: str, done: int, total: int) -> None:
+        if self._file_listing:
+            return      # the listing's own progress is on show
+        if what == 'Sorting':
+            self._file_busy_show(f"Sorting {total:,} rows…", done, total)
+            self.table_status_label.setText(f"{total:,} items  (sorting…)")
+        else:
+            self._file_busy_show(f"Filtering {total:,} rows…", done, total)
+
+    def _on_file_work_finished(self) -> None:
+        if self._file_listing:
+            return
+        self._file_busy_hide()
+        if self.table_status_label.text().endswith("(sorting…)"):
+            self._refresh_table_status()   # a sort alone: no filter_done to set the count
 
     def _set_plain_filter_enabled(self, enabled: bool) -> None:
         """Grey out the plain text/date/type filter row while a preset is
@@ -10561,7 +10682,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             type_col = headers.index('Type')
             types = set(tfl['types'])
 
-        total = self.file_model.rowCount()
+        total = self._file_total()
         self.table_status_label.setText(f"0 of {total:,} items (filtering…)")
         self.proxy_model.set_filter(
             text='', col=-1, type_col=type_col, types=types,
@@ -10765,7 +10886,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         return None
 
     def _refresh_table_status(self):
-        total = self.file_model.rowCount()
+        if getattr(self.file_model, 'working', False):
+            return      # its sort/filter progress is on show; filter_done sets the count (B-80)
+        total = self._file_total()
         visible = self.proxy_model.rowCount()
         is_filtered = bool(self.filter_input.text())
         parts = []
@@ -10775,9 +10898,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if bundle:
             parts.append(bundle)
         if is_filtered:
-            parts.append(f"{visible} of {total} items (filtered)")
+            parts.append(f"{visible:,} of {total:,} items (filtered)")
         else:
-            parts.append(f"{total} items")
+            parts.append(f"{total:,} items")
         self.table_status_label.setText("  |  ".join(parts))
 
     # ── Media browser ────────────────────────────────────────────────────────
@@ -12454,7 +12577,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
     # The first page of a recursive view is shown at this many paths.
     _LAZY_FIRST_PAGE = 2000
 
-    def _selection_paths(self, folders, extra_files, first_page=None, path_flag=None):
+    def _selection_paths(self, folders, extra_files, first_page=None, path_flag=None,
+                         progress=None):
         """Generator (run by _run_in_slices) returning every path the
         recursive view shows, in its order before any sort: each ticked
         folder's children (folders sorted), then the
@@ -12462,7 +12586,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         (_classify_entry's skip), as (paths, is_folder list, media flag
         list); the flags from path_flag(path, is_folder), or None.
         first_page(paths, dirs, flags) is called once with the first
-        _LAZY_FIRST_PAGE."""
+        _LAZY_FIRST_PAGE; progress(folders listed, folders, paths so far)
+        now and then (B-80)."""
         folders = list(folders)
         extra_files = sorted(extra_files)
         # the same order as list.sort, a slice of the work at a time
@@ -12500,14 +12625,23 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 flags.append(pf(p, isf))
 
         children = getattr(fm, 'iter_children', lambda folder: fm.get(folder, ()))
-        groups = chain(map(children, folders), (extra_files,))
+        n_folders = [0]
+
+        def counted(folder):
+            n_folders[0] += 1
+            return children(folder)
+        groups = chain(map(counted, folders), (extra_files,))
         candidates = chain.from_iterable(groups)
+        n_batches = 0
         while batch := list(islice(candidates, _SLICE)):
             add(batch)
             if not page_sent and len(out) >= self._LAZY_FIRST_PAGE:
                 n = self._LAZY_FIRST_PAGE
                 first_page(out[:n], dirs[:n], flags[:n])
                 page_sent = True
+            n_batches += 1
+            if progress is not None and n_batches % 16 == 0:
+                progress(n_folders[0], len(folders), len(out))
             yield
         return out, dirs, (flags if path_flag is not None else None)
 
@@ -12593,37 +12727,55 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.table_status_label.setText("0 items  (listing…)")
         self.status_bar.showMessage(f"Listing the files of {total_folders:,} selected folder(s)…")
         alive = lambda: my_gen == self._load_gen
+        # B-80: filter, sort and presets wait for the whole list, and the
+        # strip above the table says it is still coming
+        self._set_file_listing(True)
+        listing_text = f"Loading the files of {total_folders:,} selected folder(s)…"
+        self._file_busy_show(listing_text)
 
         def first_page(paths, dirs, flags):
             model.set_paths(paths, complete=False, dirs=dirs, flags=flags, flag_key=flag_key)
             self.table_status_label.setText(f"{len(paths):,}+ items  (listing…)")
 
+        def listing_progress(done_folders, n_folders, n_paths):
+            self._file_busy_show(f"{listing_text}  {n_paths:,} files so far — "
+                                 f"filter and sort wait for the full list",
+                                 done_folders, n_folders)
+            self.table_status_label.setText(f"{n_paths:,}+ items  (listing…)")
+
         def finish(listed):
             ids, dirs, flags = listed
+            self._set_file_listing(False)
+            self._file_busy_hide()
+            extra_note = f" + {total_extra:,} individually-ticked file(s)" if total_extra else ""
+            # before the sort/filter below start: their "Sorting…" stays up
+            self.status_bar.showMessage(
+                f"{len(ids):,} files from {total_folders:,} selected folder(s){extra_note}")
             if sort_column in headers and model._sort_steps is None:
                 model.sort(headers.index(sort_column) + 1, sort_order)
             model.set_paths(ids, complete=True, dirs=dirs, flags=flags, flag_key=flag_key)
             self.file_view.resizeColumnsToContents()
-            if select_path and (self._active_preset_name or
-                                (_filter_args is not None and self._filter_is_active(_filter_args))):
+            # whatever the filter bar shows is what the list gets (B-80):
+            # text left in it from before the tick was shown, said
+            # "(filtered)", and was not applied
+            args_now = _filter_args if _filter_args is not None else self._current_filter_args()
+            if select_path and (self._active_preset_name or self._filter_is_active(args_now)):
                 def _on_filter_done_select(*_):
                     model.filter_done.disconnect(_on_filter_done_select)
                     self._select_file_by_path(select_path)
                 model.filter_done.connect(_on_filter_done_select)
-            if not self._apply_active_filter(_filter_args) and select_path:
+            if not self._apply_active_filter(args_now) and select_path:
                 self._select_file_by_path(select_path)
             self._apply_column_visibility()
             self._refresh_table_status()
-            extra_note = f" + {total_extra:,} individually-ticked file(s)" if total_extra else ""
-            self.status_bar.showMessage(
-                f"{len(ids):,} files from {total_folders:,} selected folder(s){extra_note}")
             model.warm_done.connect(self._apply_column_visibility)
             if (self.center_tabs.currentIndex() == 1
                     and not (self._media_showing_embedded or self._media_showing_user_only)):
                 self._load_media_from_file_model()
 
         flag_key = getattr(model, '_path_flag_key', None)
-        _run_in_slices(self._selection_paths(checked, extra_files, first_page, model._path_flag),
+        _run_in_slices(self._selection_paths(checked, extra_files, first_page, model._path_flag,
+                                             listing_progress),
                        alive, finish)
 
     def show_table_context_menu(self, point):

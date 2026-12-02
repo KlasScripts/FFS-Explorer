@@ -204,3 +204,94 @@ def test_processing_refresh_keeps_lazy_selection_sort_and_type_filter(monkeypatc
         assert window._checked_folders == {'selected'}
     finally:
         window.close()
+
+
+def test_no_filter_result_before_the_whole_selection_is_in():
+    """B-80: a filter over the first page alone said "0 of 2,000 items
+    (filtered)" as if it were the answer; only the whole selection's result
+    counts."""
+    from PySide6.QtWidgets import QApplication
+    m = _main()
+    app = QApplication.instance()
+    rows = _rows()
+    paths = list(rows)
+    lazy = m.LazySelectionModel(HEADERS, rows.__getitem__, lambda p: False)
+    lazy.set_paths(paths[:2000], complete=False)
+    done, finished = [], []
+    lazy.filter_done.connect(lambda v, t: done.append((v, t)))
+    lazy.work_finished.connect(lambda: finished.append(1))
+    lazy.set_filter(text='f0001', col=-1, text_cols=[0])
+    _drain(app, lambda: bool(finished))
+    assert done == [] and not lazy.working
+    lazy.set_paths(paths, complete=True)
+    _drain(app, lambda: bool(done))
+    assert done[-1][1] == len(paths)
+    assert done[-1][0] == sum('f0001' in p.rsplit('/', 1)[1] for p in paths)
+
+
+def test_a_long_sort_reports_progress_and_its_end():
+    """B-80: sorting 1.56 million rows ran 15 s with nothing on screen; the
+    model reports progress through the sort and the filter after it."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+    m = _main()
+    app = QApplication.instance()
+    rows = _rows(60000)
+    paths = list(rows)
+    lazy = m.LazySelectionModel(HEADERS, rows.__getitem__, lambda p: False)
+    lazy.set_paths(paths, complete=True)
+    seen, finished = [], []
+    lazy.work_progress.connect(lambda what, d, t: seen.append((what, d, t)))
+    lazy.work_finished.connect(lambda: finished.append(1))
+    lazy.set_filter(text='.jpg', col=-1, text_cols=[0])
+    lazy.sort(1, Qt.SortOrder.DescendingOrder)
+    assert lazy.working
+    _drain(app, lambda: bool(finished) and not lazy.working)
+    sorting = [d for what, d, t in seen if what == 'Sorting']
+    filtering = [d for what, d, t in seen if what == 'Filtering']
+    assert len(set(sorting)) > 2 and sorting == sorted(sorting)
+    assert all(t == len(paths) for _, _, t in seen)
+    assert filtering                       # the filter after the sort said so too
+    names = [r[0][0] for r in lazy._rows]
+    assert names == sorted(names, reverse=True) and all('.jpg' in n for n in names)
+
+
+def test_filter_and_sort_wait_while_a_selection_is_listed(monkeypatch):
+    """B-80 (owner: "block filtering until the data has finished loading"):
+    while the recursive view lists, the filter row, presets and header sort
+    are off and a strip says the list is still coming; when it ends they are
+    back, and text already in the filter box is applied to the whole list."""
+    from PySide6.QtWidgets import QApplication
+    m = _main()
+    app = QApplication.instance()
+    window = m.FastZipBrowser()
+    n = 30000
+    files = [f'selected/f{i:06d}.{"jpg" if i % 3 == 0 else "txt"}' for i in range(n)]
+    window.folder_map = {'': ['selected'], 'selected': files}
+    window.full_metadata = dict.fromkeys(files, {'size': 1})
+    window._zip_ui_paths = set(files)
+    window._empty_folder_entries = set()
+    window._checked_folders = {'selected'}
+    window._media_exif = {}
+    window._attachment_links = {}
+    window._duplicate_files = {}
+    window._has_link_count_data = False
+    window._meta_col_keys = ()
+    monkeypatch.setattr(window, '_refresh_bookmark_panel', lambda: None)
+    try:
+        window.filter_input.setText('.jpg')
+        window._rebuild_file_view_from_checked()
+        header = window.file_view.horizontalHeader()
+        assert window._file_listing and window._file_busy.isVisibleTo(window)
+        assert not window.filter_input.isEnabled() and not window.preset_combo.isEnabled()
+        assert not header.sectionsClickable()
+        model = window.file_model
+        _drain(app, lambda: model.complete and not model.working
+               and window.table_status_label.text().endswith('(filtered)'))
+        assert not window._file_listing and not window._file_busy.isVisibleTo(window)
+        assert window.filter_input.isEnabled() and header.sectionsClickable()
+        want = sum(f.endswith('.jpg') for f in files)
+        assert model.rowCount() == want
+        assert window.table_status_label.text() == f'{want:,} of {n:,} items (filtered)'
+    finally:
+        window.close()

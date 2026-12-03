@@ -22,7 +22,6 @@ the test server's log within 2 ms; never-fetched files were absent.
 
 from __future__ import annotations
 
-import io
 import os
 import re
 
@@ -138,19 +137,11 @@ def collect(paths: dict) -> list[dict]:
                 f.write(r['body'])
         r['decoded_media_path'] = path
         if r['content_type'] == 'image/jp2':
+            # shown as it is: the app decodes JPEG 2000 itself, in worker
+            # processes (jp2_decode); no PNG copy is written (2026-12-02:
+            # the Pillow conversion ran in the app's own process)
             r['original_media_path'] = path
-            png = path[:-4] + '.display.png'
-            try:
-                if not os.path.exists(png):
-                    from PIL import Image
-                    buf = io.BytesIO()
-                    Image.open(io.BytesIO(r['body'])).save(buf, 'PNG')
-                    with open(png, 'wb') as f:
-                        f.write(buf.getvalue())
-                r['decoded_media_path'] = png
-                r['display_note'] = 'JPEG 2000: shown from a PNG copy; the original is kept'
-            except Exception as exc:          # Pillow without JPEG 2000 support
-                r['display_note'] = f'JPEG 2000: no display copy ({exc.__class__.__name__})'
+            r['display_note'] = 'JPEG 2000: decoded by FFS Explorer, the cached file as it is'
 
     import chrome_cache
     for i, r in enumerate(rows):
@@ -164,9 +155,13 @@ def collect(paths: dict) -> list[dict]:
             if a is None or a is r:
                 continue
             body, kind = a['body'], a['content_type']
-            if kind == 'image/jp2' and a['decoded_media_path'] and a['decoded_media_path'].endswith('.display.png'):
-                with open(a['decoded_media_path'], 'rb') as f:
-                    body, kind = f.read(), 'image/png'
+            if kind == 'image/jp2':
+                # a browser page cannot show JPEG 2000: a PNG of it, made in
+                # a worker process (jp2_decode), for the rebuilt page only
+                import jp2_decode
+                png = jp2_decode.to_png(body)
+                if png:
+                    body, kind = png, 'image/png'
             found[u] = (body, kind or 'application/octet-stream')
             if _is_media(a['content_type']):
                 a['referenced_by_pages'].append(r['url'])

@@ -347,6 +347,8 @@ def _apply_worker_processes(n: int | None = None, disk: int | None = None) -> in
         prefs.get(worker_counts.DISK_PREF, 0) if disk is None else disk)
     keyword_search.SEARCH_PROCESSES = dsk          # reads the whole archive: disk-heavy (owner, 2026-11-28)
     media_metadata_scan.METADATA_PROCESSES = cpu
+    import jp2_decode
+    jp2_decode.PROCESSES = cpu                     # JPEG 2000 decoding: CPU-heavy
     _EMBEDDED_MEDIA_PROCESSES = cpu
     _LEVELDB_INDEX_PROCESSES = cpu
     _DISK_PROCESSES = dsk
@@ -10684,6 +10686,30 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.file_view.horizontalHeader().setSectionsClickable(not listing)
         self.file_view.horizontalHeader().setToolTip(tip)
 
+    def _file_browser_settling(self) -> bool:
+        """The File Browser's rows are not final yet: a big selection
+        still being listed, or a sort/filter of it still running (its
+        shown rows are cleared until the result is in)."""
+        m = self.file_model
+        return bool(getattr(self, '_file_listing', False) or getattr(m, 'working', False)
+                    or (isinstance(m, LazySelectionModel) and not m.complete))
+
+    def _media_follow_file_browser(self) -> None:
+        """The Media Browser, if it is on screen, shows the File
+        Browser's media once its rows are final (B-87): it read them when
+        its tab was shown, so a type filter or sort still running then
+        left it empty (0 of 263,018 graphics on the 1.56 million file
+        image) and nothing loaded it again. The File Browser's selected
+        file stays selected if it is media."""
+        if (self.center_tabs.currentIndex() != 1 or self._file_browser_settling()
+                or self._media_showing_embedded or self._media_showing_user_only):
+            return
+        if self._file_model_media()[0] == self._media_context:
+            return
+        sel = self._selected_file_path
+        self._pending_media_selection = sel if sel and self._is_media_file(sel) else None
+        self._load_media_from_file_model()
+
     def _on_file_work_progress(self, what: str, done: int, total: int) -> None:
         if self._file_listing:
             return      # the listing's own progress is on show
@@ -10697,6 +10723,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if self._file_listing:
             return
         self._file_busy_hide()
+        self._media_follow_file_browser()
         if self.table_status_label.text().endswith("(sorting…)"):
             self._refresh_table_status()   # a sort alone: no filter_done to set the count
 
@@ -10806,7 +10833,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         return False
 
     def _current_type_values_for_preset_dialog(self) -> list:
-        return self.file_model.distinct_values('Type') if self.file_model else []
+        return self._known_type_values()   # never the rows (B-88)
 
     def _edit_current_preset(self) -> None:
         name = self.preset_combo.currentText()
@@ -11057,6 +11084,15 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             if self._media_showing_embedded or self._media_showing_user_only:
                 self._resync_media_hex_preview()
                 return
+            if self._file_browser_settling():
+                # its rows are not final: show nothing rather than a part,
+                # and load when they are (_media_follow_file_browser)
+                self._start_thumbnail_load([], 0)
+                self._media_context = None
+                self._media_status.setText(
+                    "Waiting for the File Browser to finish listing, sorting or "
+                    "filtering — the media will show when it is done.")
+                return
             # Determine pending selection from the file browser
             if self._selected_file_path and self._is_media_file(self._selected_file_path):
                 self._pending_media_selection = self._selected_file_path
@@ -11207,12 +11243,38 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
     _FOLDER_TYPE_NAMES = {'Folder', 'Empty Folder', 'Folder - Metadata Only'}
 
+    # Types _classify_entry gives that are not in the extension table
+    _EXTRA_TYPE_NAMES = ('Web Cache', 'Other', 'Archive', 'LevelDB', 'Not in Zip')
+
+    def _known_type_values(self) -> list:
+        """Every Type the File Browser can show in this case, without
+        looking at the rows: the extension table's types, the Header Scan
+        types, "<type> (EM)" for files with embedded media, the special
+        ones _classify_entry gives, and the folder types. B-88: the Type
+        menu asked the view which types it held (distinct_values), which
+        built every row of a big lazy selection on the window thread, 11.5
+        and 15.5 s on Windows (2026-12-02), and ticking a type asked again;
+        owner: "Show all type options always (empty filter result is
+        fine)"."""
+        types = set(_EXT_TO_TYPE.values()) | set(self._EXTRA_TYPE_NAMES)
+        overrides = getattr(self, '_header_type_overrides', None) or {}
+        types.update(overrides.values())
+        for c in getattr(self, '_embedded_media_containers', None) or ():
+            ft = _get_file_type(c.rsplit('/', 1)[-1])
+            if ft == 'Other':
+                ft = overrides.get(c, 'Other')
+            types.add(f'{ft} (EM)')
+        types.update(self._FOLDER_TYPE_NAMES)
+        types.discard(None)
+        types.discard('')
+        return sorted(types)
+
     def _populate_type_menu(self):
         self._type_menu.clear()
         all_act = self._type_menu.addAction("All Types")
         all_act.triggered.connect(partial(self._set_type_filter, None))
         self._type_menu.addSeparator()
-        values = self.file_model.distinct_values('Type') if self.file_model else []
+        values = self._known_type_values()
         folder_vals = [v for v in values if v in self._FOLDER_TYPE_NAMES]
         file_vals   = [v for v in values if v not in self._FOLDER_TYPE_NAMES]
         selected = self._type_filter_selected
@@ -11236,8 +11298,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             act.toggled.connect(partial(self._on_type_menu_toggled, v))
 
     def _all_type_values(self) -> set:
-        return set(self.file_model.distinct_values('Type')
-                   if self.file_model else [])
+        return set(self._known_type_values())
 
     def _toggle_type_group(self, values: list, checked: bool):
         all_values = self._all_type_values()
@@ -12856,9 +12917,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._apply_column_visibility()
             self._refresh_table_status()
             model.warm_done.connect(self._apply_column_visibility)
-            if (self.center_tabs.currentIndex() == 1
-                    and not (self._media_showing_embedded or self._media_showing_user_only)):
-                self._load_media_from_file_model()
+            self._media_follow_file_browser()
 
         flag_key = getattr(model, '_path_flag_key', None)
         _run_in_slices(self._selection_paths(checked, extra_files, first_page, model._path_flag,

@@ -352,3 +352,87 @@ def test_case_open_time_stays_in_the_status_bar():
         app.processEvents()
     finally:
         window.close()
+
+
+def _big_selection_window(m, monkeypatch, n=30000):
+    window = m.FastZipBrowser()
+    exts = ('png', 'jpg', 'txt')
+    files = [f'selected/f{i:06d}.{exts[i % 3]}' for i in range(n)]
+    window.folder_map = {'': ['selected'], 'selected': files}
+    window.full_metadata = dict.fromkeys(files, {'size': 1})
+    window._zip_ui_paths = set(files)
+    window._empty_folder_entries = set()
+    window._checked_folders = {'selected'}
+    window._media_exif = {}
+    window._attachment_links = {}
+    window._duplicate_files = {}
+    window._has_link_count_data = False
+    window._meta_col_keys = ()
+    monkeypatch.setattr(window, '_refresh_bookmark_panel', lambda: None)
+    return window, files
+
+
+def test_type_menu_never_builds_the_rows(monkeypatch):
+    """B-88 (Windows log 2026-12-02 12:54 and 12:56): opening the Type menu
+    and ticking a type each built every row of a big selection on the
+    window thread (11.5 s, then 15.5 s, and the app was gone). The menu now
+    lists every type the case can show, without looking at the rows."""
+    from PySide6.QtWidgets import QApplication
+    m = _main()
+    app = QApplication.instance()
+    window, files = _big_selection_window(m, monkeypatch)
+    try:
+        window._rebuild_file_view_from_checked()
+        model = window.file_model
+        _drain(app, lambda: model.complete and not model.working)
+        model.cancel_pending_work()            # the background row pass: not yet done
+        built_before = sum(r is not None for r in model._built)
+        monkeypatch.setattr(m.LazySelectionModel, 'distinct_values',
+                            lambda *a: (_ for _ in ()).throw(AssertionError('rows read')))
+        window._populate_type_menu()
+        names = [a.text() for a in window._type_menu.actions()]
+        assert 'Graphic' in names and 'Picture' in names and 'Video' in names
+        graphic = next(a for a in window._type_menu.actions() if a.text() == 'Graphic')
+        for a in window._type_menu.actions():
+            if a.isCheckable() and a.text() not in ('Files', 'Folders', 'Graphic'):
+                a.setChecked(False)            # leave Graphic only
+        assert graphic.isChecked()
+        assert sum(r is not None for r in model._built) == built_before
+        _drain(app, lambda: not model.working and model.rowCount() == n_png(files))
+    finally:
+        window.close()
+
+
+def n_png(files):
+    return sum(f.endswith('.png') for f in files)
+
+
+def test_media_browser_follows_a_file_browser_filter_still_running(monkeypatch):
+    """B-87: with Type = Graphic still filtering, switching to the Media
+    Browser read the cleared rows and showed 0 of 263,018 graphics (1.56
+    million file image); nothing loaded it again. It now waits, then shows
+    exactly the File Browser's media, and a pick there selects the same
+    File Browser row."""
+    from PySide6.QtWidgets import QApplication
+    m = _main()
+    app = QApplication.instance()
+    window, files = _big_selection_window(m, monkeypatch)
+    loads = []
+    monkeypatch.setattr(window, '_start_thumbnail_load',
+                        lambda paths, *a, **k: loads.append(list(paths)))
+    try:
+        window._rebuild_file_view_from_checked()
+        model = window.file_model
+        _drain(app, lambda: model.complete and not model.working)
+        window._set_type_filter({'Graphic'})
+        assert model.working
+        window.center_tabs.setCurrentIndex(1)
+        assert 'Waiting for the File Browser' in window._media_status.text()
+        want = [f for f in files if f.endswith('.png')]
+        _drain(app, lambda: loads and loads[-1] == want)
+        assert model.rowCount() == len(want)
+        window._select_file_in_table(want[7])
+        cur = window.proxy_model.mapToSource(window.file_view.currentIndex())
+        assert model._path_list[cur.row()] == want[7]
+    finally:
+        window.close()

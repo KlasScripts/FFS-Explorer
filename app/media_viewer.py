@@ -8,6 +8,8 @@ import shutil
 import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+
+import jp2_decode
 from itertools import batched
 
 import av
@@ -155,6 +157,8 @@ def _load_qimage(data: bytes, ext: str = '') -> QImage | None:
     # this one shared function — the thumbnail grid AND the full-size
     # viewer both get correctly-oriented images, not just wherever this
     # was reported from.
+    if jp2_decode.is_jpeg2000(data):
+        return _jp2_to_qimage(data)
     reader = QImageReader()
     buf = QBuffer()
     buf.setData(data)
@@ -167,6 +171,21 @@ def _load_qimage(data: bytes, ext: str = '') -> QImage | None:
     if ext.lower() not in ('.heic', '.heif'):
         return None
     return _heif_to_qimage(data)
+
+
+def _jp2_to_qimage(data: bytes, max_side: int | None = None) -> QImage | None:
+    """A JPEG 2000 image, decoded in a worker process (jp2_decode): Qt
+    has no JPEG 2000 reader on Windows, and a damaged file that crashes
+    the decoder must not take the app with it. On every platform, so the
+    result is the same everywhere (macOS Qt would otherwise decode it here,
+    with Apple's reader). JPEG 2000 has no EXIF orientation to apply."""
+    out = jp2_decode.decode(data, max_side)
+    if out is None:
+        return None
+    mode, w, h, pixels = out
+    fmt = QImage.Format.Format_RGBA8888 if mode == 'RGBA' else QImage.Format.Format_RGB888
+    img = QImage(pixels, w, h, (4 if mode == 'RGBA' else 3) * w, fmt)
+    return img.copy()      # own its pixels (the bytes object goes away)
 
 
 def _heif_to_qimage(data: bytes, max_side: int | None = None) -> QImage | None:
@@ -215,7 +234,11 @@ def _image_thumbnail(data: bytes, ext: str, size: int) -> QImage | None:
     libjpeg then decodes at 1/2-1/8 scale) and the result smooth-scaled to
     the box: 26-58 ms instead of 161-186 ms for a 12 MP JPEG, same size and
     orientation. HEIC on Windows takes the pillow_heif route (full decode,
-    then shrunk before the Qt conversion)."""
+    then shrunk before the Qt conversion). JPEG 2000 is decoded in a
+    worker process at a reduced resolution level (_jp2_to_qimage)."""
+    if jp2_decode.is_jpeg2000(data):
+        img = _jp2_to_qimage(data, max_side=2 * size)
+        return _scale_thumb(img, size) if img is not None else None
     reader = QImageReader()
     buf = QBuffer()
     buf.setData(data)
@@ -1391,11 +1414,17 @@ class ThumbnailWorker(QThread):
                         pass
                     pending.clear()
 
-            with ThreadPoolExecutor(max_workers=_THUMB_DECODE_THREADS,
-                                    thread_name_prefix='ffs-thumb') as pool:
+            # JPEG 2000 decodes in worker processes (jp2_decode): these
+            # threads only wait for them, one per worker, so several decode
+            # at once without holding up the other pictures
+            jp2_pool = ThreadPoolExecutor(max_workers=max(1, jp2_decode.PROCESSES),
+                                          thread_name_prefix='ffs-thumb-jp2')
+            with jp2_pool, ThreadPoolExecutor(max_workers=_THUMB_DECODE_THREADS,
+                                              thread_name_prefix='ffs-thumb') as pool:
                 for batch in batched(list(self.items), _DB_BATCH):
                     if self._stop:
                         pool.shutdown(wait=False, cancel_futures=True)
+                        jp2_pool.shutdown(wait=False, cancel_futures=True)
                         return
                     cached = {}
                     if db is not None:
@@ -1424,12 +1453,14 @@ class ThumbnailWorker(QThread):
                             if img.loadFromData(blob):
                                 self.thumbnail_ready.emit(ui_path, img)
                                 continue
-                        fut = pool.submit(self._decode, ext, entry, real_path)
+                        target = jp2_pool if ext in jp2_decode.EXTENSIONS else pool
+                        fut = target.submit(self._decode, ext, entry, real_path)
                         futures[fut] = (ui_path, file_size)
 
                     for fut in as_completed(futures):
                         if self._stop:
                             pool.shutdown(wait=False, cancel_futures=True)
+                            jp2_pool.shutdown(wait=False, cancel_futures=True)
                             return
                         ui_path, file_size = futures[fut]
                         img, why = fut.result()

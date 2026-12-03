@@ -31,6 +31,8 @@ _SIGNATURES: list[tuple[bytes, str | None]] = [
     (b'\x30\x5c\x72\xa7\x1b\x6d\xfb\xfc', 'Web Cache'),
     (b'SQLite format 3\x00', 'Database'),
     (b'\xff\xd8\xff',        'Picture'),   # JPEG
+    (b'\x00\x00\x00\x0cjP  \r\n\x87\n', 'Picture'),   # JPEG 2000 (JP2/JPX box)
+    (b'\xff\x4f\xff\x51',    'Picture'),   # JPEG 2000 codestream (.j2k)
     (b'\x89PNG\r\n\x1a\n',  'Graphic'),   # PNG
     (b'GIF87a',              'Graphic'),
     (b'GIF89a',              'Graphic'),
@@ -153,6 +155,8 @@ GRAPHIC_EXTENSIONS = frozenset({'.png', '.gif'})
 
 MEDIA_EXTENSIONS = frozenset({
     '.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.heic', '.heif',
+    # JPEG 2000: decoded in worker processes (jp2_decode)
+    '.jp2', '.j2k', '.j2c', '.jpc', '.jpf', '.jpx',
     '.mov', '.mp4', '.m4v', '.3gp', '.avi',
     # WhatsApp iOS caches a separate pre-generated preview image per media
     # item under this literal extension (no second extension underneath —

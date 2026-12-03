@@ -16,6 +16,8 @@ import header_scan
 PICTURE_EXTENSIONS = {
     '.jpg', '.jpeg', '.heic', '.heif',
     '.bmp', '.tiff', '.tif', '.webp', '.raw', '.cr2', '.nef', '.dng',
+    # JPEG 2000 (2026-12-02): decoded by jp2_decode (Qt has no Windows reader)
+    '.jp2', '.j2k', '.j2c', '.jpc', '.jpf', '.jpx',
 }
 VIDEO_EXTENSIONS = {
     '.mp4', '.mov', '.avi', '.mkv', '.m4v', '.wmv',

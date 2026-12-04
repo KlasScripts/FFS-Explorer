@@ -1250,8 +1250,11 @@ decode against. *Decision.*
   varint tags and wire types) and labels them, rather than showing them as
   garbled text.
 
-**A-64. Images are decoded in `media_viewer.py`: `_load_qimage` for the
-full-size view, `_image_thumbnail` / `_video_thumbnail` for thumbnails.**
+**A-64. The full-size view is decoded in `media_viewer.py`
+(`_load_qimage`); every thumbnail is decoded in `thumb_decode.py`
+(`_image_thumbnail`, `_heif_to_qimage`, `_jp2_to_qimage`, and
+`video_decode.first_frame` for video), in a pool of worker processes, never
+in the window's process.**
 *Confirmed (real).*
 - All of them apply orientation the same way: EXIF/TIFF through
   `QImageReader.setAutoTransform`; HEIC/HEIF where Qt has no codec (Windows)
@@ -1262,12 +1265,25 @@ full-size view, `_image_thumbnail` / `_video_thumbnail` for thumbnails.**
   reduced size (JPEG decodes at 1/2–1/8 scale), and a video is read only as
   far as its first frame. Never from an embedded EXIF or HEIC preview, which
   can still show the picture from before an edit.
+- Where they run (since v0.50.104, F-177): `ThumbnailWorker` only reads the
+  cache and hands each file to a worker process by its offset in the
+  archive; the worker reads, decodes, shrinks and JPEG-encodes it, and sends
+  back the pixels and the JPEG for the cache. Files not yet started are
+  cancelled when the view changes; a worker stuck past 30 s is ended and
+  that file is marked not decoded. If the self-test
+  (`thumb_decode.available()`) finds that Qt can't decode in a worker
+  process, `ThumbnailWorker` decodes on its own threads as before, with the
+  same functions. *Confirmed (synthetic test):* a thumbnail made in a worker
+  process matches the window's own (`tests/test_f177_off_window.py`).
 - Checked against iOS's own PhotoData thumbnails on IOS17: HEIC 139/139,
   JPEG 116/116, video 14/14 the right way up.
 - Checked again on macOS (2026-11-01), where HEIC is decoded by the
   system's own codec through Qt, not `pillow_heif`: thumbnail and full-size
   view both right way up for HEIC 139/139, JPEG 116/116 and PNG 34/34;
   video thumbnails 14/14.
+- The two real checks above were done before the move to worker processes
+  and have not been repeated since; the decode code and its rules did not
+  change, only the process it runs in.
 - Until v0.50.16, HEIC photos were rotated twice on Windows (73 of 137
   sideways) and video rotation was ignored (3 of 14 sideways). Thumbnails
   cached before the fix are deleted once per case (`_THUMB_CACHE_LOGIC`).

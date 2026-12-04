@@ -84,7 +84,7 @@ def test_other_busy_thread_reported(fl):
     finally:
         stop.set(); w.join()
     others = max(fl.recent, key=lambda r: r['seconds'])['others']
-    assert any(name == 'ffs-caseopen_0' and any(fn == '_competing_worker' for _f, _n, fn in st)
+    assert any(name == f'Thread {w.ident}' and any(fn == '_competing_worker' for _f, _n, fn in st)
                for name, st, _k in others)
 
 
@@ -190,7 +190,7 @@ import sys, time
 sys.path.insert(0, {app!r})
 import freeze_log
 f = open({crash!r}, 'a')
-freeze_log.arm_exit_watchdog(f, {secs})
+freeze_log.arm_exit_watchdog({secs})
 if {hang}:
     time.sleep(30)
 """
@@ -206,7 +206,7 @@ def test_exit_watchdog(tmp_path, hang):
     text = open(crash).read()
     if hang:
         assert p.returncode != 0 and took < 10
-        assert 'Timeout' in text and '<module>' in text
+        assert text == ''
     else:
         assert p.returncode == 0 and text == ''
 
@@ -233,6 +233,6 @@ def test_long_freeze_dumps_every_thread_once(fl, monkeypatch, tmp_path):
     crash.flush()
     text = open(tmp_path / 'crash.log').read()
     assert text.count('GUI not responding for') == 1
-    assert '_busy_gui_work' in text and 'Thread 0x' in text
+    assert '_busy_gui_work' in text and 'Thread ' in text
     rec = max(fl.recent, key=lambda r: r['seconds'])
     assert rec['seconds'] > 1.2

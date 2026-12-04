@@ -14,9 +14,7 @@ daemon thread notices when the beats stop and samples the GUI thread's stack
 (sys._current_frames). It needs the interpreter lock to do that, so a freeze
 spent inside one long C call that holds the lock gets no sample; the log then
 says so. A freeze of HARD_S or more also has every thread's stack written to
-crash.log, by the watcher thread itself while it holds the lock
-(faulthandler.dump_traceback), so the other threads are stopped while their
-frames are read.
+crash.log by the watcher, using the shareable code-location formatter.
 
 Two more facts make a freeze line say WHY (added 2026-11-20, after the
 v0.50.50 Windows test, where most lines named the Process Case dialog's
@@ -44,8 +42,7 @@ first open had the GUI thread in beat() right after a long freeze, and the
 freeze log showed it stuck 1-4 s on the re-arm lines.
 
 Also: arm_exit_watchdog() for the exit, so a process that logged "exiting"
-but never ended writes its stacks to crash.log and is ended (a work-PC
-report, 2026-11-18: an instance stayed open with its window after "exiting").
+but never ended is terminated. The native stack is discarded.
 
 Qt-free; every call is wrapped so it can never stop the app.
 """
@@ -53,6 +50,7 @@ Qt-free; every call is wrapped so it can never stop the app.
 from __future__ import annotations
 
 import faulthandler
+import startup_log
 import logging
 import os
 import sys
@@ -63,7 +61,7 @@ from collections import Counter
 THRESHOLD_S = 0.5      # a freeze is logged when the GUI thread misses beats this long
 BEAT_S = 0.1           # the GUI timer's interval
 SAMPLE_S = 0.1         # stack sampling interval during a freeze
-HARD_S = 15.0          # faulthandler dump (all threads, no lock needed) after this
+HARD_S = 15.0          # shareable stack snapshot of all threads after this
 EXIT_S = 20.0          # exit watchdog: end the process this long after "exiting"
 MAX_LOGGED = 200       # freezes written to the log per session (all are counted)
 _STACK_DEPTH = 14      # innermost frames shown for the GUI thread
@@ -104,7 +102,7 @@ _crash_file = None
 def start(crash_file=None) -> None:
     """Start watching. Call on the GUI thread once the event loop runs, then
     call beat() from a QTimer every BEAT_S. *crash_file*: an open text file
-    for the faulthandler dumps of long freezes (startup_log's crash.log)."""
+    for the shareable stack snapshots of long freezes (startup_log's crash.log)."""
     global _crash_file
     try:
         if _state['started']:
@@ -148,8 +146,7 @@ def beat() -> None:
 def _frames(frame, depth: int) -> tuple:
     out = []
     while frame is not None and len(out) < depth:
-        co = frame.f_code
-        out.append((os.path.basename(co.co_filename), frame.f_lineno, co.co_name))
+        out.append(startup_log.code_location(frame))
         frame = frame.f_back
     return tuple(out)
 
@@ -170,6 +167,8 @@ def _callee(frame) -> str | None:
     thing start where the CALL's own source span starts (Python 3.11+
     instruction positions)."""
     try:
+        if startup_log.code_location(frame)[0] == '<external>':
+            return None
         return _callee_at(frame.f_code, frame.f_lasti)
     except Exception:
         return None
@@ -237,6 +236,8 @@ def _line_calls(frame) -> str | None:
     """The calls on *frame*'s current source line, in order ('_enc,
     json.dumps, encode, zlib.compress'), from the bytecode."""
     try:
+        if startup_log.code_location(frame)[0] == '<external>':
+            return None
         import dis
         line = frame.f_lineno
         names = []
@@ -377,7 +378,7 @@ def _watch() -> None:
                     return
                 frames = sys._current_frames()
                 threads = threading.enumerate()
-                names = {t.ident: t.name for t in threads}
+                names = {t.ident: f'Thread {t.ident}' for t in threads}
                 cpu = _thread_cpu(threads)
                 gap = now - _state['last']
                 if gap >= THRESHOLD_S:
@@ -404,17 +405,9 @@ def _watch() -> None:
 def _dump_all(gap: float) -> None:
     """Every thread's stack to crash.log, from the watcher thread while it
     holds the interpreter lock (the other threads are stopped meanwhile)."""
-    f = _crash_file
-    if f is None:
-        return
-    try:
-        f.write(f"\nGUI not responding for {gap:.0f} s ({time.strftime('%Y-%m-%d %H:%M:%S')}); "
-                "every thread's stack:\n")
-        f.flush()
-        faulthandler.dump_traceback(file=f, all_threads=True)
-        f.flush()
-    except Exception:
-        pass
+    startup_log.write_stack_snapshot(
+        _crash_file, f"GUI not responding for {gap:.0f} s; every thread's stack:",
+    )
 
 
 def _fmt(stack: tuple) -> str:
@@ -517,19 +510,16 @@ def summary() -> str | None:
             f"{_state['total']:.1f} s in all, longest {_state['longest']:.1f} s")
 
 
-def arm_exit_watchdog(crash_file, seconds: float = EXIT_S) -> None:
-    """Called once the app has logged "exiting": if the process is still
-    alive *seconds* later (stuck while Python and Qt shut down), faulthandler
-    writes every thread's stack to *crash_file* and ends the process. Runs
-    in faulthandler's own C thread, so it works while Python is finalising."""
+_exit_sink = None
+
+
+def arm_exit_watchdog(seconds: float = EXIT_S) -> None:
+    """End a process stuck in final shutdown. Discard the raw native stack."""
+    global _exit_sink
     try:
         stop()
-        if crash_file is None:
-            return
-        # No header written now: a normal exit must leave crash.log empty.
-        # faulthandler's own dump starts "Timeout (0:00:20)!".
-        faulthandler.dump_traceback_later(seconds, repeat=False, file=crash_file, exit=True)
-        _logger.info('exit watchdog: if still running in %.0f s, the stacks go to '
-                     'crash.log ("Timeout") and the process is ended', seconds)
+        if _exit_sink is None:
+            _exit_sink = open(os.devnull, 'wb')
+        faulthandler.dump_traceback_later(seconds, repeat=False, file=_exit_sink, exit=True)
     except Exception:
         pass

@@ -1,34 +1,12 @@
-"""Windows only: does startup_log's crash dump work when abort() comes from
-a thread other than the GUI thread?
+"""Exercise native Windows aborts and check that no minidump is saved.
 
-usage: venv\\Scripts\\python scripts\\test_abort_threads.py
-
-startup_log's abort handler is Python code (a ctypes callback), so it
-needs the GIL before it can write crash.dmp. The forced-abort tests so far
-aborted on the main thread, which already holds the GIL. Here each
-scenario runs in a fresh child process (LOCALAPPDATA pointed at a temp
-folder, so the real log folder is untouched) and reports exit code, time
-taken, and what reached crash.log / crash.dmp:
-
-  main          abort() on the main thread (the case already tested)
-  native_idle   abort() on a native thread-pool thread (no Python thread
-                state), main thread idle in time.sleep (GIL free)
-  native_busy   same, but the main thread holds the GIL for 8 s in a C
-                call that never releases it
-  worker_busy   abort() on a Python thread inside a GIL-releasing C call
-                (like a worker inside zlib/Qt/ccl), main holds the GIL 8 s
-  native_stuck  native thread aborts, main holds the GIL and never lets
-                go (20 s timeout here): shows whether it hangs
-
-Expected if all is well: exit code 3 every time, crash.dmp written,
-"Native stack dump written to" in crash.log. *_busy should take about 8 s
-(the handler waits for the GIL). native_stuck is the open question.
+Run with venv/Scripts/python scripts/test_abort_threads.py. Each child uses
+a temporary diagnostics folder and triggers an abort on a different thread.
 """
 import os
 import subprocess
 import sys
 import tempfile
-import textwrap
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -39,8 +17,7 @@ import sys, time, ctypes, threading
 sys.path.insert(0, APP)
 import startup_log
 startup_log.setup()
-import faulthandler; faulthandler.cancel_dump_traceback_later()
-crt = startup_log._system_crt('runtime')
+crt = ctypes.CDLL('api-ms-win-crt-runtime-l1-1-0')
 k32 = ctypes.WinDLL('kernel32')
 k32_gil = ctypes.PyDLL('kernel32')          # PyDLL: the GIL is HELD during the call
 abort_addr = ctypes.cast(crt.abort, ctypes.c_void_p).value
@@ -92,7 +69,7 @@ def run(scenario: str) -> dict:
             return x.decode(errors='replace') if isinstance(x, bytes) else (x or '')
         rc, out = 'HUNG (killed after 20 s)', (_s(e.stdout) + _s(e.stderr)).strip()
     secs = time.monotonic() - t0
-    logs = os.path.join(tmp, 'FFS Explorer', 'logs')
+    logs = os.path.join(tmp, 'FFS Explorer', 'logs', 'shareable')
     crash_txt = ''
     try:
         with open(os.path.join(logs, 'crash.log'), encoding='utf-8', errors='replace') as f:
@@ -114,7 +91,7 @@ def run(scenario: str) -> dict:
 
 def main():
     if sys.platform != 'win32':
-        raise SystemExit('Windows only (the abort dump is installed only on win32).')
+        raise SystemExit('Windows only.')
     only = sys.argv[1:] or SCENARIOS
     for s in only:
         r = run(s)

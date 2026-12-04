@@ -45,8 +45,10 @@ def test_steps_and_uncaught_errors_are_logged(tmp_path):
     log = _read(d, startup_log_name())
     assert 'FFS Explorer starting' in log
     assert 'building main window' in log
-    assert 'Uncaught exception in thread worker-x' in log and 'ZeroDivisionError' in log
-    assert 'RuntimeError: boom at startup' in log
+    assert 'Uncaught thread exception: ZeroDivisionError' in log
+    assert 'worker-x' not in log
+    assert 'Uncaught exception: RuntimeError' in log
+    assert 'boom at startup' not in log
     assert 'exiting' in log
 
 
@@ -60,7 +62,8 @@ def test_stall_writes_stack_snapshot(tmp_path):
         stuck_building_window()
     """)
     crash = _read(d, 'crash.log')
-    assert 'stuck_building_window' in crash          # where the main thread was
+    assert 'Startup watchdog timeout' in crash
+    assert '<external>' in crash and 'stuck_building_window' not in crash
 
 
 def test_previous_crash_snapshot_kept_once(tmp_path):
@@ -84,7 +87,8 @@ def test_repeats_collapsed_and_file_rotates(tmp_path):
             startup_log.message('warning', f'distinct message {i:06d} ' + 'x' * 120)
     """, timeout=120)
     log = _read(d, startup_log_name())
-    assert log.count('same thing again') <= 6           # 5 writes + the exit summary
+    assert 'same thing again' not in log
+    assert 'distinct message' not in log
     assert 'repeated 9,995 more times' in log or os.path.exists(os.path.join(d, startup_log_name() + '.1'))
     files = [f for f in os.listdir(d) if f.startswith('ffs-explorer.log')]
     assert len(files) <= 4                               # current + 3 backups
@@ -106,13 +110,13 @@ def test_falls_back_when_normal_folder_cannot_be_written(tmp_path):
                XDG_STATE_HOME=str(blocker), TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp))
     code = (f"import sys; sys.path.insert(0, {APP!r})\nimport startup_log\n"
             "d = startup_log.setup(); assert startup_log.setup() == d\n"
-            "startup_log.step('hello from the fallback'); print(d)")
+            "startup_log.step('building main window'); print(d)")
     out = subprocess.run([sys.executable, '-c', code], env=env, timeout=60,
                          capture_output=True, text=True)
     d = out.stdout.strip()
     assert d.startswith(str(tmp)), out.stderr
     log = _read(d, startup_log_name())
-    assert 'hello from the fallback' in log and 'logging here instead' in log
+    assert 'building main window' in log and 'using fallback' in log
     assert log.count('FFS Explorer starting') == 1
 
 
@@ -135,18 +139,32 @@ def test_crash_logging_on_when_crash_log_cannot_be_rotated(tmp_path):
     """)
     others = [f for f in os.listdir(d) if f.startswith('crash-') and f.endswith('.log')]
     assert len(others) == 1
-    assert 'stuck_in_second_copy' in _read(d, others[0])
+    assert 'Startup watchdog timeout' in _read(d, others[0])
     assert _read(d, 'crash.log') == 'older crash'
 
 
-def test_c_runtime_is_the_system_copy(tmp_path):
-    """The frozen build ships its own ucrtbase.dll; the abort handler and
-    stderr must go to the C runtime Python itself uses (System32)."""
-    if sys.platform != 'win32':
-        return
-    out = subprocess.run(
-        [sys.executable, '-c',
-         f"import sys; sys.path.insert(0, {APP!r}); import startup_log\n"
-         "startup_log._system_crt('runtime'); print(startup_log._crt_path)"],
-        capture_output=True, text=True, timeout=60)
-    assert out.stdout.strip().lower().endswith(r'system32\ucrtbase.dll'), out
+def test_logs_exclude_case_and_workstation_data(tmp_path):
+    d = _run(tmp_path, r"""
+        import threading
+        from pathlib import Path
+        old_dir = Path(startup_log.log_dir()).parent
+        old_dir.mkdir(parents=True)
+        (old_dir / 'ffs-explorer.log').write_text('old-personal-case')
+        startup_log.setup()
+        data = r'C:\Users\private-workstation\Case-4821\EXTRACTION_FFS.zip'
+        startup_log.step(data)
+        startup_log.message('warning', data + ' /mobile/private-name.jpg chat-content https://private.invalid')
+        def bad_worker():
+            raise RuntimeError(data)
+        worker = threading.Thread(target=bad_worker, name='pii-thread-name')
+        worker.start()
+        worker.join()
+        # A compiled traceback may have an evidence path as its filename.
+        exec(compile("raise ValueError('private-source-line')", '/mobile/private-name.jpg', 'exec'))
+    """)
+    log = _read(d, startup_log_name())
+    assert 'Diagnostic at' in log and 'Uncaught exception: ValueError' in log
+    for private in ('private-workstation', 'Case-4821', 'private-name.jpg', 'chat-content',
+                    'private.invalid', 'pii-thread-name', 'old-personal-case', 'private-source-line'):
+        assert private not in log
+    assert os.path.basename(d) == 'shareable'

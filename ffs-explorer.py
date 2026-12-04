@@ -129,11 +129,12 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QTreeView, QTableView,
 from PySide6.QtGui import (QStandardItemModel, QStandardItem, QAction, QFont,
                            QColor, QIcon, QShortcut, QKeySequence, QCursor, QPixmap,
                            QBrush, QDesktopServices)
-from PySide6.QtCore import (Qt, QThread, Signal, QSortFilterProxyModel, QTimer, QDate, QUrl,
+from PySide6.QtCore import (Qt, QThread, Signal, QSortFilterProxyModel, QIdentityProxyModel, QTimer, QDate, QUrl,
                              QModelIndex, QPersistentModelIndex, QAbstractTableModel,
                              qInstallMessageHandler, QtMsgType)
 from PySide6.QtCore import QSettings as _QSettings
 from file_table import fields_of as _ft_fields_of, any_set as _ft_any_set, ZipPaths as _ft_ZipPaths
+from file_table import count_flag as _ft_count_flag
 startup_log.step('Qt and app modules loaded')
 
 FRAME_BUDGET_SECS = 0.016   # max seconds per UI batch — keeps the interface responsive at 60 fps while the tree builds
@@ -3677,16 +3678,17 @@ class LazySelectionModel(FileTableModel):
     whole (set_paths), after a first page that is their start
     (complete=False)."""
 
-    warm_done = Signal()        # empty-column check finished
     # a sort or filter is under way: (what, done, total), and its end
     # (B-80: the window shows it, so a long one never looks like an empty
     # result)
     work_progress = Signal(str, int, int)
     work_finished = Signal()
+    flags_done = Signal()       # the media flags are in (_start_flags)
 
     def __init__(self, headers, build_row, is_folder, parent=None, *,
-                 path_type=None, path_size=None):
+                 path_type=None, path_size=None, path_text=None):
         super().__init__(headers, parent)
+        self._path_text = path_text or {}    # heading -> its cell from the path alone
         self.working = False
         self._build_row = build_row
         self._is_folder = is_folder
@@ -3700,14 +3702,12 @@ class LazySelectionModel(FileTableModel):
         self._rows = _LazyRows(self._vis, self._row)
         self._path_list = _PathsOf(self._vis, self._paths)
         self.complete = False
-        self.warm = False
-        self._warming = False
         self._job_gen = 0
         self._sel_gen = 0
         self._sort_steps = None          # the newest sort (least significant first)
         self._sorted_by = None           # the sort _ids is already in
         self._filter_args = None         # the newest filter's set_filter arguments
-        self._no_data_cols = set()       # until warm: hide no column
+        self._no_data_cols = set()       # _hide_media_cols
         self._flags = self._dirs = None  # row number -> media flag / is a folder
         self._path_flag = None
         self._flag_gen = 0
@@ -3745,6 +3745,7 @@ class LazySelectionModel(FileTableModel):
         self._flag_gen = getattr(self, '_flag_gen', 0) + 1
         if flags is not None and dirs is not None and flag_key == getattr(self, '_path_flag_key', None):
             self._flags, self._dirs = flags, dirs
+            self._hide_media_cols()
         else:
             self._flags = self._dirs = None
             if complete:
@@ -3752,8 +3753,6 @@ class LazySelectionModel(FileTableModel):
         if (self._sort_steps is None and self._filter_args is None
                 and ((self._show_files and self._show_folders) or len(ids) <= _SLICE)):
             self._show(ids, self._type_visible(ids))
-            if complete:
-                self._start_warm()
             return
         self._ids = ids
         self._schedule()
@@ -3815,8 +3814,15 @@ class LazySelectionModel(FileTableModel):
             row_ok, trivial = None, True
         isf, sf, sd, paths = self._is_folder, self._show_files, self._show_folders, self._paths
         rows_of = self._rows_of
-        size_sort = (steps and self._path_size is not None and self._sort_col > 0
-                     and self._sort_col - 1 == self._size_col)
+        # a sort key from the path alone, where there is one: no row built
+        path_key = None
+        if steps and self._sort_col > 0:
+            text = self._path_text.get(self._headers[self._sort_col - 1])
+            if self._sort_col - 1 == self._size_col:
+                path_key = self._path_size
+            elif text is not None:
+                def path_key(p):
+                    return text(p).lower()
         filter_types = None
         if self._path_type is not None and self._filter_args is not None:
             text, _, _, date_col, _, _, type_col, types, extra_dates, extra_text = self._filter_args
@@ -3836,9 +3842,9 @@ class LazySelectionModel(FileTableModel):
         def job():
             out = ids
             if steps:
-                if size_sort:
+                if path_key is not None:
                     order = yield from _sorted_order_in_slices(
-                        ids, [(lambda i: self._path_size(paths[i]), steps[0][1])], sort_progress)
+                        ids, [(lambda i: path_key(paths[i]), steps[0][1])], sort_progress)
                 else:
                     order = yield from _sorted_order_in_slices(
                         _LazyRows(ids, self._row), steps, sort_progress)
@@ -3871,7 +3877,7 @@ class LazySelectionModel(FileTableModel):
                     piece = out[lo:lo + _SLICE]
                     vis.extend(compress(piece, map(row_ok, rows_of(piece))))
                     if (lo // _SLICE) % 16 == 15:
-                        gc.freeze()     # rows built here: see _start_warm
+                        gc.freeze()     # rows built here: out of later collections
                         self.filter_progress.emit(len(vis), len(out))
                         self.work_progress.emit('Filtering', lo, len(out))
                     yield
@@ -3895,40 +3901,17 @@ class LazySelectionModel(FileTableModel):
             if self._filter_args is not None and self.complete:
                 self.filter_done.emit(len(vis), len(out))
             self.work_finished.emit()
-            if self.complete and not self.warm and not self._warming:
-                self._start_warm()
 
         _run_in_slices(job(), lambda: gen == self._job_gen, done)
 
-    # ── empty-column check ───────────────────────────────────────────────
-    def _start_warm(self) -> None:
-        self._warming = True
-        n, headers = len(self._paths), self._headers
-        sel = self._sel_gen
-
-        def job():
-            no_data = [i for i, h in enumerate(headers) if h != 'Name']
-            for lo in range(0, n, _SLICE // 4):
-                if not no_data:
-                    break
-                piece = self._rows_of(range(lo, min(lo + _SLICE // 4, n)))
-                cells = [r[0] for r in piece]
-                no_data = [i for i in no_data
-                           if _NO_DATA_VALUES.issuperset(map(str, map(itemgetter(i), cells)))]
-                if (lo // (_SLICE // 4)) % 16 == 15:
-                    # the built rows out of later garbage-collection passes
-                    # (start_loading unfreezes): a young pass over them took
-                    # up to 72 ms (1.25 million rows)
-                    gc.freeze()
-                yield
-            gc.freeze()
-            return set(no_data)
-
-        def done(res):
-            self._no_data_cols = res
-            self.warm = True
-            self.warm_done.emit()
-        _run_in_slices(job(), lambda: sel == self._sel_gen, done)
+    # ── columns hidden as empty ──────────────────────────────────────────
+    def _hide_media_cols(self) -> None:
+        """Hide the media-only columns when the list holds no media. Finding
+        every empty column built every row after each load: 12.7 s of
+        window-thread work and 1.2 GB for 1.56 million files, to hide one
+        column (owner, 2026-12-03: check for the file types instead)."""
+        self._no_data_cols = (set() if self._flags is None or any(self._flags) else
+                              {i for i, h in enumerate(self._headers) if h in _EXIF_HEADERS})
 
     def set_row_flagger(self, flag, key) -> None:
         # the media flag comes from set_path_flagger (no row built)
@@ -3970,7 +3953,15 @@ class LazySelectionModel(FileTableModel):
 
         def done(res):
             self._flags, self._dirs = res
+            self._hide_media_cols()
+            self.flags_done.emit()
         _run_in_slices(job(), lambda: gen == self._flag_gen and sel == self._sel_gen, done)
+
+    def flags_pending(self) -> bool:
+        """The media flags of a big list are still being worked out in
+        slices: reading flagged_rows() now would do them all at once."""
+        return (self._path_flag is not None and self._flags is None
+                and len(self._paths) > 10 * _SLICE)
 
     def flagged_rows(self) -> tuple[tuple, int]:
         """As FileTableModel's: (paths of the shown media files in order,
@@ -4058,22 +4049,22 @@ class BookmarkSplitColorDelegate(QStyledItemDelegate):
         super().paint(painter, option, index)
 
 
-class MultiColumnFilterProxy(QSortFilterProxyModel):
-    """Thin proxy used only for sort delegation — filtering is now handled
-    inside FileTableModel so filterAcceptsRow always returns True."""
+class MultiColumnFilterProxy(QIdentityProxyModel):
+    """Passes the File Browser's model through and hands it sorting and
+    filtering, which FileTableModel does itself. A QSortFilterProxyModel
+    here checked every row again at each model swap (a third of a click on
+    a bookmark group beside busy threads, B-86)."""
 
     def sort(self, column, order=Qt.SortOrder.AscendingOrder):
         src = self.sourceModel()
         if src is not None:
             src.sort(column, order)
-            self.invalidate()
 
     def sort_multi(self, levels: list) -> None:
         src = self.sourceModel()
         if src is not None:
             assert isinstance(src, FileTableModel)
             src.sort_multi(levels)
-            self.invalidate()
 
     def set_filter(self, *args, **kwargs):
         src = self.sourceModel()
@@ -9429,8 +9420,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._tools_menu.addAction(keyword_lists_act)
         self._tools_menu.addSeparator()
         log_act = QAction("Open Log Folder", self)
-        log_act.setToolTip("Startup steps, errors and crash snapshots "
-                           "(app/startup_log.py) — send these when reporting a problem.")
+        log_act.setToolTip("Open the shareable diagnostics folder for this release.")
         log_act.triggered.connect(self._open_log_folder)
         self._tools_menu.addAction(log_act)
         self._view_path = ""
@@ -9838,11 +9828,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         _hdr = self.file_view.horizontalHeader()
         _hdr.setSectionsMovable(True)
         _hdr.sectionMoved.connect(self._on_section_moved)
-        # resizeColumnsToContents measures this many rows per column (Qt's
-        # default is 1000); each measured cell is several Python data()
-        # calls. At 1000 it froze the window ~1.3 s after "User Media"
-        # (12,893 rows) and at the end of a root tick. A view under 250
-        # rows is sized exactly as before.
+        # How many rows a double-click on a heading's edge measures (Qt's
+        # default is 1000); widths are otherwise set, not measured
+        # (_set_file_column_widths).
         _hdr.setResizeContentsPrecision(250)
         # The synthetic far-left tickbox column (see
         # FileTableModel._checked_paths) — narrow and fixed-width, not
@@ -9850,6 +9838,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # than an ordinary data column.
         _hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.file_view.setColumnWidth(0, 24)
+        self._dragged_col_widths: dict[str, int] = {}
+        self._setting_col_widths = False
+        _hdr.sectionResized.connect(self._on_file_column_resized)
         self.file_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.file_view.customContextMenuRequested.connect(self.show_table_context_menu)
         self.file_view.doubleClicked.connect(self.handle_table_double_click)
@@ -10156,6 +10147,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if isinstance(model, LazySelectionModel):
             model.work_progress.connect(self._on_file_work_progress)
             model.work_finished.connect(self._on_file_work_finished)
+            model.flags_done.connect(self._apply_column_visibility)
+            model.flags_done.connect(self._media_follow_file_browser)
         self._apply_column_visibility()
         self._apply_column_order()
 
@@ -10691,8 +10684,24 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         still being listed, or a sort/filter of it still running (its
         shown rows are cleared until the result is in)."""
         m = self.file_model
-        return bool(getattr(self, '_file_listing', False) or getattr(m, 'working', False)
-                    or (isinstance(m, LazySelectionModel) and not m.complete))
+        if getattr(self, '_file_listing', False) or getattr(m, 'working', False):
+            return True
+        if not isinstance(m, LazySelectionModel):
+            return False
+        if m.complete:
+            # new Header Scan types start the media flags again: wait for
+            # them rather than check every file on this switch (B-95)
+            self._install_media_flagger(m)
+        return not m.complete or m.flags_pending()
+
+    def _media_show_waiting(self) -> None:
+        """The File Browser's rows are not final: show nothing rather than
+        a part, and load when they are (_media_follow_file_browser)."""
+        self._start_thumbnail_load([], 0)
+        self._media_context = None
+        self._media_status.setText(
+            "Waiting for the File Browser to finish listing, sorting or "
+            "filtering — the media will show when it is done.")
 
     def _media_follow_file_browser(self) -> None:
         """The Media Browser, if it is on screen, shows the File
@@ -11085,13 +11094,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 self._resync_media_hex_preview()
                 return
             if self._file_browser_settling():
-                # its rows are not final: show nothing rather than a part,
-                # and load when they are (_media_follow_file_browser)
-                self._start_thumbnail_load([], 0)
-                self._media_context = None
-                self._media_status.setText(
-                    "Waiting for the File Browser to finish listing, sorting or "
-                    "filtering — the media will show when it is done.")
+                self._media_show_waiting()
                 return
             # Determine pending selection from the file browser
             if self._selected_file_path and self._is_media_file(self._selected_file_path):
@@ -12793,6 +12796,26 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             yield
         return out, dirs, (flags if path_flag is not None else None)
 
+    def _new_lazy_model(self, headers: list, build) -> LazySelectionModel:
+        """An empty LazySelectionModel for *headers*; build(path) makes a row."""
+        is_folder = self.folder_map.__contains__
+        metadata = self.full_metadata
+        file_size = getattr(metadata, 'get_size', lambda path: metadata.get(path, {}).get('size', 0))
+
+        def path_type(path, folder):
+            size = file_size(path) if self._empty_folder_entries is None else 1
+            return self._classify_entry(path, path.rsplit('/', 1)[-1], folder, size_hint=size)[0] or ''
+
+        def path_size(path):
+            if not is_folder(path):
+                return file_size(path)
+            return self._entry_display_size(path, True, metadata.get(path, {}))
+
+        return LazySelectionModel(
+            headers, build, is_folder, path_type=path_type, path_size=path_size,
+            path_text={'Name': lambda p: self._display_name(p.rsplit('/', 1)[-1]),
+                       'Path': self._display_path})
+
     def _rebuild_file_view_from_checked(self, preserve_filter: bool = False, select_path: str | None = None):
         """The File Browser's view of every ticked folder's files plus the
         files ticked on their own. The selected paths are listed in slices
@@ -12841,20 +12864,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                         link_cols=has_links, inode_cols=has_inode,
                         link_count_cols=has_link_count, dup_cols=has_dup,
                         hash_keys=tuple(self._meta_col_keys))
-        is_folder = self.folder_map.__contains__
-        metadata = self.full_metadata
-        file_size = getattr(metadata, 'get_size', lambda path: metadata.get(path, {}).get('size', 0))
-
-        def path_type(path, folder):
-            size = file_size(path) if self._empty_folder_entries is None else 1
-            return self._classify_entry(path, path.rsplit('/', 1)[-1], folder, size_hint=size)[0] or ''
-
-        def path_size(path):
-            if not is_folder(path):
-                return file_size(path)
-            return self._entry_display_size(path, True, metadata.get(path, {}))
-
-        model = LazySelectionModel(headers, build, is_folder, path_type=path_type, path_size=path_size)
+        model = self._new_lazy_model(headers, build)
         self._set_file_model(model)
         my_gen = self._load_gen
         _type_sel   = self._type_filter_selected
@@ -12902,7 +12912,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             if sort_column in headers and model._sort_steps is None:
                 model.sort(headers.index(sort_column) + 1, sort_order)
             model.set_paths(ids, complete=True, dirs=dirs, flags=flags, flag_key=flag_key)
-            self.file_view.resizeColumnsToContents()
+            self._set_file_column_widths()
             # whatever the filter bar shows is what the list gets (B-80):
             # text left in it from before the tick was shown, said
             # "(filtered)", and was not applied
@@ -12916,7 +12926,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 self._select_file_by_path(select_path)
             self._apply_column_visibility()
             self._refresh_table_status()
-            model.warm_done.connect(self._apply_column_visibility)
             self._media_follow_file_browser()
 
         flag_key = getattr(model, '_path_flag_key', None)
@@ -15557,9 +15566,41 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
         # Resize columns but preserve the splitter position
         splitter_sizes = self.splitter.sizes()
-        self.file_view.resizeColumnsToContents()
+        self._set_file_column_widths()
         self.splitter.setSizes(splitter_sizes)
         self._refresh_table_status()
+
+    # Column widths of the File Browser, in pixels; any other column is as
+    # wide as its heading, at least _COL_WIDTH_OTHER.
+    _COL_WIDTHS = {'Name': 280, 'Created': 170, 'Changed': 170, 'Modified': 170,
+                   'Accessed': 170, 'Type': 110, 'Size (Bytes)': 100, 'Files': 70,
+                   'App': 200, 'Path': 480, 'UUID': 270, 'MD5': 250,
+                   'Taken': 170, 'Taken (EXIF)': 170, 'Other Metadata (EXIF)': 260}
+    _COL_WIDTH_OTHER = 120
+
+    def _set_file_column_widths(self) -> None:
+        """Every column at the width the examiner last dragged it to, else
+        its default (owner, 2026-12-03). Sizing to contents read 250 rows
+        per column through Qt, each cell waiting for Python's lock beside
+        busy threads: 65 ms idle, 4 s beside three, 31 s on Windows during
+        Process Case (B-94); it also undid a dragged width on every load.
+        Double-clicking a heading's edge still fits that column."""
+        view, fm = self.file_view, self.file_view.fontMetrics()
+        self._setting_col_widths = True
+        try:
+            for i, name in enumerate(self.file_model._headers):
+                width = (self._dragged_col_widths.get(name) or self._COL_WIDTHS.get(name)
+                         or max(self._COL_WIDTH_OTHER, fm.horizontalAdvance(name) + 32))
+                view.setColumnWidth(i + 1, width)      # a hidden one keeps it for later
+        finally:
+            self._setting_col_widths = False
+
+    def _on_file_column_resized(self, col: int, old: int, new: int) -> None:
+        # 0 on either side: a column hidden or shown, not dragged
+        if old and new and col and not self._setting_col_widths:
+            headers = self.file_model._headers
+            if col <= len(headers):
+                self._dragged_col_widths[headers[col - 1]] = new
 
     def _refresh_folder_view_recursive(self, preserve_filter: bool = False,
                                        select_path: str | None = None) -> None:
@@ -15568,10 +15609,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         subfolder's own files), not just its direct children — used by
         on_folder_selected when navigating within the "Selected Only"
         tree with the "Recursive" checkbox checked (the default; added
-        2026-10-03, direct request). Frame-budgeted the same way
-        _rebuild_file_view_from_checked already is, since a single
-        folder's own recursive subtree can in principle be just as large
-        as the whole checked-folders aggregate.
+        2026-10-03, direct request). The same LazySelectionModel as
+        _rebuild_file_view_from_checked: the whole list at once, rows built
+        as they are drawn. It used to add rows in batches and redraw the
+        table after each: beside busy background threads 10,000 files took
+        20 s with 4 s freezes (B-97).
 
         self._view_path keeps pointing at the one real folder being
         shown (unlike the checked-folders aggregate, which clears it) —
@@ -15591,7 +15633,19 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
         files = sorted(self._collect_files_recursive(folder_path))
         if self._should_apply_selected_only_filter():
-            files = [p for p in files if self._path_currently_selected(p)]
+            # a file's ticked ancestors are its folder's: asked once per
+            # folder, not per file (1-4 s on the window thread, B-97)
+            chosen, under = self._checked_files, {}
+            kept = []
+            for p in files:
+                folder = p.rsplit('/', 1)[0] if '/' in p else ''
+                ok = under.get(folder)
+                if ok is None:
+                    ok = under[folder] = (self._ancestor_checked_state(p)
+                                          == Qt.CheckState.Checked)
+                if ok or p in chosen or p in self._checked_folders:
+                    kept.append(p)
+            files = kept
         has_bundles = any(p.split('/')[-1] in self.guid_to_bundle for p in files)
         has_photos = bool(self._photo_index) and any(
             (k := self._photo_key(p)) and k in self._photo_index
@@ -15609,7 +15663,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                    + ([_LINK_COUNT_HEADER] if has_link_count else [])
                    + [_META_COL_HEADERS[k] for k in self._meta_col_keys]
                    + ([_DUPLICATE_COUNT_HEADER, _MD5_HEADER] if has_dup else []))
-        new_model = FileTableModel(headers)
+        new_model = self._new_lazy_model(headers, lambda path: self._build_entry_row(
+            path, has_bundles, photo_cols=has_photos, exif_cols=has_exif,
+            link_cols=has_links, inode_cols=has_inode, link_count_cols=has_link_count,
+            dup_cols=has_dup, hash_keys=self._meta_col_keys))
 
         if preserve_filter:
             _type_sel   = self._type_filter_selected
@@ -15623,90 +15680,46 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self.filter_input.clear()
             self.proxy_model.set_filter("", -1)
 
-        # Swap in an empty model immediately, same as every other view
-        # here — fills in via frame-budgeted batches below.
         self._set_file_model(new_model)
-        my_gen = self._load_gen   # captured AFTER _set_file_model — see
-                                 # that method's own comment on why.
 
         _filter_args = self._current_filter_args() if preserve_filter else None
 
-        total = len(files)
-        state = {'idx': 0, 'count': 0}
-        self.table_status_label.setText("0 items  (loading…)")
-        self.status_bar.showMessage(f"Loading…  0 of {total:,} files")
-
-        def _process_batch():
-            if my_gen != self._load_gen:
-                self.file_view.setUpdatesEnabled(True)
-                return  # superseded by a newer rebuild — stop silently
-            deadline = time.monotonic() + FRAME_BUDGET_SECS
-            batch_rows = []
-            while state['idx'] < total:
-                path = files[state['idx']]
-                state['idx'] += 1
-                row = self._build_entry_row(path, has_bundles, photo_cols=has_photos, exif_cols=has_exif,
-                                            link_cols=has_links, inode_cols=has_inode,
-                                            link_count_cols=has_link_count, dup_cols=has_dup,
-                                            hash_keys=self._meta_col_keys)
-                if row is not None:
-                    batch_rows.append(row)
-                    state['count'] += 1
-                if time.monotonic() >= deadline:
-                    break
-            new_model.append_rows_batch(batch_rows)
-            self.table_status_label.setText(f"{state['count']:,} items  (loading…)")
-            self.status_bar.showMessage(
-                f"Loading…  {state['idx']:,} of {total:,} files")
-
-            if state['idx'] < total:
-                QTimer.singleShot(0, _process_batch)
+        # less what _build_entry_row hides (as _selection_paths does)
+        empty = self._empty_folder_entries
+        if empty is None:
+            files = [p for p in files if not self._classify_entry(
+                p, p.rsplit('/', 1)[-1], False,
+                size_hint=self.full_metadata.get(p, {}).get('size', 0))[2]]
+        elif self._hide_empty_folders:
+            files = [p for p in files
+                     if p not in empty or p in self._nested_virtual_paths]
+        new_model.set_paths(files, complete=True)
+        splitter_sizes = self.splitter.sizes()
+        self._set_file_column_widths()
+        self.splitter.setSizes(splitter_sizes)
+        if select_path and (self._active_preset_name or
+                            (_filter_args is not None and self._filter_is_active(_filter_args))):
+            def _on_filter_done_select(*_):
+                new_model.filter_done.disconnect(_on_filter_done_select)
+                self._select_file_by_path(select_path)
+            new_model.filter_done.connect(_on_filter_done_select)
+        if not self._apply_active_filter(_filter_args):
+            if preserve_filter:
+                self.file_view.verticalScrollBar().setValue(_scroll_val)
+            if select_path:
+                self._select_file_by_path(select_path)
+        self._apply_column_visibility()
+        self._refresh_table_status()
+        self.status_bar.showMessage(f"{len(files):,} files")
+        # The Media tab, if it is on screen, shows this folder: always, as
+        # this is only reached by opening a folder (or drawing it again),
+        # so it leaves the Embedded Media / User Media views.
+        if self.center_tabs.currentIndex() == 1:
+            self._media_showing_embedded = self._media_showing_user_only = False
+            if self._file_browser_settling():
+                self._media_show_waiting()
             else:
-                splitter_sizes = self.splitter.sizes()
-                self.file_view.resizeColumnsToContents()
-                self.splitter.setSizes(splitter_sizes)
-                if select_path and (self._active_preset_name or
-                                    (_filter_args is not None and self._filter_is_active(_filter_args))):
-                    def _on_filter_done_select(*_):
-                        new_model.filter_done.disconnect(_on_filter_done_select)
-                        self._select_file_by_path(select_path)
-                    new_model.filter_done.connect(_on_filter_done_select)
-                if not self._apply_active_filter(_filter_args):
-                    if preserve_filter:
-                        self.file_view.verticalScrollBar().setValue(_scroll_val)
-                    if select_path:
-                        self._select_file_by_path(select_path)
-                self._apply_column_visibility()   # now that every row is in
-                self._refresh_table_status()
-                # Refresh the Media tab, if it's visible, only once the
-                # WHOLE recursive listing has actually loaded — added
-                # 2026-10-03, direct request: "i want the [recursive]
-                # behaviour to also work for the media browser." Calling
-                # this any earlier (e.g. right after kicking off the
-                # async load, the way the direct-listing branch of
-                # on_folder_selected does) would read self.file_model
-                # before it's actually populated, showing an empty or
-                # partial gallery.
-                #
-                # Deliberately UNCONDITIONAL — not guarded by
-                # self._media_showing_embedded/_media_showing_user_only
-                # the way _rebuild_file_view_from_checked's own
-                # completion branch is: that guard exists there because
-                # ticking a folder (which can happen as a side effect
-                # DURING a User Media/Embedded Media selection-adoption
-                # flow) triggers that method incidentally, while the
-                # alternate view is still legitimately showing. This
-                # method is only ever reached via a genuine, deliberate
-                # folder navigation (on_folder_selected, or a re-render
-                # of whatever's currently being viewed after a header
-                # scan/photo-index change) — never as a tick side
-                # effect — so it should always exit either alternate
-                # view, exactly like on_folder_selected's own direct-
-                # listing branch already does unconditionally.
-                if self.center_tabs.currentIndex() == 1:
-                    self._load_media_from_file_model()
-
-        QTimer.singleShot(0, _process_batch)
+                self._load_media_from_file_model()
 
     def _refresh_current_file_view(self, preserve_filter: bool = False,
                                    select_path: str | None = None) -> None:
@@ -19106,7 +19119,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         cached = getattr(self, '_missing_ut_cache', None)
         if cached and cached[0] is meta:
             return cached[1]
-        n = sum(1 for v in meta.values() if v and v.get('no_ut'))
+        # not a loop over every entry: that built each one from the file
+        # table on the window thread, 14-35 s at every case open on Windows
+        # (B-93, B-95, B-96)
+        n = _ft_count_flag(meta, 'no_ut')
         self._missing_ut_cache = (meta, n)
         return n
 
@@ -19332,10 +19348,8 @@ def _qt_message_handler(msg_type, context, message):
     if "qt.text.font.db" in (context.category or "") and "OpenType support missing" in message:
         return
     if msg_type == QtMsgType.QtWarningMsg:
-        print(f"Qt warning: {message}", file=sys.stderr)
         startup_log.message('warning', f"Qt warning: {message}")
     elif msg_type in (QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
-        print(f"Qt error: {message}", file=sys.stderr)
         startup_log.message('error', f"Qt error: {message}")
 
 if __name__ == "__main__":
@@ -19384,8 +19398,7 @@ if __name__ == "__main__":
         startup_log.message('error', f'cache replay setup failed: {exc}')
     startup_log.step('creating QApplication')
     app = QApplication(sys.argv)
-    startup_log.step(f"QApplication ready (Qt platform: {app.platformName()}, "
-                     f"screens: {[s.geometry().getRect() for s in app.screens()]})")
+    startup_log.step("QApplication ready")
     app.setApplicationName("FFS Explorer")
     # With the version (app/version.py): Qt appends " - <display name>" to a
     # window title unless the title IS the display name, so the main window
@@ -19421,8 +19434,8 @@ if __name__ == "__main__":
                     print(f"[gc] full pass {ms:.0f} ms", file=sys.stderr)
         gc.callbacks.append(_gc_cb)
     try:
-        startup_log.step(f"worker processes: {_apply_worker_processes()} "
-                         f"of {os.cpu_count()} cores")
+        _apply_worker_processes()
+        startup_log.step("worker processes configured")
     except Exception:
         pass
     startup_log.step('building main window')
@@ -19432,7 +19445,7 @@ if __name__ == "__main__":
     app.aboutToQuit.connect(window._stop_all_workers)
     atexit.register(window._stop_all_workers)  # runs before Qt's atexit on exception exit
     window.show()
-    startup_log.step(f"main window show() called, geometry {window.geometry().getRect()}")
+    startup_log.step("main window show() called")
     QTimer.singleShot(0, startup_log.window_shown)
     # Freeze logger heartbeat (app/freeze_log.py): a freeze is the GUI thread
     # missing these beats. Parented to the app so it lives all session.

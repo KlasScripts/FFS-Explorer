@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QHeaderView,
 )
 import artifact_categories
-from PySide6.QtCore import Qt, QThread, Signal, Slot, QAbstractTableModel, QModelIndex, QSettings, QSize
+from PySide6.QtCore import QTimer, Qt, QThread, Signal, Slot, QAbstractTableModel, QModelIndex, QSettings, QSize
 from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont, QPainter, QColor
 from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QToolButton
 
@@ -1157,7 +1157,6 @@ class ArtifactRunnerWorker(QThread):
                                              processed=count, output_rows=count)
                         except Exception:
                             pass
-                    self._precache_media_thumbnails(module, rows, zip_obj)
                     self._register_attachment_links(
                         case_conn, script_name, module, rows, label)
         except Exception as exc:
@@ -1184,56 +1183,16 @@ class ArtifactRunnerWorker(QThread):
         self.log.emit("\nAll selected parsers finished.")
         self.done.emit()
 
-    def _precache_media_thumbnails(self, module, rows: list[dict], zip_obj) -> None:
-        """Warm the on-disk thumbnail cache for a `media_fields` parser right
-        after its rows are written, so the Report tab's thumbnails are
-        already cached by the time anyone opens it — the on-open decode in
-        artifact_viewer's _start_art_media_thumbnails was fine for a
-        handful of attachments, but visibly slow to fill in the first time
-        a report with hundreds/thousands of media rows (e.g. WhatsApp) was
-        opened. Reuses media_viewer.ThumbnailWorker's own QThread class as
-        a plain synchronous call (.run(), not .start()) — safe because
-        we're already running on this worker's own background QThread, not
-        the GUI thread, and ThumbnailWorker touches no GUI/widget state,
-        only QImage decode + its own zip handle + its own cache DB
-        connection. Same cache (keyed ui_path+file_size+thumb_size) the
-        Report tab reads from, so a hit there is instant regardless of
-        whether it was filled here or on an earlier report open. Best
-        effort: never allowed to fail the parser run itself."""
-        media_fields = getattr(module, 'media_fields', None)
-        if not media_fields or not rows:
-            return
-        paths = {row[f] for f in media_fields for row in rows if row.get(f)}
-        if not paths:
-            return
-        try:
-            zip_info_map = {}
-            for p in paths:
-                physical = self._adapter.resolve(p)
-                try:
-                    zip_info_map[physical] = zip_obj.getinfo(physical).file_size
-                except KeyError:
-                    pass
-            self.log.emit(f"  Pre-caching thumbnails for {len(paths)} attachment(s)…")
-            from media_viewer import ThumbnailWorker
-            thumb_worker = ThumbnailWorker(
-                self._zip_path, list(paths), self._adapter.resolve,
-                THUMB_CELL_SIZE, zip_info_map, cache_dir=self._case_dir)
-            thumb_worker.run()
-        except Exception as exc:
-            self.log.emit(f"  Thumbnail pre-cache skipped: {exc}")
-
     def _register_attachment_links(self, case_conn, script_name: str, module,
                                     rows: list[dict], label: str) -> None:
         """File Browser "Linked Report" column — added 2026-10-12, direct
         request: see app/artifact_db.build_attachment_links' own
-        docstring for the full design. Reuses the SAME `media_fields`
-        declaration _precache_media_thumbnails just read off *module* a
-        moment ago, and must run with this EXACT *rows* list (same
+        docstring for the full design. Reuses the parser's `media_fields`
+        declaration, and must run with this EXACT *rows* list (same
         order) write_artifact_results was just called with, for the
         SAME reason that function's own docstring explains — row_id
         here has to agree with the real table's own freshly-assigned
-        rowid. Best effort, like thumbnail pre-caching right above:
+        rowid. Best effort, 
         never allowed to fail the parser run itself."""
         try:
             from artifact_db import build_attachment_links
@@ -2419,6 +2378,14 @@ class ArtifactViewerMixin:
             lambda: self._art_active_filter)
         self._art_report_view.setItemDelegate(self._art_highlight_delegate)
         self._art_media_delegate = MediaThumbnailDelegate(self._art_report_view)
+        self._art_media_delegate.wanted.connect(self._on_art_thumbs_wanted)
+        self._art_thumb_pages = False      # the report's media are web pages
+        self._art_thumbs_asked = []        # the batch being made now
+        self._art_thumb_repaint = QTimer(self._art_report_view)
+        self._art_thumb_repaint.setSingleShot(True)
+        self._art_thumb_repaint.setInterval(60)
+        self._art_thumb_repaint.timeout.connect(
+            lambda: self._art_report_view.viewport().update())
         self._art_media_thumb_worker = None
         self._art_hex_active = False
         self._art_current_mod = None
@@ -2690,8 +2657,7 @@ class ArtifactViewerMixin:
         from artifact_runner import list_artifacts
 
         self._cancel_art_filter_worker()
-        self._retire_art_media_worker()
-        self._retire_art_webpage_worker()
+        self._art_reset_thumbnails(pages=self._art_thumb_pages)
         dialog = getattr(self, '_art_media_dialog', None)
         if dialog is not None:
             dialog.close()   # _on_art_media_dialog_closed clears the reference
@@ -3536,7 +3502,7 @@ class ArtifactViewerMixin:
                     col, self._art_media_delegate if col in media_col_idx
                     else self._art_highlight_delegate)
             self._art_report_view.verticalHeader().setDefaultSectionSize(THUMB_CELL_SIZE + 16)
-            self._start_art_media_thumbnails(icon_paths)
+            self._art_reset_thumbnails()
         # Own key so this page's column choices do not replace the
         # message report's. A column that is blank on every chat
         # (the group picture, when the extract has none) starts hidden.
@@ -4598,9 +4564,8 @@ class ArtifactViewerMixin:
 
         # Media columns: thumbnail delegate per-column (never touches the
         # other columns' normal HighlightDelegate), row height tall enough
-        # for a thumbnail, and an async decode pass over every distinct
-        # path collected above — see MediaThumbnailDelegate in
-        # artifact_media.py and _start_art_media_thumbnails below.
+        # for a thumbnail; the delegate asks for the pictures on screen
+        # (MediaThumbnailDelegate in artifact_media.py, _on_art_thumbs_wanted).
         self._art_media_delegate.show_filename = True
         self._art_table_model.set_media_columns(media_fields)
         self._art_hex_media_field = None   # see _art_resolve_row_attachment
@@ -4645,17 +4610,24 @@ class ArtifactViewerMixin:
     # ── Media columns (thumbnails + full view) ──────────────────────────────
 
     def _art_start_thumbnails(self, script_name: str, media: dict) -> None:
-        """Thumbnails for the open report's media columns, from the saved
-        {media column: distinct paths} (report_extras)."""
+        """Set up the open report's thumbnails. None is made here: the
+        delegate asks for the ones on screen (_on_art_thumbs_wanted)."""
         from artifact_runner import list_artifacts
         platform = 'android' if self._is_android_archive() else 'ios'
         mod = {sn: m for sn, m in list_artifacts(platform)}.get(script_name)
-        fields = list(getattr(mod, 'media_fields', ())) if mod else []
-        paths = sorted({v for c in fields for v in (media.get(c) or ())})
-        if mod and getattr(mod, 'webpage_thumbnail_fields', None):
-            self._start_art_webpage_thumbnails(paths)
-        else:
-            self._start_art_media_thumbnails(paths)
+        self._art_reset_thumbnails(
+            pages=bool(mod and getattr(mod, 'webpage_thumbnail_fields', None)))
+
+    def _art_reset_thumbnails(self, pages: bool = False) -> None:
+        """A new table is shown: drop the last one's pictures and work.
+        *pages*: its media are web pages, rendered (WebpageThumbnailRenderer),
+        not decoded."""
+        self._retire_art_media_worker()
+        self._retire_art_webpage_worker()
+        self._art_thumb_pages = pages
+        self._art_thumbs_asked = []
+        self._art_media_delegate.set_cache({})
+        self._art_report_view.viewport().update()
 
     def _retire_art_media_worker(self):
         worker = getattr(self, '_art_media_thumb_worker', None)
@@ -4663,33 +4635,54 @@ class ArtifactViewerMixin:
             self._retire_worker(worker)
             self._art_media_thumb_worker = None
 
-    def _start_art_media_thumbnails(self, media_paths: list):
-        """Decode a thumbnail for every distinct media-column path in the
-        just-loaded report, off the UI thread. Reuses media_viewer's own
-        ThumbnailWorker — same zip-reading logic and the
-        same on-disk thumbnail cache the Media tab uses (keyed separately
-        by thumb size, so this never collides with the Media tab's own
-        160px thumbnails)."""
-        self._retire_art_media_worker()
-        self._retire_art_webpage_worker()
-        self._art_media_delegate.set_cache({})
-        if not media_paths or not self.zip_path:
+    def _on_art_thumbs_wanted(self, paths: list) -> None:
+        """Make the thumbnails of the cells on screen, one batch at a time,
+        off the UI thread. A batch still being made is left to finish; the
+        repaint at its end asks for whatever is on screen by then. Same
+        on-disk thumbnail cache as the Media tab (keyed by thumb size)."""
+        if self._art_thumbs_asked or not self.zip_path:
+            return
+        self._art_thumbs_asked = paths
+        if self._art_thumb_pages:
+            renderer = getattr(self, '_art_webpage_thumb_renderer', None)
+            if renderer is None:
+                renderer = WebpageThumbnailRenderer(
+                    [], THUMB_CELL_SIZE, cache_dir=self._case_dir, parent=self)
+                renderer.thumbnail_ready.connect(self._on_art_media_thumbnail_ready)
+                renderer.thumbnail_failed.connect(self._on_art_media_thumbnail_failed)
+                renderer.finished_all.connect(self._on_art_thumbs_done)
+                self._art_webpage_thumb_renderer = renderer
+            renderer.request(paths)
             return
         from media_viewer import ThumbnailWorker
-        # Filled on the worker's thread at its first lookup: built here it
-        # froze the window 0.83 s for 50,000 media paths (2026-11-21).
-        zip_info_map = _LazySizes(media_paths, self._adapter.resolve, self.full_metadata)
         worker = ThumbnailWorker(
-            self.zip_path, media_paths, self._adapter.resolve, THUMB_CELL_SIZE,
-            zip_info_map, cache_dir=self._case_dir)
+            self.zip_path, paths, self._adapter.resolve, THUMB_CELL_SIZE,
+            _LazySizes(paths, self._adapter.resolve, self.full_metadata),
+            cache_dir=self._case_dir)
         worker.thumbnail_ready.connect(self._on_art_media_thumbnail_ready)
+        worker.thumbnail_failed.connect(self._on_art_media_thumbnail_failed)
+        worker.finished.connect(self._on_art_thumbs_done)
         self._art_media_thumb_worker = worker
         worker.start()
 
     def _on_art_media_thumbnail_ready(self, ui_path, img):
         from PySide6.QtGui import QPixmap
         self._art_media_delegate.set_pixmap(ui_path, QPixmap.fromImage(img))
-        self._art_report_view.viewport().update()
+        if not self._art_thumb_repaint.isActive():
+            self._art_thumb_repaint.start()      # one repaint for many pictures
+
+    def _on_art_media_thumbnail_failed(self, ui_path, _why):
+        self._art_media_delegate.set_pixmap(ui_path, None)
+
+    def _on_art_thumbs_done(self) -> None:
+        worker = getattr(self, '_art_media_thumb_worker', None)
+        if worker is not None and worker.isRunning():
+            return      # an older batch's end, arriving late
+        for p in self._art_thumbs_asked:
+            if not self._art_media_delegate.has_result(p):
+                self._art_media_delegate.set_pixmap(p, None)    # never asked for again
+        self._art_thumbs_asked = []
+        self._art_thumb_repaint.start()
 
     def _retire_art_webpage_worker(self):
         renderer = getattr(self, '_art_webpage_thumb_renderer', None)
@@ -4697,24 +4690,6 @@ class ArtifactViewerMixin:
             renderer.stop()
             renderer.deleteLater()
             self._art_webpage_thumb_renderer = None
-
-    def _start_art_webpage_thumbnails(self, media_paths: list):
-        """Reconstructed Web Pages' own thumbnail pass — WebpageThumbnailRenderer
-        (artifact_media.py) actually renders each .mhtml in a headless
-        QWebEngineView rather than decoding bytes, so this is NOT
-        ThumbnailWorker/_start_art_media_thumbnails: those paths are local
-        filesystem paths (parser-generated, not archive entries), and the
-        thing being previewed is a rendered page, not a still image."""
-        self._retire_art_media_worker()
-        self._retire_art_webpage_worker()
-        self._art_media_delegate.set_cache({})
-        if not media_paths:
-            return
-        renderer = WebpageThumbnailRenderer(
-            media_paths, THUMB_CELL_SIZE, cache_dir=self._case_dir, parent=self)
-        renderer.thumbnail_ready.connect(self._on_art_media_thumbnail_ready)
-        self._art_webpage_thumb_renderer = renderer
-        renderer.start()
 
     def _on_art_report_context_menu(self, pos) -> None:
         """Right-click on the report table: Go to Chat (Chat Groups

@@ -106,9 +106,8 @@ def build_attachment_links(script_name: str, rows: list[dict],
     column (added 2026-10-12, direct request: "if a[n] messaging report
     ha[s] a[n] attachment... you could filter for sms in that column
     and get all the atacha[t]ment for sms and then... right[-]click to
-    see the message"). Reuses `media_fields` — the SAME declaration
-    `artifact_viewer.py`'s own `_precache_media_thumbnails` already
-    reads off a parser module to know which row keys hold a real
+    see the message"). Reuses `media_fields` — the declaration
+    the Report table's thumbnails already read off a parser module to know which row keys hold a real
     archive ui_path — rather than inventing a second per-script
     convention: any parser that already supports thumbnail columns
     (`sms_messages.py`'s `media_fields = ["attachment_path"]`, for one)

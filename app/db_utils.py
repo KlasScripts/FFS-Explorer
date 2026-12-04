@@ -1917,6 +1917,27 @@ def update_bookmark_group_color(conn: 'sqlite3.Connection',
     conn.commit()
 
 
+def _rows_at_once(conn: 'sqlite3.Connection', columns: str, rest: str, args=()) -> list:
+    """The rows of "SELECT columns rest", in no set order, fetched as one
+    JSON row. sqlite3 gives up Python's lock for every row it steps, and on
+    the window thread each one then waits for it: beside three busy threads
+    a click on a 200-file bookmark group took 9 s, "Not Responding" on
+    Windows (B-86, 2026-12-03). For text and number columns only."""
+    try:
+        return json.loads(conn.execute(
+            f'SELECT json_group_array(json_array({columns})) {rest}', args).fetchone()[0])
+    except (sqlite3.Error, ValueError):
+        return conn.execute(f'SELECT {columns} {rest}', args).fetchall()
+
+
+def _bookmark_color_rows(conn: 'sqlite3.Connection') -> list:
+    """[(ui_path, color)] of every bookmark, lowest group id first."""
+    rows = _rows_at_once(conn, 'be.group_id, be.ui_path, g.color',
+                         'FROM bookmark_entries be JOIN bookmark_groups g ON g.id = be.group_id')
+    rows.sort(key=lambda r: r[0])
+    return [(r[1], r[2]) for r in rows]
+
+
 def load_bookmark_colors(conn: 'sqlite3.Connection') -> dict:
     """Maps every bookmarked ui_path to its own badge color — the color
     of the EARLIEST (lowest group id) group containing it, when a file
@@ -1924,11 +1945,7 @@ def load_bookmark_colors(conn: 'sqlite3.Connection') -> dict:
     blend/stack colors for a multi-group file; the first group it was
     ever added to wins, silently but deterministically (ORDER BY
     group_id ASC, first occurrence kept)."""
-    rows = conn.execute(
-        'SELECT be.ui_path, g.color FROM bookmark_entries be '
-        'JOIN bookmark_groups g ON g.id = be.group_id '
-        'ORDER BY be.group_id ASC'
-    ).fetchall()
+    rows = _bookmark_color_rows(conn)
     result: dict = {}
     for ui_path, color in rows:
         if ui_path not in result:
@@ -1950,11 +1967,7 @@ def load_bookmark_colors_multi(conn: 'sqlite3.Connection') -> dict:
     load_bookmark_colors' single-color version unchanged — not asked to
     change there, and its badge is a small outline rather than a filled
     cell background, so splitting it isn't the same kind of fit."""
-    rows = conn.execute(
-        'SELECT be.ui_path, g.color FROM bookmark_entries be '
-        'JOIN bookmark_groups g ON g.id = be.group_id '
-        'ORDER BY be.group_id ASC'
-    ).fetchall()
+    rows = _bookmark_color_rows(conn)
     result: dict = {}
     for ui_path, color in rows:
         c = color or BOOKMARK_COLOR_PALETTE[0]
@@ -1982,11 +1995,9 @@ def save_bookmark_entries(conn: 'sqlite3.Connection',
 
 def load_bookmark_entries(conn: 'sqlite3.Connection', group_id: int) -> list:
     """Return [{ui_path, display_name, bookmarked_at}] for a group."""
-    rows = conn.execute(
-        'SELECT ui_path, display_name, bookmarked_at '
-        'FROM bookmark_entries WHERE group_id=? ORDER BY bookmarked_at',
-        (group_id,),
-    ).fetchall()
+    rows = _rows_at_once(conn, 'ui_path, display_name, bookmarked_at',
+                         'FROM bookmark_entries WHERE group_id=?', (group_id,))
+    rows.sort(key=lambda r: r[2] or '')
     return [{'ui_path': r[0], 'display_name': r[1], 'bookmarked_at': r[2]}
             for r in rows]
 
@@ -2012,7 +2023,7 @@ def load_all_bookmarked_paths(conn: 'sqlite3.Connection') -> set:
     Media Browser's "Not Interested" bulk-marking action, which must
     never mark a bookmarked file as seen (a bookmark is itself a
     statement that the file IS of interest)."""
-    return {r[0] for r in conn.execute('SELECT DISTINCT ui_path FROM bookmark_entries')}
+    return {r[0] for r in _rows_at_once(conn, 'ui_path', 'FROM bookmark_entries')}
 
 
 # ── Media Browser "seen" tracking ───────────────────────────────────────────
@@ -2046,7 +2057,7 @@ def unmark_media_seen(conn: 'sqlite3.Connection', ui_paths: list) -> None:
 
 def load_seen_media_paths(conn: 'sqlite3.Connection') -> set:
     """Every ui_path currently marked seen, for this whole case."""
-    return {r[0] for r in conn.execute('SELECT ui_path FROM media_seen')}
+    return {r[0] for r in _rows_at_once(conn, 'ui_path', 'FROM media_seen')}
 
 
 def save_search_scope_files(conn: 'sqlite3.Connection',

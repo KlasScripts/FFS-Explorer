@@ -761,6 +761,28 @@ def any_set(ui_metadata, field: str) -> bool:
     return False
 
 
+def count_flag(ui_metadata, field: str) -> int:
+    """How many entries have *field* set to True, for a field that is True
+    or absent and is not a column (no_ut). Such an entry is stored whole
+    (msgpack), so the stored bytes are searched for the packed "field:
+    True" in one C-level pass and no entry is built. Building them took
+    14-35 s of a 2-million-file GrayKey case, whose entries are nearly all
+    stored whole (they carry hashes)."""
+    if not isinstance(ui_metadata, FileList):
+        return sum(1 for v in ui_metadata.values() if v and v.get(field) is True)
+    t, top, gone = ui_metadata.table, ui_metadata.top, ui_metadata.gone
+    mark = msgpack.packb(field) + msgpack.packb(True)
+    n, pool, step, over = 0, t._pool, 8 << 20, len(mark) - 1
+    for lo in range(0, len(pool), step):
+        n += bytes(pool[lo:lo + step + over]).count(mark)
+    if n and (top or gone):             # stored entries since changed or removed
+        for p in set(top) | set(gone):
+            i = t.find(p)
+            if 0 <= i < t.n_files and t.flags[i] & WHOLE and t.entry(i).get(field) is True:
+                n -= 1
+    return n + sum(1 for v in list(top.values()) if v and v.get(field) is True)
+
+
 _OPEN: dict[str, FileTable] = {}
 
 

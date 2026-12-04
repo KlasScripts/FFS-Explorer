@@ -2550,10 +2550,10 @@ class MediaViewerMixin:
             # field written with commas (_build_entry_cols), so "the cell
             # is not 0" is "the size is not 0"; a folder is never media.
             meta = self.full_metadata
+            size = getattr(meta, 'get_size', lambda p: meta.get(p, {}).get('size', 0))
 
             def path_flag(p, is_folder):
-                return (not is_folder and self._is_media_type(p)
-                        and bool(meta.get(p, {}).get('size', 0)))
+                return not is_folder and self._is_media_type(p) and bool(size(p))
             model.set_path_flagger(path_flag, (id(over), len(over)))
 
     def _load_media_from_file_model(self):
@@ -3364,17 +3364,25 @@ class MediaViewerMixin:
         if row is None:
             return   # stale -- page/folder changed since this was requested
         self._media_delegate.set_pixmap(ui_path, QPixmap.fromImage(img))
-        idx = self._media_model.index(row)
-        self._media_model.dataChanged.emit(idx, idx)
+        self._media_repaint_soon()
+
+    def _media_repaint_soon(self) -> None:
+        """One redraw of the grid for all the thumbnails of the next 0.15 s:
+        one per thumbnail kept the window busy for as long as a page was
+        loading (B-86)."""
+        if not getattr(self, '_media_repaint_due', False):
+            self._media_repaint_due = True
+            QTimer.singleShot(150, self._media_repaint)
+
+    def _media_repaint(self) -> None:
+        self._media_repaint_due = False
+        self._media_view.viewport().update()
 
     def _on_thumbnail_failed(self, ui_path, why):
         """No thumbnail for this file: the tile says why (see
         MediaGridDelegate._failed) instead of staying blank."""
         self._media_delegate.set_failed(ui_path, why)
-        row = self._media_model.row_of(ui_path)
-        if row is not None:
-            idx = self._media_model.index(row)
-            self._media_model.dataChanged.emit(idx, idx)
+        self._media_repaint_soon()
 
     def _on_media_item_clicked(self, index) -> None:
         """A plain click behaves as it always has (select just this one

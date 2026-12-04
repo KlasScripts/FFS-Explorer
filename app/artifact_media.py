@@ -54,6 +54,7 @@ class WebpageThumbnailRenderer(QObject):
     key everywhere else in this project too."""
 
     thumbnail_ready = Signal(str, QImage)
+    thumbnail_failed = Signal(str, str)
     finished_all = Signal()
 
     _LOAD_TIMEOUT_MS = 8000
@@ -74,6 +75,11 @@ class WebpageThumbnailRenderer(QObject):
     def start(self) -> None:
         self._advance()
 
+    def request(self, paths: list) -> None:
+        """Render these next (the view is kept between requests)."""
+        self._queue = list(dict.fromkeys(paths))
+        self._advance()
+
     def stop(self) -> None:
         self._stopped = True
         if self._timer is not None:
@@ -84,18 +90,15 @@ class WebpageThumbnailRenderer(QObject):
             self._view = None
 
     def _advance(self) -> None:
-        if self._stopped:
-            return
-        if not self._queue:
-            self.finished_all.emit()
-            return
-        path = self._queue.pop(0)
-        cached = self._read_cache(path)
-        if cached is not None:
+        while self._queue and not self._stopped:
+            path = self._queue.pop(0)
+            cached = self._read_cache(path)
+            if cached is None:
+                self._render(path)
+                return
             self.thumbnail_ready.emit(path, cached)
-            self._advance()
-            return
-        self._render(path)
+        if not self._stopped:
+            self.finished_all.emit()
 
     def _render(self, path: str) -> None:
         from PySide6.QtWebEngineCore import QWebEngineSettings
@@ -130,6 +133,7 @@ class WebpageThumbnailRenderer(QObject):
             self._timer.stop()
             self._timer = None
         if not ok or self._view is None:
+            self.thumbnail_failed.emit(self._current_path, 'page did not load')
             self._advance()
             return
         QTimer.singleShot(self._SETTLE_MS, self._do_grab)
@@ -198,24 +202,45 @@ class WebpageThumbnailRenderer(QObject):
 class MediaThumbnailDelegate(QStyledItemDelegate):
     """Paints a small thumbnail instead of raw path text for a column
     declared in a parser module's `media_fields`. Decoding happens off the
-    UI thread — see ArtifactViewerMixin._start_art_media_thumbnails, which
-    seeds this delegate's cache via a shared media_viewer.ThumbnailWorker at
-    report-load time. A path with no cached pixmap yet (still decoding, or
-    decode failed — not every message type has a resolvable attachment)
-    falls back to a small placeholder box plus the filename."""
+    UI thread, and only for cells that are painted: paint() collects the
+    paths it has no picture for and `wanted` asks for them shortly after
+    (ArtifactViewerMixin._on_art_thumbs_wanted). Every attachment of a
+    report used to be decoded and kept when it was opened (11,000 of them
+    made the window unusable, 2026-12-03). A path with no picture (still
+    decoding, or None: it has none) shows a small placeholder box plus the
+    filename."""
+
+    wanted = Signal(list)          # paths on screen without a picture
+    _KEEP = 1500                   # pictures kept; the oldest go first
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pixmaps: dict[str, QPixmap | None] = {}
+        self._missing: dict[str, None] = {}
+        self._ask = QTimer(self)
+        self._ask.setSingleShot(True)
+        self._ask.setInterval(80)      # a scroll asks once, where it stops
+        self._ask.timeout.connect(self._emit_wanted)
         # Chat Groups draws the picture alone. The message report still
         # shows the filename beside the thumbnail.
         self.show_filename = True
 
     def set_cache(self, cache: dict) -> None:
         self._pixmaps = cache
+        self._missing = {}
 
-    def set_pixmap(self, ui_path: str, pixmap: QPixmap) -> None:
+    def set_pixmap(self, ui_path: str, pixmap: QPixmap | None) -> None:
         self._pixmaps[ui_path] = pixmap
+        while len(self._pixmaps) > self._KEEP:
+            del self._pixmaps[next(iter(self._pixmaps))]
+
+    def has_result(self, ui_path: str) -> bool:
+        return ui_path in self._pixmaps
+
+    def _emit_wanted(self) -> None:
+        paths, self._missing = list(self._missing), {}
+        if paths:
+            self.wanted.emit(paths)
 
     def sizeHint(self, option, index):
         return QSize(THUMB_CELL_SIZE + _PAD * 2, THUMB_CELL_SIZE + _PAD * 2)
@@ -231,6 +256,9 @@ class MediaThumbnailDelegate(QStyledItemDelegate):
 
         x = option.rect.x() + _PAD
         pix = self._pixmaps.get(ui_path) if ui_path else None
+        if ui_path and ui_path not in self._pixmaps:
+            self._missing[ui_path] = None
+            self._ask.start()
         if pix and not pix.isNull():
             y = option.rect.y() + (option.rect.height() - pix.height()) // 2
             painter.drawPixmap(x, y, pix)

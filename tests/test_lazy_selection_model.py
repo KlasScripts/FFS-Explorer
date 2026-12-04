@@ -436,3 +436,69 @@ def test_media_browser_follows_a_file_browser_filter_still_running(monkeypatch):
         assert model._path_list[cur.row()] == want[7]
     finally:
         window.close()
+
+
+def test_column_widths_are_set_not_measured_and_a_dragged_one_is_kept(monkeypatch):
+    """B-94: sizing to contents at the end of a load froze the window 31 s
+    on Windows; widths are defaults now, and a dragged one survives a
+    reload."""
+    from PySide6.QtWidgets import QApplication, QTableView
+    m = _main()
+    app = QApplication.instance()
+    window, _files = _big_selection_window(m, monkeypatch)
+    monkeypatch.setattr(QTableView, 'resizeColumnsToContents',
+                        lambda self: (_ for _ in ()).throw(AssertionError('measured')))
+    try:
+        for dragged in (None, 333):
+            window._rebuild_file_view_from_checked()
+            model = window.file_model
+            _drain(app, lambda: model.complete and not model.working)
+            name = model._headers.index('Name') + 1
+            assert window.file_view.columnWidth(name) == (dragged or window._COL_WIDTHS['Name'])
+            window.file_view.setColumnWidth(name, 333)       # as a drag does
+    finally:
+        window.close()
+
+
+def test_media_browser_waits_for_new_media_flags(monkeypatch):
+    """B-95: after new Header Scan types the media flags start again, and
+    switching to the Media Browser worked them out for every file at once."""
+    from PySide6.QtWidgets import QApplication
+    m = _main()
+    app = QApplication.instance()
+    window, files = _big_selection_window(m, monkeypatch)
+    loads = []
+    monkeypatch.setattr(window, '_start_thumbnail_load',
+                        lambda paths, *a, **k: loads.append(list(paths)))
+    try:
+        window._rebuild_file_view_from_checked()
+        model = window.file_model
+        _drain(app, lambda: model.complete and not model.working)
+        window._header_type_overrides = {files[2]: 'Picture'}    # a .txt that is a picture
+        window.center_tabs.setCurrentIndex(1)
+        assert loads == [[]] and model.flags_pending()
+        want = [f for i, f in enumerate(files) if not f.endswith('.txt') or i == 2]
+        _drain(app, lambda: loads[-1] == want)
+    finally:
+        window.close()
+
+
+def test_recursive_folder_view_is_one_list_not_batches(monkeypatch):
+    """B-97: the recursive view of one folder added rows in batches and
+    redrew the table after each (10,000 files: 20 s beside busy threads).
+    B-84: its "Loading... N of N" message stayed."""
+    m = _main()
+    window, files = _big_selection_window(m, monkeypatch)
+    try:
+        window._view_path = 'selected'
+        window._refresh_folder_view_recursive()
+        model = window.file_model
+        assert isinstance(model, m.LazySelectionModel) and model.complete
+        assert list(model._path_list) == sorted(files)
+        assert 'Loading' not in window.status_bar.currentMessage()
+        monkeypatch.setattr(window, '_should_apply_selected_only_filter', lambda: True)
+        window._checked_folders, window._checked_files = set(), {files[3], files[9]}
+        window._refresh_folder_view_recursive()
+        assert list(window.file_model._path_list) == [files[3], files[9]]
+    finally:
+        window.close()

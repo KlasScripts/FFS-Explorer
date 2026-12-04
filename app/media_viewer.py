@@ -12,10 +12,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import jp2_decode
 from itertools import batched
 
-import av
+import video_decode
 
 from contextlib import closing
-from media_metadata_scan import _LazyZipSlice
 from zip_entry import ZipEntry
 from db_utils import load_blob, save_blob
 from db_utils import (_open_cache_db, _open_results_db, load_embedded_media_hits,
@@ -260,42 +259,23 @@ def _image_thumbnail(data: bytes, ext: str, size: int) -> QImage | None:
     return _scale_thumb(img, size)
 
 
-def _video_thumbnail(source, size: int) -> QImage | None:
-    """A *size*-box thumbnail of a video's first decoded frame. *source* is a
-    seekable file-like (a _LazyZipSlice over the archive entry), so PyAV
-    reads only the container index and the first frame — 0.2-0.7 MB of a
-    3-102 MB IOS17 video — instead of the whole file. The frame is shrunk
-    by libswscale (no full-resolution PNG round trip) and turned by the
-    stream's display rotation: iPhone portrait video is stored 1920x1080
-    with rotation -90, and 3 of 14 IOS17 videos showed landscape without
-    it (14/14 match iOS's own thumbnails with it). ~33 ms vs ~295 ms."""
-    try:
-        container = av.open(source)
-    except Exception:
+def _video_thumbnail(where, size: int, stopped=lambda: False) -> QImage | None:
+    """A *size*-box thumbnail of a video's first decoded frame, decoded in a
+    worker process (video_decode: on threads of this process the decoders
+    kept Python's lock and the Windows window stayed "Not Responding" for
+    minutes, B-86, 2026-12-04). *where* names the bytes: ('slice', zip
+    path, data offset, size) for a stored archive entry, so only the
+    container index and the first frame are read (0.2-0.7 MB of a 3-102 MB
+    IOS17 video), ('file', path) or ('bytes', data). The frame is shrunk by
+    libswscale and turned by the stream's display rotation (iPhone portrait
+    video is stored 1920x1080 with rotation -90). *stopped()* True: give up
+    at once (the view changed)."""
+    got = video_decode.result(video_decode.submit(where, 2 * size), stopped)
+    if not got:
         return None
-    try:
-        if not container.streams.video:
-            return None
-        stream = container.streams.video[0]
-        for frame in container.decode(stream):
-            w, h = frame.width, frame.height
-            f = min(1.0, (2 * size) / max(w, h))
-            small = frame.reformat(width=max(1, round(w * f)),
-                                   height=max(1, round(h * f)), format='rgb24')
-            pil = small.to_image()
-            rotation = int(getattr(frame, 'rotation', 0) or 0)
-            if rotation % 360:
-                # PIL turns counter-clockwise for a positive angle; the
-                # display matrix's -90 means "turn 90 clockwise to show".
-                pil = pil.rotate(rotation, expand=True)
-            qimg = QImage(pil.tobytes('raw', 'RGB'), pil.width, pil.height,
-                          pil.width * 3, QImage.Format.Format_RGB888).copy()
-            return _scale_thumb(qimg, size)
-        return None
-    except Exception:
-        return None
-    finally:
-        container.close()
+    w, h, rgb = got
+    qimg = QImage(rgb, w, h, w * 3, QImage.Format.Format_RGB888).copy()
+    return _scale_thumb(qimg, size)
 
 
 # ── Media grid model/delegate/view ──────────────────────────────────────────
@@ -1265,7 +1245,8 @@ class ThumbnailWorker(QThread):
     (_THUMB_DECODE_THREADS): the decoders (Qt's image readers, libheif,
     PyAV) do their work outside the GIL, so 4 threads made 87 IOS17
     thumbnails in 0.78 s instead of 1.51 s. All SQLite access stays on this
-    thread. Videos are read lazily (_video_thumbnail), never whole."""
+    thread. Videos are decoded in worker processes and read lazily
+    (_video_thumbnail, video_decode), never whole."""
     thumbnail_ready = Signal(str, object)   # ui_path, QImage
     thumbnail_failed = Signal(str, str)     # ui_path, why there is no thumbnail (shown in the tile)
     finished_all    = Signal()
@@ -1299,6 +1280,9 @@ class ThumbnailWorker(QThread):
 
     def stop(self):
         self._stop = True
+
+    def _is_stopped(self) -> bool:
+        return self._stop
 
     @staticmethod
     def _encode_jpeg(img):
@@ -1349,8 +1333,7 @@ class ThumbnailWorker(QThread):
                 with open(real_path, 'rb') as lf:
                     kind = sniff_media_kind(ext, b'') or sniff_media_kind(ext, lf.read(4096))
                     if kind == 'video':
-                        lf.seek(0)
-                        img = _video_thumbnail(lf, size)
+                        img = _video_thumbnail(('file', real_path), size, self._is_stopped)
                         return img, (None if img is not None else self.WHY_UNDECODABLE)
                     if kind != 'image':
                         return None, self.WHY_NOT_MEDIA
@@ -1361,12 +1344,13 @@ class ThumbnailWorker(QThread):
                     return None, self.WHY_EMPTY
                 kind = sniff_media_kind(ext, b'') or sniff_media_kind(ext, entry.read(4096))
                 if kind == 'video':
+                    if self._stop:
+                        return None, self.WHY_UNDECODABLE
                     if entry.is_stored:
-                        with _LazyZipSlice(self.zip_path, entry.data_offset,
-                                           entry.file_size) as source:
-                            img = _video_thumbnail(source, size)
+                        where = ('slice', self.zip_path, entry.data_offset, entry.file_size)
                     else:
-                        img = _video_thumbnail(io.BytesIO(entry.read()), size)
+                        where = ('bytes', entry.read())
+                    img = _video_thumbnail(where, size, self._is_stopped)
                     return img, (None if img is not None else self.WHY_UNDECODABLE)
                 if kind != 'image':
                     return None, self.WHY_NOT_MEDIA

@@ -350,6 +350,8 @@ def _apply_worker_processes(n: int | None = None, disk: int | None = None) -> in
     media_metadata_scan.METADATA_PROCESSES = cpu
     import jp2_decode
     jp2_decode.PROCESSES = cpu                     # JPEG 2000 decoding: CPU-heavy
+    import video_decode
+    video_decode.PROCESSES = cpu                   # video thumbnails: CPU-heavy (B-86)
     _EMBEDDED_MEDIA_PROCESSES = cpu
     _LEVELDB_INDEX_PROCESSES = cpu
     _DISK_PROCESSES = dsk
@@ -16929,6 +16931,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._view_is_recursive = False
         self._view_folder_recursive = False
         self._set_file_model(new_model)
+        # the tick rebuild this click started (and that the model swap just
+        # cancelled) left "0 items  (listing…)" above the table
+        self.table_status_label.setText(f"{len(batch):,} items")
         n = len(entries)
         self.status_bar.showMessage(
             f"Bookmarks: {group_name}  —  {n:,} entr{'y' if n == 1 else 'ies'}")
@@ -19308,6 +19313,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         _stop(getattr(self, '_thumb_worker', None), method='stop')
         _stop(getattr(self, '_media_page_prefetch_worker', None), method='stop')
         _stop(getattr(self, '_art_media_thumb_worker', None), method='stop')
+        try:
+            import video_decode
+            video_decode.shutdown()      # its worker processes (B-86)
+        except Exception:
+            pass
         self._timeline_stop_worker()
         _stop(getattr(self, 'ex_worker', None), method='cancel')
         _stop(getattr(self, '_sql_preview_worker', None), method='requestInterruption')

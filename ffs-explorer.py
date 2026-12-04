@@ -135,6 +135,7 @@ from PySide6.QtCore import (Qt, QThread, Signal, QSortFilterProxyModel, QIdentit
 from PySide6.QtCore import QSettings as _QSettings
 from file_table import fields_of as _ft_fields_of, any_set as _ft_any_set, ZipPaths as _ft_ZipPaths
 from file_table import count_flag as _ft_count_flag
+import file_table
 startup_log.step('Qt and app modules loaded')
 
 FRAME_BUDGET_SECS = 0.016   # max seconds per UI batch — keeps the interface responsive at 60 fps while the tree builds
@@ -352,6 +353,8 @@ def _apply_worker_processes(n: int | None = None, disk: int | None = None) -> in
     jp2_decode.PROCESSES = cpu                     # JPEG 2000 decoding: CPU-heavy
     import video_decode
     video_decode.PROCESSES = cpu                   # video thumbnails: CPU-heavy (B-86)
+    import thumb_decode
+    thumb_decode.PROCESSES = cpu                   # all thumbnails (F-177): CPU-heavy
     _EMBEDDED_MEDIA_PROCESSES = cpu
     _LEVELDB_INDEX_PROCESSES = cpu
     _DISK_PROCESSES = dsk
@@ -2491,6 +2494,23 @@ class ZipMetadataWorker(QThread):
             _recover_nested_records(self.case_dir, ui_metadata, self.zip_path, adapter)
             self._ui_extras['nested_archives'] = _read_nested_archives(self.case_dir)
             self._ui_extras['embedded_media'] = _read_embedded_media(self.case_dir)
+            # and what injecting them adds, worked out here too, so the
+            # window only applies it (B-93, B-98: ~2 s of frozen window)
+            try:
+                nested = _nested_inject_plan(self._ui_extras['nested_archives'], ui_metadata)
+                self._ui_extras['nested_plan'] = nested
+                read = self._ui_extras['embedded_media']
+                if read is not None and read[0] and not _embedded_names_outdated(read[0]):
+                    nested_meta = nested['meta'] if nested else {}
+
+                    def meta_of(p):
+                        m = nested_meta.get(p)
+                        return m if m is not None else ui_metadata.get(p)
+                    self._ui_extras['embedded_plan'] = _embedded_inject_plan(
+                        read[0], read[1], meta_of, ui_metadata)
+            except Exception:
+                self._ui_extras.pop('nested_plan', None)
+                self._ui_extras.pop('embedded_plan', None)
 
     def _try_load_from_snapshot(self, first_load: bool = False) -> bool:
         """Fast re-open: restore the previous load's full result from casecache.db.
@@ -3575,6 +3595,26 @@ class _LazyRows:
         return map(self.row, self.ids)
 
 
+class _PathCells:
+    """A row's cells as LazySelectionModel._cheap_row gives them: a column
+    with a path function (_path_cols) is worked out from the path, any
+    other one from the built row (built then, and kept). Read by
+    _filter_predicate and the sort keys like a list of cells."""
+    __slots__ = ('model', 'i', 'path')
+
+    def __init__(self, model, i, path):
+        self.model, self.i, self.path = model, i, path
+
+    def __len__(self):
+        return len(self.model._headers)
+
+    def __getitem__(self, c):
+        fn = self.model._path_cols.get(c)
+        if fn is not None:
+            return fn(self.path)
+        return self.model._row(self.i)[0][c]
+
+
 class _PathsOf:
     """The paths of a list of row numbers, in order (FileTableModel's
     _path_list, for row_of_path), without a second list of strings."""
@@ -3688,9 +3728,15 @@ class LazySelectionModel(FileTableModel):
     flags_done = Signal()       # the media flags are in (_start_flags)
 
     def __init__(self, headers, build_row, is_folder, parent=None, *,
-                 path_type=None, path_size=None, path_text=None):
+                 path_type=None, path_size=None, path_text=None,
+                 path_cols=None, path_count=None):
         super().__init__(headers, parent)
         self._path_text = path_text or {}    # heading -> its cell from the path alone
+        # column index -> its cell from the path alone, and the row's file
+        # count (-1 for a file): filter, sort and the date range read
+        # these (_cheap_row) and build a row only for any other column
+        self._path_cols = path_cols or {}
+        self._path_count = path_count
         self.working = False
         self._build_row = build_row
         self._is_folder = is_folder
@@ -3719,6 +3765,22 @@ class LazySelectionModel(FileTableModel):
         if r is None:
             r = self._built[i] = self._build_row(self._paths[i])
         return r
+
+    def _cheap_row(self, i):
+        """Row number *i* as a filter or sort key reads it: the built row if
+        there is one, else (cells, path, file count) whose cells come from
+        the path (_PathCells), building the row only if a column with no
+        path function is read. Same values as the built row (F-177)."""
+        r = self._built[i]
+        if r is not None or not self._path_cols or self._path_count is None:
+            return r if r is not None else self._row(i)
+        path = self._paths[i]
+        return (_PathCells(self, i, path), path, self._path_count(path))
+
+    def _cheap_rows_of(self, ids) -> list:
+        if not self._path_cols or self._path_count is None:
+            return self._rows_of(ids)
+        return list(map(self._cheap_row, ids))
 
     def _rows_of(self, ids) -> list:
         """The rows of *ids*, in order: one C-level pass over the built
@@ -3815,7 +3877,7 @@ class LazySelectionModel(FileTableModel):
         else:
             row_ok, trivial = None, True
         isf, sf, sd, paths = self._is_folder, self._show_files, self._show_folders, self._paths
-        rows_of = self._rows_of
+        rows_of = self._cheap_rows_of
         # a sort key from the path alone, where there is one: no row built
         path_key = None
         if steps and self._sort_col > 0:
@@ -3849,7 +3911,7 @@ class LazySelectionModel(FileTableModel):
                         ids, [(lambda i: path_key(paths[i]), steps[0][1])], sort_progress)
                 else:
                     order = yield from _sorted_order_in_slices(
-                        _LazyRows(ids, self._row), steps, sort_progress)
+                        _LazyRows(ids, self._cheap_row), steps, sort_progress)
                 if row_ok is not None or not (sf and sd):
                     self.work_progress.emit('Filtering', 0, n_ids)
                 out = []
@@ -3987,8 +4049,30 @@ class LazySelectionModel(FileTableModel):
             col = self._headers.index(header)
         except ValueError:
             return []
-        return sorted({c for r in self._all_rows
+        return sorted({c for r in _LazyRows(self._ids, self._cheap_row)
                        if col < len(r[0]) and (c := r[0][col])})
+
+    def date_range_steps(self, col: int):
+        """Generator for _run_in_slices: the (oldest, newest) 'YYYY-MM-DD'
+        of column *col* over the shown rows (all rows if none are shown),
+        or None; cells from the path where it can (_cheap_row), so a big
+        selection builds no rows (B-98: the date filter's autofill built
+        every row on the window thread, 15 s)."""
+        ids = self._vis or self._ids
+        lo = hi = None
+        for a in range(0, len(ids), _SLICE):
+            for r in map(self._cheap_row, ids[a:a + _SLICE]):
+                cells = r[0]
+                if col < len(cells):
+                    v = cells[col]
+                    if v and v[:1].isdigit():
+                        d = v[:10]
+                        if lo is None or d < lo:
+                            lo = d
+                        if hi is None or d > hi:
+                            hi = d
+            yield
+        return (lo, hi) if lo is not None else None
 
 
 class BookmarkSplitColorDelegate(QStyledItemDelegate):
@@ -9283,6 +9367,124 @@ def _disambiguated_names(container_hits: list, base_of) -> list[str]:
     return out
 
 
+def _set_metadata_many(metadata, items: dict, not_stored=None) -> None:
+    """metadata.update(items): in one step on a FileList (add_new), with
+    the keys not in its table worked out beforehand when given."""
+    add_new = getattr(metadata, 'add_new', None)
+    if add_new is not None:
+        add_new(items, not_stored)
+    else:
+        metadata.update(items)
+
+
+def _nested_inject_plan(archives, metadata=None) -> dict | None:
+    """What _inject_nested_archives adds, worked out without touching the
+    window's state (Qt-free; ZipMetadataWorker makes it at case open, B-93):
+    the archive map, each archive's children, their metadata and types, and
+    the child paths the file table doesn't hold (for _set_metadata_many)."""
+    if archives is None:
+        return None
+    archive_map, folders, meta, overrides, virtual = {}, [], {}, {}, set()
+    for ui_path, stored_path, entries, rows in archives:
+        archive_map[ui_path] = {'stored_path': stored_path, 'entries': entries}
+        children = []
+        for vpath, m, ft in rows:
+            virtual.add(vpath)
+            children.append(vpath)
+            meta[vpath] = m
+            if ft != 'Other':
+                overrides[vpath] = ft
+        folders.append((ui_path, children))
+    return {'archive_map': archive_map, 'folders': folders, 'meta': meta,
+            'overrides': overrides, 'virtual': frozenset(virtual),
+            'not_stored': file_table.stored_keys_absent(metadata, meta)
+            if metadata is not None else None}
+
+
+def _embedded_names_outdated(hits) -> bool:
+    """Whether any live SQLite hit is saved under an older name
+    (_inject_embedded_media renames them, on the window). Changes nothing."""
+    import embedded_media_scan as _ems
+    for h in hits:
+        if h['source_kind'] == 'sqlite' and not h['recovered']:
+            new = _ems.live_sqlite_display_name(
+                h['source_ui_path'], h['location'], os.path.splitext(h['display_name'])[1])
+            if new and new != h['display_name']:
+                return True
+    return False
+
+
+def _embedded_inject_plan(hits, cache_sources, meta_of, metadata=None) -> dict:
+    """What _inject_embedded_media adds for *hits* (names already current),
+    worked out without touching the window's state (Qt-free; made by
+    ZipMetadataWorker at case open, B-98): each container's children and
+    their metadata, the containers' new sizes, the fallback types, and the
+    paths the file table doesn't hold. meta_of(path) gives a container's
+    metadata as the window has it after the nested-archive injection."""
+    by_container: dict[str, list] = {}
+    for h in hits:
+        by_container.setdefault(h['source_ui_path'], []).append(h)
+    meta, overrides, folders = {}, {}, []
+    containers, cache_children, virtual = set(), set(), set()
+    for container, container_hits in by_container.items():
+        container_meta = meta_of(container) or {}
+        children = []
+        total_size = 0
+        names = _disambiguated_names(container_hits, lambda h: h['display_name'])
+        for h, name in zip(container_hits, names):
+            vpath = f"{container}/{name}"
+            virtual.add(vpath)
+            children.append(vpath)
+            total_size += h['byte_length']
+            child = {
+                'size':                    h['byte_length'],
+                '_display_name':           name,
+                '_embedded_media_source':  h['extracted_path'],
+                'mtime':                   None,
+                '_em_container':           container,
+                '_em_kind':                h['source_kind'],
+                '_em_location':            h.get('location') or '',
+                '_em_recovered':           bool(h.get('recovered')),
+                '_em_partial':             (', PARTIAL ' in (h.get('recovery_source') or '')
+                                            or '-carved-partial' in (h.get('display_name') or '')),
+            }
+            if h.get('notes'):
+                child['notes'] = h['notes']
+            if h['source_kind'] == 'cache':
+                # A Simple Cache record holds exactly one cached response,
+                # so the record file's own times ARE this media's times
+                # (owner decision, 2026-10-22): every time field the
+                # archive format provides is passed through unchanged —
+                # all four on GrayKey, mtime only on Cellebrite Android.
+                # Never done for database/plist hits, whose container
+                # times describe the whole container, not one item.
+                for key, value in container_meta.items():
+                    if key.endswith('time'):
+                        child[key] = value
+                child['source_url'] = (cache_sources.get(container) or {}).get('url') or ''
+                child['_cache_record'] = container
+                cache_children.add(vpath)
+            meta[vpath] = child
+            # Typed from the bytes the sweep classified, as a fallback
+            # for a name whose extension says nothing (setdefault).
+            overrides.setdefault(vpath, 'Video' if h['media_kind'] == 'video' else 'Picture')
+        folders.append((container, children))
+        containers.add(container)
+        # _folder_total_size() is a precomputed-at-metadata-parse-time
+        # cache with no notion of a synthetic folder like this one —
+        # same reason _classify_entry/_build_entry_cols special-case
+        # this container, mirroring the LevelDB precedent ("the
+        # precomputed sum of all real record values") rather than the
+        # container's own real on-disk file size.
+        meta[container] = {**container_meta, 'size': total_size}
+    return {'folders': folders, 'meta': meta, 'overrides': overrides,
+            'containers': frozenset(containers), 'virtual': frozenset(virtual),
+            'cache_children': frozenset(cache_children),
+            'meta_keys': _meta_col_keys_for({p: meta[p] for p in virtual}),
+            'not_stored': file_table.stored_keys_absent(metadata, meta)
+            if metadata is not None else None}
+
+
 class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearchMixin, ArtifactViewerMixin, TimelineViewerMixin, SqliteViewerMixin, SegbViewerMixin, LevelDbViewerMixin, TimestampDisplayMixin):  # type: ignore[reportIncompatibleMethodOverride]
     # _header_tier_counts' result for the open case, once the background
     # count finishes (an open Process Case dialog listens for it).
@@ -11192,9 +11394,36 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
     def _on_date_filter_toggled(self, on: bool):
         self._set_date_filter_enabled(on)
+        self._date_autofill_gen = getattr(self, '_date_autofill_gen', 0) + 1
+        if on and isinstance(self.file_model, LazySelectionModel):
+            # a big selection: the range is found in slices (no rows
+            # built), then the filter applied with it (B-98)
+            self._autofill_date_range_then_filter()
+            return
         if on:
             self._autofill_date_range()
         self._apply_filter()
+
+    def _autofill_date_range_then_filter(self) -> None:
+        model = self.file_model
+        header = self.filter_date_combo.currentText()
+        if header not in model._headers or getattr(self, '_file_listing', False):
+            self._apply_filter()
+            return
+        gen = self._date_autofill_gen
+        n = len(model._vis or model._ids)
+        if n > 10 * _SLICE:
+            self.table_status_label.setText(f"Finding the dates of {n:,} items…")
+
+        def alive():
+            return (gen == self._date_autofill_gen and model is self.file_model
+                    and self.filter_date_enable.isChecked())
+
+        def done(rng):
+            if rng:
+                self._set_date_range(*rng)
+            self._apply_filter()
+        _run_in_slices(model.date_range_steps(model._headers.index(header)), alive, done)
 
     def _apply_filter_if_date_enabled(self):
         if self.filter_date_enable.isChecked():
@@ -12320,8 +12549,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         guess."""
         if not self._adapter:
             return ''
+        # container_parents once per adapter and folder map, not per row
+        key = (id(self._adapter), id(self.folder_map), self.zip_path)
+        kept = getattr(self, '_app_parents_kept', None)
+        if kept is None or kept[0] != key:
+            kept = self._app_parents_kept = (key, self._adapter.container_parents(self.folder_map))
         return self._adapter.bundle_id_for_path(
-            path, self.guid_to_bundle, self.folder_map) or ''
+            path, self.guid_to_bundle, self.folder_map, parents=kept[1]) or ''
 
     def _count_files_recursive(self, folder_path: str, visited: set | None = None) -> int:
         """Return the total number of files under folder_path (recursive, no double-counting)."""
@@ -12813,10 +13047,46 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 return file_size(path)
             return self._entry_display_size(path, True, metadata.get(path, {}))
 
+        def name_cell(path):
+            seg = path.rsplit('/', 1)[-1]
+            if path in self._nested_virtual_paths:
+                seg = metadata.get(path, {}).get('_display_name') or seg
+            return self._display_name(seg)
+
+        # F-177: each core column's cell from the path alone, the same text
+        # _build_entry_cols writes (the headers start with file_headers:
+        # Name, the time columns, Type, Size, Files, App, Path), so a filter,
+        # sort or date range over a big selection reads these, not built rows
+        path_cols = {0: name_cell}
+        format_ts = self.format_ts
+        get_value = getattr(metadata, 'get_value',
+                            lambda p, k, d=None: (metadata.get(p) or {}).get(k, d))
+        for n, (_h, key) in enumerate(self._time_cols, start=1):
+            def time_cell(path, key=key):
+                v = get_value(path, key)
+                if key == 'mtime' and not v:
+                    local = get_value(path, 'mtime_local')
+                    if local:
+                        return local
+                return format_ts(v)
+            path_cols[n] = time_cell
+        base = 1 + len(self._time_cols)
+        path_cols[base] = lambda p: path_type(p, is_folder(p))
+        path_cols[base + 1] = lambda p: f"{path_size(p):,}"
+        path_cols[base + 2] = lambda p: (f"{self._count_files_recursive(p):,}"
+                                         if is_folder(p) else "")
+        path_cols[base + 3] = self._app_for_path
+        path_cols[base + 4] = self._display_path
+        if headers[:base + 5] != self.file_headers[:base + 5] or len(self.file_headers) != base + 5:
+            path_cols = {}      # not the layout above: build rows, never a wrong cell
+
+        def path_count(path):
+            return self._count_files_recursive(path) if is_folder(path) else -1
+
         return LazySelectionModel(
             headers, build, is_folder, path_type=path_type, path_size=path_size,
-            path_text={'Name': lambda p: self._display_name(p.rsplit('/', 1)[-1]),
-                       'Path': self._display_path})
+            path_text={'Name': name_cell, 'Path': self._display_path},
+            path_cols=path_cols, path_count=path_count)
 
     def _rebuild_file_view_from_checked(self, preserve_filter: bool = False, select_path: str | None = None):
         """The File Browser's view of every ticked folder's files plus the
@@ -13921,6 +14191,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Read on the worker; used once by the _inject_* calls below.
         self._prefetched_nested_archives = extras.get('nested_archives')
         self._prefetched_embedded_media = extras.get('embedded_media')
+        self._prefetched_nested_plan = extras.get('nested_plan')
+        self._prefetched_embedded_plan = extras.get('embedded_plan')
         self.full_metadata = data
         self.folder_map = folder_map
         # parsed LevelDB folders from the snapshot (None: work them out)
@@ -14026,6 +14298,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._inject_embedded_media()
         # Never left for a later re-inject (after Process Case) to pick up.
         self._prefetched_nested_archives = self._prefetched_embedded_media = None
+        self._prefetched_nested_plan = self._prefetched_embedded_plan = None
         # The tree is built once the case-open jobs are done
         # (_build_tree_when_case_ready, after _start_case_meta_load below).
         # Fetch device label and populate device_info after archive is loaded.
@@ -14767,34 +15040,28 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if not self._case_dir:
             return
         prefetched = self.__dict__.pop('_prefetched_nested_archives', None)
-        archives = (prefetched if prefetched is not None
-                    else _read_nested_archives(self._case_dir))
-        if archives is None:
+        plan = self.__dict__.pop('_prefetched_nested_plan', None) if prefetched is not None else None
+        if plan is None:
+            archives = (prefetched if prefetched is not None
+                        else _read_nested_archives(self._case_dir))
+            plan = _nested_inject_plan(archives, self.full_metadata)
+        if plan is None:
             return
 
         # Reset all virtual state before rebuilding.
         self._nested_local_counts = {}
-        self._nested_archive_map    = {}
+        self._nested_archive_map    = plan['archive_map']
         self._nested_virtual_paths  = frozenset()
         self._nested_virtual_folders = frozenset()
-        virtual_paths = set()
-        for ui_path, stored_path, entries, rows in archives:
-            self._nested_archive_map[ui_path] = {
-                'stored_path': stored_path,
-                'entries':     entries,
-            }
-            children = []
-            for vpath, meta, ft in rows:
-                virtual_paths.add(vpath)
-                children.append(vpath)
-                self.full_metadata[vpath] = meta
-                if ft != 'Other':
-                    self._header_type_overrides[vpath] = ft
+        # one step, the file-table lookups done beforehand (B-93)
+        _set_metadata_many(self.full_metadata, plan['meta'], plan['not_stored'])
+        self._header_type_overrides.update(plan['overrides'])
+        for ui_path, children in plan['folders']:
             # Register archive as a navigable folder with its entries as children.
             self.folder_map[ui_path] = children
             self._auto_tick_new_tree_entries(ui_path, children)
 
-        self._nested_virtual_paths = frozenset(virtual_paths)
+        self._nested_virtual_paths = plan['virtual']
 
     def _inject_embedded_media(self):
         """Inject recorded embedded-media hits (see app/embedded_media_scan.py
@@ -14825,17 +15092,47 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if not self._case_dir:
             return
         prefetched = self.__dict__.pop('_prefetched_embedded_media', None)
-        read = prefetched if prefetched is not None else _read_embedded_media(self._case_dir)
-        if read is None:
-            return
-        hits, cache_sources = read
-        if not hits:
-            return
+        plan = self.__dict__.pop('_prefetched_embedded_plan', None) if prefetched is not None else None
+        # made at case open from the snapshot's metadata: not valid for a
+        # container whose metadata the LevelDB rescan has changed since
+        if plan is not None and any(c in self._leveldb_folder_map for c in plan['containers']):
+            plan = None
+        if plan is None:
+            read = prefetched if prefetched is not None else _read_embedded_media(self._case_dir)
+            if read is None:
+                return
+            hits, cache_sources = read
+            if not hits:
+                return
+            self._rename_outdated_embedded_media(hits)
+            plan = _embedded_inject_plan(hits, cache_sources, self.full_metadata.get,
+                                         self.full_metadata)
 
-        # Live SQLite hits saved under an older name get
-        # '<db>-<table>-<column>-<rowid>' (2026-10-23), once; anything
-        # keyed by their path (bookmarks, Not Relevant, seen, cached
-        # thumbnails/EXIF) is moved to the new path in the same step.
+        # one step, the file-table lookups done beforehand (B-98)
+        _set_metadata_many(self.full_metadata, plan['meta'], plan['not_stored'])
+        overrides = self._header_type_overrides
+        for vpath, ft in plan['overrides'].items():
+            overrides.setdefault(vpath, ft)
+        for container, children in plan['folders']:
+            self.folder_map[container] = children
+            self._auto_tick_new_tree_entries(container, children)
+
+        self._embedded_media_containers = plan['containers']
+        self._nested_virtual_paths = self._nested_virtual_paths | plan['virtual']
+        self._cache_media_children = plan['cache_children']
+        # Only the entries injected here can add a column (e.g. a cache
+        # record's "Source URL"): checking them, not all 830k entries again,
+        # was a 0.55-1.2 s window freeze at every IOS17 open (2026-11-03).
+        have = set(getattr(self, '_meta_col_keys', ()) or ())
+        have.update(plan['meta_keys'])
+        self._meta_col_keys = tuple(k for k in _META_COL_HEADERS if k in have)
+
+    def _rename_outdated_embedded_media(self, hits) -> None:
+        """Live SQLite hits saved under an older name get
+        '<db>-<table>-<column>-<rowid>' (2026-10-23), once; anything keyed
+        by their path (bookmarks, Not Relevant, seen, cached
+        thumbnails/EXIF) is moved to the new path in the same step. Changes
+        *hits* in place."""
         import embedded_media_scan as _ems
         renamed = []
         for h in hits:
@@ -14846,88 +15143,19 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                     h['_old_display_name'] = h['display_name']
                     h['display_name'] = new
                     renamed.append(h)
-
+        if not renamed:
+            return
         by_container: dict[str, list] = {}
         for h in hits:
             by_container.setdefault(h['source_ui_path'], []).append(h)
-        if renamed:
-            moves = {}
-            for container, container_hits in by_container.items():
-                old = _disambiguated_names(container_hits, lambda h: h.get('_old_display_name') or h['display_name'])
-                new = _disambiguated_names(container_hits, lambda h: h['display_name'])
-                for a, b in zip(old, new):
-                    if a != b:
-                        moves[f"{container}/{a}"] = f"{container}/{b}"
-            self._migrate_embedded_media_names(renamed, moves)
-
-        virtual_paths: set[str] = set()
-        containers: set[str] = set()
-        cache_children: set[str] = set()
+        moves = {}
         for container, container_hits in by_container.items():
-            container_meta = self.full_metadata.get(container) or {}
-            children = []
-            total_size = 0
-            names = _disambiguated_names(container_hits, lambda h: h['display_name'])
-            for h, name in zip(container_hits, names):
-                vpath = f"{container}/{name}"
-                virtual_paths.add(vpath)
-                children.append(vpath)
-                total_size += h['byte_length']
-                child = {
-                    'size':                    h['byte_length'],
-                    '_display_name':           name,
-                    '_embedded_media_source':  h['extracted_path'],
-                    'mtime':                   None,
-                    '_em_container':           container,
-                    '_em_kind':                h['source_kind'],
-                    '_em_location':            h.get('location') or '',
-                    '_em_recovered':           bool(h.get('recovered')),
-                    '_em_partial':             (', PARTIAL ' in (h.get('recovery_source') or '')
-                                                or '-carved-partial' in (h.get('display_name') or '')),
-                }
-                if h.get('notes'):
-                    child['notes'] = h['notes']
-                if h['source_kind'] == 'cache':
-                    # A Simple Cache record holds exactly one cached response,
-                    # so the record file's own times ARE this media's times
-                    # (owner decision, 2026-10-22): every time field the
-                    # archive format provides is passed through unchanged —
-                    # all four on GrayKey, mtime only on Cellebrite Android.
-                    # Never done for database/plist hits, whose container
-                    # times describe the whole container, not one item.
-                    for key, value in container_meta.items():
-                        if key.endswith('time'):
-                            child[key] = value
-                    child['source_url'] = (cache_sources.get(container) or {}).get('url') or ''
-                    child['_cache_record'] = container
-                    cache_children.add(vpath)
-                self.full_metadata[vpath] = child
-                # Typed from the bytes the sweep classified, as a fallback
-                # for a name whose extension says nothing.
-                self._header_type_overrides.setdefault(
-                    vpath, 'Video' if h['media_kind'] == 'video' else 'Picture')
-            self.folder_map[container] = children
-            self._auto_tick_new_tree_entries(container, children)
-            containers.add(container)
-            # _folder_total_size() is a precomputed-at-metadata-parse-time
-            # cache with no notion of a synthetic folder like this one —
-            # same reason _classify_entry/_build_entry_cols special-case
-            # this container below, mirroring the LevelDB precedent
-            # ("the precomputed sum of all real record values") rather
-            # than the container's own real on-disk file size, which
-            # would otherwise still be sitting in this same dict unrelated
-            # to what it now displays as a folder.
-            self.full_metadata.setdefault(container, {})['size'] = total_size
-
-        self._embedded_media_containers = frozenset(containers)
-        self._nested_virtual_paths = self._nested_virtual_paths | frozenset(virtual_paths)
-        self._cache_media_children = frozenset(cache_children)
-        # Only the entries injected here can add a column (e.g. a cache
-        # record's "Source URL"): checking them, not all 830k entries again,
-        # was a 0.55-1.2 s window freeze at every IOS17 open (2026-11-03).
-        have = set(getattr(self, '_meta_col_keys', ()) or ())
-        have.update(_meta_col_keys_for({p: self.full_metadata.get(p) for p in virtual_paths}))
-        self._meta_col_keys = tuple(k for k in _META_COL_HEADERS if k in have)
+            old = _disambiguated_names(container_hits, lambda h: h.get('_old_display_name') or h['display_name'])
+            new = _disambiguated_names(container_hits, lambda h: h['display_name'])
+            for a, b in zip(old, new):
+                if a != b:
+                    moves[f"{container}/{a}"] = f"{container}/{b}"
+        self._migrate_embedded_media_names(renamed, moves)
 
     def _add_report_link_actions(self, menu, paths: list) -> bool:
         """Add "🔗 Show in Artifact Report" to *menu* for every report row
@@ -19316,6 +19544,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         try:
             import video_decode
             video_decode.shutdown()      # its worker processes (B-86)
+            import thumb_decode
+            thumb_decode.shutdown()      # the thumbnail worker processes (F-177)
         except Exception:
             pass
         self._timeline_stop_worker()

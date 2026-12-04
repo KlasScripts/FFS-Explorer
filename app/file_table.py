@@ -511,6 +511,19 @@ class _Layered(MutableMapping):
         self.top[k] = v
         self.gone.discard(k)
 
+    def add_new(self, items: dict, not_stored=None) -> None:
+        """self.update(items) in one step. *not_stored*: the keys of *items*
+        that are not in the table, worked out beforehand (stored_keys_absent,
+        off the window thread); None looks each one up here. The per-key
+        lookup made the case-open injection of nested archives freeze the
+        window ~2 s (B-93)."""
+        if not_stored is None:
+            not_stored = stored_keys_absent(self, items)
+        self.top.update(items)
+        if self.gone:
+            self.gone.difference_update(items)
+        self._added.update(not_stored)
+
     def __delitem__(self, k):
         stored = not (k in self.gone) and self._locate(k) >= 0
         if k in self.top:
@@ -591,6 +604,15 @@ class _Layered(MutableMapping):
         return f'<{type(self).__name__} {len(self):,} from {os.path.basename(self.table.path)}>'
 
 
+def stored_keys_absent(mapping, keys) -> set | None:
+    """The *keys* a FileList/FolderMap's table does not hold (what
+    _Layered.add_new needs), or None for a plain dict."""
+    locate = getattr(mapping, '_locate', None)
+    if locate is None:
+        return None
+    return {k for k in keys if locate(k) < 0}
+
+
 class FileList(_Layered):
     """ui_metadata: path -> metadata dict."""
 
@@ -612,6 +634,22 @@ class FileList(_Layered):
         try:
             return self.table.value(i, 'size')
         except KeyError:
+            return default
+
+    def get_value(self, path, field, default=None):
+        """self.get(path, {}).get(field, default) without building the
+        whole entry dict (a File Browser sort on a time column reads one
+        field of every selected file, F-177)."""
+        if path in self.top:
+            return self.top[path].get(field, default)
+        if path in self.gone:
+            return default
+        i = self._locate(path)
+        if i < 0:
+            return default
+        try:
+            return self.table.value(i, field)
+        except (KeyError, ValueError):
             return default
 
     def _stored(self):

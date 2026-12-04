@@ -7,12 +7,16 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 
 import jp2_decode
 from itertools import batched
 
 import video_decode
+import thumb_decode
+from thumb_decode import (_jp2_to_qimage, _heif_to_qimage, _scale_thumb,  # noqa: F401
+                          _image_thumbnail)
 
 from contextlib import closing
 from zip_entry import ZipEntry
@@ -114,9 +118,6 @@ def _media_hide_seen_pref() -> bool:
 
 # ── Helper functions ──────────────────────────────────────────────────────────
 
-_heif_opener_registered = False
-
-
 def _load_qimage(data: bytes, ext: str = '') -> QImage | None:
     """Decode raw image bytes into a QImage — the one shared entry point
     both ThumbnailWorker and MediaFullViewDialog._build_image use, added
@@ -170,93 +171,6 @@ def _load_qimage(data: bytes, ext: str = '') -> QImage | None:
     if ext.lower() not in ('.heic', '.heif'):
         return None
     return _heif_to_qimage(data)
-
-
-def _jp2_to_qimage(data: bytes, max_side: int | None = None) -> QImage | None:
-    """A JPEG 2000 image, decoded in a worker process (jp2_decode): Qt
-    has no JPEG 2000 reader on Windows, and a damaged file that crashes
-    the decoder must not take the app with it. On every platform, so the
-    result is the same everywhere (macOS Qt would otherwise decode it here,
-    with Apple's reader). JPEG 2000 has no EXIF orientation to apply."""
-    out = jp2_decode.decode(data, max_side)
-    if out is None:
-        return None
-    mode, w, h, pixels = out
-    fmt = QImage.Format.Format_RGBA8888 if mode == 'RGBA' else QImage.Format.Format_RGB888
-    img = QImage(pixels, w, h, (4 if mode == 'RGBA' else 3) * w, fmt)
-    return img.copy()      # own its pixels (the bytes object goes away)
-
-
-def _heif_to_qimage(data: bytes, max_side: int | None = None) -> QImage | None:
-    """Decode HEIC/HEIF bytes via pillow_heif (Windows has no HEIC codec for
-    Qt), right way up, optionally shrunk so its longer side is *max_side*.
-
-    pillow_heif (1.x, the version bundled since at least v0.50.13) already
-    applies the file's rotation while decoding — it returns a portrait photo
-    as 3024x4032 — and records the original value in
-    info['original_orientation'] only for reference. An earlier version of
-    _load_qimage wrote that value back and ran exif_transpose, rotating
-    every rotated photo a second time: 73 of 137 IOS17 HEIC photos showed
-    sideways on Windows (checked against iOS's own PhotoData thumbnails;
-    137/137 right without the second rotation). Pinned by
-    tests/test_media_decode.py with a synthetic Orientation=6 HEIC."""
-    try:
-        import pillow_heif
-        global _heif_opener_registered
-        if not _heif_opener_registered:
-            pillow_heif.register_heif_opener()
-            _heif_opener_registered = True
-        from PIL import Image
-
-        pil_img = Image.open(io.BytesIO(data))
-        if max_side and max(pil_img.size) > max_side:
-            pil_img.thumbnail((max_side, max_side))
-        pil_img = pil_img.convert('RGB')
-        qimg = QImage(pil_img.tobytes('raw', 'RGB'), pil_img.width, pil_img.height,
-                      pil_img.width * 3, QImage.Format.Format_RGB888)
-        return qimg.copy()   # detach from the Python bytes object's own lifetime
-    except Exception:
-        return None
-
-
-def _scale_thumb(img: QImage, size: int) -> QImage:
-    return img.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio,
-                      Qt.TransformationMode.SmoothTransformation)
-
-
-def _image_thumbnail(data: bytes, ext: str, size: int) -> QImage | None:
-    """A *size*-box thumbnail of an image, from its own pixels (never an
-    embedded EXIF/HEIC preview, which can be stale after an edit), with
-    the same orientation rule as _load_qimage (ASSUMPTIONS.md A-64).
-
-    The decoder is asked for at most 2x the box (QImageReader.setScaledSize;
-    libjpeg then decodes at 1/2-1/8 scale) and the result smooth-scaled to
-    the box: 26-58 ms instead of 161-186 ms for a 12 MP JPEG, same size and
-    orientation. HEIC on Windows takes the pillow_heif route (full decode,
-    then shrunk before the Qt conversion). JPEG 2000 is decoded in a
-    worker process at a reduced resolution level (_jp2_to_qimage)."""
-    if jp2_decode.is_jpeg2000(data):
-        img = _jp2_to_qimage(data, max_side=2 * size)
-        return _scale_thumb(img, size) if img is not None else None
-    reader = QImageReader()
-    buf = QBuffer()
-    buf.setData(data)
-    buf.open(QIODevice.OpenModeFlag.ReadOnly)
-    reader.setDevice(buf)
-    reader.setAutoTransform(True)
-    src = reader.size()
-    if src.isValid() and max(src.width(), src.height()) > 2 * size:
-        f = (2 * size) / max(src.width(), src.height())
-        reader.setScaledSize(QSize(max(1, round(src.width() * f)),
-                                   max(1, round(src.height() * f))))
-    img = reader.read()
-    if img.isNull():
-        if ext.lower() not in ('.heic', '.heif'):
-            return None
-        img = _heif_to_qimage(data, max_side=2 * size)
-        if img is None:
-            return None
-    return _scale_thumb(img, size)
 
 
 def _video_thumbnail(where, size: int, stopped=lambda: False) -> QImage | None:
@@ -1241,12 +1155,15 @@ class ThumbnailWorker(QThread):
     """Loads thumbnails from the cache DB or the ZIP, emits (ui_path, QImage).
 
     Cache hits are served from casecache.db's thumbnails table in this
-    thread. Misses are read and decoded on a small pool
-    (_THUMB_DECODE_THREADS): the decoders (Qt's image readers, libheif,
-    PyAV) do their work outside the GIL, so 4 threads made 87 IOS17
-    thumbnails in 0.78 s instead of 1.51 s. All SQLite access stays on this
-    thread. Videos are decoded in worker processes and read lazily
-    (_video_thumbnail, video_decode), never whole."""
+    thread. Misses are read, decoded, shrunk and JPEG-encoded in worker
+    processes (thumb_decode, F-177): this thread only hands each file over
+    (by its offset in the archive, never read here) and turns the finished
+    pixels into a QImage, so a page of pictures or videos decoding never
+    holds Python's lock against the window (B-86, B-98). Stopping cancels
+    the files not started. All SQLite access stays on this thread. If the
+    worker processes can't decode (thumb_decode.available()), the files are
+    decoded on a small pool of threads here (_THUMB_DECODE_THREADS), as
+    before."""
     thumbnail_ready = Signal(str, object)   # ui_path, QImage
     thumbnail_failed = Signal(str, str)     # ui_path, why there is no thumbnail (shown in the tile)
     finished_all    = Signal()
@@ -1362,6 +1279,138 @@ class ThumbnailWorker(QThread):
         img = _image_thumbnail(data, ext, size)
         return img, (None if img is not None else self.WHY_UNDECODABLE)
 
+    def _cached_blobs(self, db, batch) -> dict:
+        cached = {}
+        if db is not None:
+            placeholders = ','.join('?' * len(batch))
+            try:
+                for r in db.execute(
+                    f'SELECT ui_path, file_size, data FROM thumbnails '
+                    f'WHERE thumb_size=? AND ui_path IN ({placeholders})',
+                    (self.thumb_size, *batch)
+                ):
+                    cached[(r[0], r[1])] = r[2]
+            except sqlite3.Error:
+                pass
+        return cached
+
+    def _misses(self, batch, view, db):
+        """Emit the batch's cached thumbnails and unreadable files; yield
+        (ui_path, file_size, ext, entry, real_path) for the rest."""
+        cached = self._cached_blobs(db, batch)
+        for ui_path in batch:
+            loc = self._locate(ui_path, view)
+            if loc is None:
+                self.thumbnail_failed.emit(ui_path, self.WHY_UNREADABLE)
+                continue
+            physical, file_size, entry, real_path = loc
+            ext = os.path.splitext(physical)[1].lower()
+            blob = cached.get((ui_path, file_size))
+            if blob:
+                img = QImage()
+                if img.loadFromData(blob):
+                    self.thumbnail_ready.emit(ui_path, img)
+                    continue
+            yield ui_path, file_size, ext, entry, real_path
+
+    def _where(self, entry, real_path):
+        """How a worker process reads the file: by offset in the archive
+        (stored entries, which is every file of a main FFS archive), whole
+        bytes for a compressed one, or a local file. None: unreadable."""
+        if real_path is not None:
+            return ('file', real_path)
+        if entry is None:
+            return None
+        if entry.is_stored:
+            return ('slice', self.zip_path, entry.data_offset, entry.file_size)
+        return ('bytes', entry.read())
+
+    def _run_in_processes(self, view, db, pending, flush, n_batch) -> bool:
+        """Misses made in thumb_decode's worker processes. False if stopped."""
+        for batch in batched(list(self.items), n_batch):
+            if self._stop:
+                return False
+            futures = {}
+            for ui_path, file_size, ext, entry, real_path in self._misses(batch, view, db):
+                if real_path is None and entry is not None and entry.file_size == 0:
+                    self.thumbnail_failed.emit(ui_path, self.WHY_EMPTY)
+                    continue
+                try:
+                    where = self._where(entry, real_path)
+                except Exception:
+                    where = None
+                fut = thumb_decode.submit(where, ext, self.thumb_size, db is not None) \
+                    if where is not None else None
+                if fut is None:
+                    self.thumbnail_failed.emit(ui_path, self.WHY_UNREADABLE)
+                    continue
+                futures[fut] = (ui_path, file_size)
+            running_since: dict = {}
+            while futures:
+                if self._stop:
+                    for f in futures:
+                        f.cancel()
+                    return False
+                done, _ = wait(futures, timeout=0.2, return_when=FIRST_COMPLETED)
+                now = time.monotonic()
+                for f in futures:
+                    if f not in done and f.running():
+                        running_since.setdefault(f, now)
+                if not done and thumb_decode.stuck(running_since, now):
+                    thumb_decode.drop_pool(kill=True)   # the rest fail as broken
+                for fut in done:
+                    ui_path, file_size = futures.pop(fut)
+                    running_since.pop(fut, None)
+                    img, why, jpeg = thumb_decode.unpack(thumb_decode.outcome(fut))
+                    if img is None:
+                        self.thumbnail_failed.emit(ui_path, why or self.WHY_UNDECODABLE)
+                        continue
+                    self.thumbnail_ready.emit(ui_path, img)
+                    if db is not None and jpeg:
+                        pending.append((ui_path, file_size, self.thumb_size, jpeg))
+                        if len(pending) >= _THUMB_BATCH_COMMIT:
+                            flush()
+        return True
+
+    def _run_in_threads(self, view, db, pending, flush, n_batch) -> bool:
+        """Misses decoded on threads of this process (thumb_decode
+        unavailable). False if stopped."""
+        # JPEG 2000 decodes in worker processes (jp2_decode): these
+        # threads only wait for them, one per worker, so several decode
+        # at once without holding up the other pictures
+        jp2_pool = ThreadPoolExecutor(max_workers=max(1, jp2_decode.PROCESSES),
+                                      thread_name_prefix='ffs-thumb-jp2')
+        with jp2_pool, ThreadPoolExecutor(max_workers=_THUMB_DECODE_THREADS,
+                                          thread_name_prefix='ffs-thumb') as pool:
+            for batch in batched(list(self.items), n_batch):
+                if self._stop:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    jp2_pool.shutdown(wait=False, cancel_futures=True)
+                    return False
+                futures = {}
+                for ui_path, file_size, ext, entry, real_path in self._misses(batch, view, db):
+                    target = jp2_pool if ext in jp2_decode.EXTENSIONS else pool
+                    fut = target.submit(self._decode, ext, entry, real_path)
+                    futures[fut] = (ui_path, file_size)
+                for fut in as_completed(futures):
+                    if self._stop:
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        jp2_pool.shutdown(wait=False, cancel_futures=True)
+                        return False
+                    ui_path, file_size = futures[fut]
+                    img, why = fut.result()
+                    if img is None:
+                        self.thumbnail_failed.emit(ui_path, why or self.WHY_UNDECODABLE)
+                        continue
+                    self.thumbnail_ready.emit(ui_path, img)
+                    if db is not None:
+                        jpeg = self._encode_jpeg(img)
+                        if jpeg:
+                            pending.append((ui_path, file_size, self.thumb_size, jpeg))
+                            if len(pending) >= _THUMB_BATCH_COMMIT:
+                                flush()
+        return True
+
     def run(self):
         use_cache = bool(self.cache_dir)
         db = _open_cache_db(self.cache_dir) if use_cache else None
@@ -1398,66 +1447,11 @@ class ThumbnailWorker(QThread):
                         pass
                     pending.clear()
 
-            # JPEG 2000 decodes in worker processes (jp2_decode): these
-            # threads only wait for them, one per worker, so several decode
-            # at once without holding up the other pictures
-            jp2_pool = ThreadPoolExecutor(max_workers=max(1, jp2_decode.PROCESSES),
-                                          thread_name_prefix='ffs-thumb-jp2')
-            with jp2_pool, ThreadPoolExecutor(max_workers=_THUMB_DECODE_THREADS,
-                                              thread_name_prefix='ffs-thumb') as pool:
-                for batch in batched(list(self.items), _DB_BATCH):
-                    if self._stop:
-                        pool.shutdown(wait=False, cancel_futures=True)
-                        jp2_pool.shutdown(wait=False, cancel_futures=True)
-                        return
-                    cached = {}
-                    if db is not None:
-                        placeholders = ','.join('?' * len(batch))
-                        try:
-                            for r in db.execute(
-                                f'SELECT ui_path, file_size, data FROM thumbnails '
-                                f'WHERE thumb_size=? AND ui_path IN ({placeholders})',
-                                (self.thumb_size, *batch)
-                            ):
-                                cached[(r[0], r[1])] = r[2]
-                        except sqlite3.Error:
-                            pass
-
-                    futures = {}
-                    for ui_path in batch:
-                        loc = self._locate(ui_path, _view)
-                        if loc is None:
-                            self.thumbnail_failed.emit(ui_path, self.WHY_UNREADABLE)
-                            continue
-                        physical, file_size, entry, real_path = loc
-                        ext = os.path.splitext(physical)[1].lower()
-                        blob = cached.get((ui_path, file_size))
-                        if blob:
-                            img = QImage()
-                            if img.loadFromData(blob):
-                                self.thumbnail_ready.emit(ui_path, img)
-                                continue
-                        target = jp2_pool if ext in jp2_decode.EXTENSIONS else pool
-                        fut = target.submit(self._decode, ext, entry, real_path)
-                        futures[fut] = (ui_path, file_size)
-
-                    for fut in as_completed(futures):
-                        if self._stop:
-                            pool.shutdown(wait=False, cancel_futures=True)
-                            jp2_pool.shutdown(wait=False, cancel_futures=True)
-                            return
-                        ui_path, file_size = futures[fut]
-                        img, why = fut.result()
-                        if img is None:
-                            self.thumbnail_failed.emit(ui_path, why or self.WHY_UNDECODABLE)
-                            continue
-                        self.thumbnail_ready.emit(ui_path, img)
-                        if db is not None:
-                            jpeg = self._encode_jpeg(img)
-                            if jpeg:
-                                pending.append((ui_path, file_size, self.thumb_size, jpeg))
-                                if len(pending) >= _THUMB_BATCH_COMMIT:
-                                    _flush()
+            if thumb_decode.available():
+                if not self._run_in_processes(_view, db, pending, _flush, _DB_BATCH):
+                    return
+            elif not self._run_in_threads(_view, db, pending, _flush, _DB_BATCH):
+                return
             _flush()
         finally:
             if db is not None:

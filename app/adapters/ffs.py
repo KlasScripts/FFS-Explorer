@@ -865,12 +865,16 @@ class FfsAdapter:
             return name
         return guid_map.get(name)
 
-    def bundle_id_for_path(self, path: str, guid_map: dict, folder_map: dict | None = None) -> str | None:
+    def bundle_id_for_path(self, path: str, guid_map: dict, folder_map: dict | None = None,
+                           parents: tuple | None = None) -> str | None:
         """Resolve the owning app's bundle/package id for an arbitrary path
         that falls under one of container_parents(), or None if it doesn't.
         Pass folder_map when available — see container_parents()'s own
-        docstring for why a GrayKey-format Android archive needs it."""
-        for parent in self.container_parents(folder_map):
+        docstring for why a GrayKey-format Android archive needs it.
+        *parents*: container_parents(folder_map), when the caller kept it
+        (asked per row, the Android check's folder lookup made a date
+        filter over a big selection freeze the window, B-98)."""
+        for parent in (parents if parents is not None else self.container_parents(folder_map)):
             prefix = parent + '/'
             if path.startswith(prefix):
                 child_name = path[len(prefix):].split('/', 1)[0]

@@ -309,6 +309,47 @@ def test_a_stopped_worker_cancels_what_is_not_started(qt, tmp_path):
     assert 1 <= len(got) < len(files) and time.monotonic() - t < 30
 
 
+def test_a_crashing_file_does_not_mark_good_files_undecodable(qt, tmp_path, monkeypatch):
+    """One file kills its worker process: every file in flight in that pool
+    comes back broken. Only the file to blame may be labelled Can't decode."""
+    import os as _os
+    import media_viewer as mv
+    thumb_decode = qt
+    thumb_decode.PROCESSES = 3
+    data = _jpeg(1600, 1200)
+    names = [f'p{i}.jpg' for i in range(20)]
+    names.insert(7, 'crash.jpg')
+    zpath = str(tmp_path / 'crash.zip')
+    with zipfile.ZipFile(zpath, 'w', compression=zipfile.ZIP_STORED) as z:
+        for name in names:
+            z.writestr(name, data)
+    with zipfile.ZipFile(zpath) as z:
+        infos = {i.filename: i for i in z.infolist()}
+    crash_off = {}
+
+    class View:
+        def getinfo(self, name):
+            return infos[name]
+    real_submit = thumb_decode.submit
+
+    def submit(where, ext, size, with_jpeg=True):
+        if where[0] == 'slice' and where[2] == crash_off['at']:
+            return thumb_decode._get_pool().submit(_os._exit, 3)   # the decoder "crashes"
+        return real_submit(where, ext, size, with_jpeg)
+    monkeypatch.setattr(thumb_decode, 'submit', submit)
+    worker = mv.ThumbnailWorker(zpath, list(names), lambda p: p, 96,
+                                {n: i.file_size for n, i in infos.items()})
+    view = View()
+    crash_off['at'] = worker._locate('crash.jpg', view)[2].data_offset
+    got, failed = set(), {}
+    worker.thumbnail_ready.connect(lambda p, img: got.add(p))
+    worker.thumbnail_failed.connect(lambda p, why: failed.__setitem__(p, why))
+    worker._locate = (lambda orig: (lambda p, _v: orig(p, view)))(worker._locate)
+    worker.run()
+    assert failed == {'crash.jpg': mv.ThumbnailWorker.WHY_UNDECODABLE}
+    assert got == set(names) - {'crash.jpg'}
+
+
 def test_get_value_reads_one_field_as_get_does(tmp_path):
     meta = _file_list(tmp_path, 'gv.ffsfiles')
     meta['a/new.jpg'] = {'size': 1, 'mtime_local': '2020-01-01 10:00:00 (local)'}

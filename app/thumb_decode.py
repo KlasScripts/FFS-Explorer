@@ -307,6 +307,13 @@ def available() -> bool:
             drop_pool(pool, kill=True)
             break
     _available = ok
+    if not ok:
+        # the log line's code location says it: thumbnails fell back to threads
+        try:
+            import startup_log
+            startup_log.message('warning', 'thumbnail worker processes unavailable')
+        except Exception:
+            pass
     return ok
 
 
@@ -324,14 +331,30 @@ def submit(where, ext: str, size: int, with_jpeg: bool = True):
     return None
 
 
+BROKEN = ('broken',)   # the job's worker died, or its pool was ended: not the file's verdict
+
+
+def _drop_if_broken() -> None:
+    """Drop the current pool only if it is the broken one (another thumbnail
+    worker may already have started a healthy replacement)."""
+    with _lock:
+        pool = _pool
+    if pool is not None and getattr(pool, '_broken', False):
+        drop_pool(pool)
+
+
 def outcome(fut) -> tuple:
-    """A finished Future's result as make_thumbnail gives it; a worker that
-    died on the file (the pool is replaced) or failed gives ('fail', ...)."""
+    """A finished Future's result as make_thumbnail gives it. BROKEN when its
+    worker process died or its pool was ended (cancelled with it): any file
+    in flight then gets that, not only the one that crashed, so the caller
+    tries it again rather than labelling it. Other errors: ('fail', ...)."""
+    if fut.cancelled():
+        return BROKEN
     try:
         return fut.result(timeout=0)
     except BrokenProcessPool:
-        drop_pool()
-        return ('fail', WHY_UNDECODABLE)
+        _drop_if_broken()
+        return BROKEN
     except Exception:
         return ('fail', WHY_UNDECODABLE)
 

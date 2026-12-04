@@ -1326,11 +1326,18 @@ class ThumbnailWorker(QThread):
         return ('bytes', entry.read())
 
     def _run_in_processes(self, view, db, pending, flush, n_batch) -> bool:
-        """Misses made in thumb_decode's worker processes. False if stopped."""
+        """Misses made in thumb_decode's worker processes. False if stopped.
+
+        When a worker dies (a file crashed its decoder) or is ended (stuck
+        past TIMEOUT_S), every file in flight in that pool comes back
+        BROKEN, not only the one to blame: labelling them all "Can't decode"
+        marked good files wrong (21 of 24 in a test). So a broken file is
+        tried again with the others, and after a second break on its own,
+        where only its own crash can break it; only then is it labelled."""
         for batch in batched(list(self.items), n_batch):
             if self._stop:
                 return False
-            futures = {}
+            items = []
             for ui_path, file_size, ext, entry, real_path in self._misses(batch, view, db):
                 if real_path is None and entry is not None and entry.file_size == 0:
                     self.thumbnail_failed.emit(ui_path, self.WHY_EMPTY)
@@ -1339,38 +1346,72 @@ class ThumbnailWorker(QThread):
                     where = self._where(entry, real_path)
                 except Exception:
                     where = None
-                fut = thumb_decode.submit(where, ext, self.thumb_size, db is not None) \
-                    if where is not None else None
-                if fut is None:
+                if where is None:
                     self.thumbnail_failed.emit(ui_path, self.WHY_UNREADABLE)
                     continue
-                futures[fut] = (ui_path, file_size)
-            running_since: dict = {}
-            while futures:
-                if self._stop:
-                    for f in futures:
-                        f.cancel()
+                items.append((ui_path, file_size, ext, where))
+            breaks: dict = {}
+            todo = items
+            while todo:
+                together = [it for it in todo if breaks.get(it[0], 0) < 2]
+                alone = [it for it in todo if breaks.get(it[0], 0) >= 2]
+                broke = self._decode_group(together, db, pending, flush) if together else []
+                if broke is None:
                     return False
-                done, _ = wait(futures, timeout=0.2, return_when=FIRST_COMPLETED)
-                now = time.monotonic()
-                for f in futures:
-                    if f not in done and f.running():
-                        running_since.setdefault(f, now)
-                if not done and thumb_decode.stuck(running_since, now):
-                    thumb_decode.drop_pool(kill=True)   # the rest fail as broken
-                for fut in done:
-                    ui_path, file_size = futures.pop(fut)
-                    running_since.pop(fut, None)
-                    img, why, jpeg = thumb_decode.unpack(thumb_decode.outcome(fut))
-                    if img is None:
-                        self.thumbnail_failed.emit(ui_path, why or self.WHY_UNDECODABLE)
-                        continue
-                    self.thumbnail_ready.emit(ui_path, img)
-                    if db is not None and jpeg:
-                        pending.append((ui_path, file_size, self.thumb_size, jpeg))
-                        if len(pending) >= _THUMB_BATCH_COMMIT:
-                            flush()
+                for it in alone:
+                    again = self._decode_group([it], db, pending, flush)
+                    if again is None:
+                        return False
+                    if again:       # broke its worker on its own: this file
+                        self.thumbnail_failed.emit(it[0], self.WHY_UNDECODABLE)
+                for it in broke:
+                    breaks[it[0]] = breaks.get(it[0], 0) + 1
+                todo = broke
         return True
+
+    def _decode_group(self, items, db, pending, flush):
+        """Decode *items* (ui_path, file_size, ext, where) in the worker
+        processes, emitting each result; the items whose worker broke are
+        returned (to try again), or None if stopped."""
+        futures = {}
+        for it in items:
+            fut = thumb_decode.submit(it[3], it[2], self.thumb_size, db is not None)
+            if fut is None:
+                self.thumbnail_failed.emit(it[0], self.WHY_UNREADABLE)
+                continue
+            futures[fut] = it
+        broke = []
+        running_since: dict = {}
+        while futures:
+            if self._stop:
+                for f in futures:
+                    f.cancel()
+                return None
+            done, _ = wait(futures, timeout=0.2, return_when=FIRST_COMPLETED)
+            now = time.monotonic()
+            for f in futures:
+                if f not in done and f.running():
+                    running_since.setdefault(f, now)
+            if not done and thumb_decode.stuck(running_since, now):
+                thumb_decode.drop_pool(kill=True)   # everything in it comes back BROKEN
+            for fut in done:
+                it = futures.pop(fut)
+                running_since.pop(fut, None)
+                res = thumb_decode.outcome(fut)
+                if res == thumb_decode.BROKEN:
+                    broke.append(it)
+                    continue
+                ui_path, file_size = it[0], it[1]
+                img, why, jpeg = thumb_decode.unpack(res)
+                if img is None:
+                    self.thumbnail_failed.emit(ui_path, why or self.WHY_UNDECODABLE)
+                    continue
+                self.thumbnail_ready.emit(ui_path, img)
+                if db is not None and jpeg:
+                    pending.append((ui_path, file_size, self.thumb_size, jpeg))
+                    if len(pending) >= _THUMB_BATCH_COMMIT:
+                        flush()
+        return broke
 
     def _run_in_threads(self, view, db, pending, flush, n_batch) -> bool:
         """Misses decoded on threads of this process (thumb_decode

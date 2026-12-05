@@ -290,7 +290,8 @@ def write(ui_metadata: dict, folder_map: dict, path: str, in_zip=None) -> None:
                 ('flags', flags.tobytes()), ('p_start', p_start.tobytes()),
                 ('p_len', p_len.tobytes()), ('pool', bytes(pool)),
                 ('folder_rows', folder_rows.tobytes()), ('child_start', child_start.tobytes()),
-                ('child_len', child_len.tobytes()), ('children', children.tobytes())]
+                ('child_len', child_len.tobytes()), ('children', children.tobytes()),
+                ('folder_pos', _folder_positions(folder_rows, len(names)).tobytes())]
     sections += [('c_' + k, cols[k].tobytes()) for k in FIELDS]
     head = _HEADER.size + _SECTION.size * len(sections)
     offset = (head + 7) & ~7
@@ -309,6 +310,14 @@ def write(ui_metadata: dict, folder_map: dict, path: str, in_zip=None) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+def _folder_positions(folder_rows, n_rows: int) -> array:
+    """row -> its position in *folder_rows* (-1: not a folder), 4 bytes a row."""
+    pos = array('i', [-1]) * n_rows
+    for j, r in enumerate(folder_rows):
+        pos[r] = j
+    return pos
 
 
 def remove_others(case_dir: str, keep: str | None) -> None:
@@ -363,7 +372,14 @@ class FileTable:
         self._children = s['children'].cast('i')
         if len(self.name_start) != self.n_rows or len(self.flags) != self.n_files:
             raise ValueError('file table counts do not match')
-        self._folder_index = None
+        # row -> folder position: stored since 2026-12-05; a table written
+        # before gets it here, where the table is opened (the case-load
+        # worker), never lazily on the first lookup: building it there froze
+        # the window 0.5 s at case open (_inject_nested_archives).
+        if 'folder_pos' in s and len(s['folder_pos']) == 4 * self.n_rows:
+            self._folder_pos = s['folder_pos'].cast('i')
+        else:
+            self._folder_pos = _folder_positions(self.folder_rows, self.n_rows)
         self._whole = None
 
     def name(self, i: int) -> str:
@@ -434,9 +450,8 @@ class FileTable:
         return self._whole
 
     def folder_position(self, row: int) -> int:
-        if self._folder_index is None:
-            self._folder_index = {r: j for j, r in enumerate(self.folder_rows)}
-        return self._folder_index.get(row, -1)
+        """The folder index of file-table row *row*, or -1 if not a folder."""
+        return self._folder_pos[row] if 0 <= row < len(self._folder_pos) else -1
 
     def children(self, j: int) -> list:
         return list(self.iter_children(j))

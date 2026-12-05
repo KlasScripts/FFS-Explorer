@@ -190,3 +190,21 @@ def test_load_serves_index_entries_and_builds_the_index_once(tmp_path):
     view = zc.CachedZipView(str(zpath), infos)
     assert (view.getinfo("Dump/y.db").filename, view.getinfo("Dump/y.db").header_offset) == (infos[1].filename, infos[1].header_offset) and view.namelist() == ["Dump/x.db", "Dump/y.db"]
     assert view.open("Dump/x.db").read() == b"1"
+
+
+def test_all_names_in_chunks_match_name_by_name(tmp_path):
+    """all_names reads the pool a chunk at a time (never one call over the
+    whole pool, which held Python's lock at case open): every chunk size,
+    with ASCII and non-ASCII chunks and an empty name, gives name(i)."""
+    entries = [(f"d/{k}{'é' if k % 7 == 3 else ''}{'日' if k == 10 else ''}.db", b"x")
+               for k in range(23)] + [("d/", b"")]
+    ix = _same_as_zipfile(tmp_path, _zip(entries))
+    want = [ix.name(i) for i in range(len(ix))]
+    for chunk in (1, 2, 3, 5, 7, 22, 23, 24, 1000):
+        assert ix.all_names(chunk) == want, chunk
+    # a pool not laid out name after name is read name by name
+    ix.name_start = ix.name_start.tolist()[::-1]
+    ix.name_len = ix.name_len.tolist()[::-1]
+    import array
+    ix.name_start, ix.name_len = array.array("Q", ix.name_start), array.array("I", ix.name_len)
+    assert ix.all_names(4) == [ix.name(i) for i in range(len(ix))]

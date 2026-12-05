@@ -317,3 +317,32 @@ def test_snapshot_names_the_zip_index_and_keeps_in_zip_bits(tmp_path):
     h3['zip_names_index']['cd_sha256'] = '0' * 64
     with pytest.raises(ValueError):
         ffs_metadata._names_from_index(h3['zip_names_index'], case)
+
+
+def test_folder_positions_stored_and_built_for_an_older_table(table):
+    """Folder lookups use the row -> folder position array stored in the
+    file; a table written before it was stored (no 'folder_pos' section)
+    builds the same array when opened, never on the first lookup (that
+    froze the window at case open)."""
+    ui, fm, path = table
+    t = ft.FileTable(path)
+    assert isinstance(t._folder_pos, memoryview)          # read from the file
+    want = {r: j for j, r in enumerate(t.folder_rows)}
+    assert [t.folder_position(r) for r in range(t.n_rows)] == [
+        want.get(r, -1) for r in range(t.n_rows)]
+    assert t.folder_position(-1) == -1 and t.folder_position(t.n_rows) == -1
+    t.close()
+    old = path + '.old'
+    with open(path, 'rb') as f:
+        raw = bytearray(f.read())
+    i = raw.index(b'folder_pos')
+    raw[i:i + 1] = b'x'                                   # as if never written
+    with open(old, 'wb') as f:
+        f.write(raw)
+    o = ft.FileTable(old)
+    assert not isinstance(o._folder_pos, memoryview)      # built at open
+    assert [o.folder_position(r) for r in range(o.n_rows)] == [
+        want.get(r, -1) for r in range(o.n_rows)]
+    FM = ft.FolderMap(o)
+    assert all(FM[k] == v for k, v in fm.items())
+    o.close()

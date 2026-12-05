@@ -17727,6 +17727,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         path = item.data(Qt.ItemDataRole.UserRole)
         if path is None:
             return
+        if self._selected_chain_expand(item):
+            return      # a "Selected Only" chain item: its chain children only
         item.removeRow(0)
         self._populate_tree_children_batched(item, path)
         QTimer.singleShot(0, lambda hpos=hpos, vpos=vpos: (
@@ -17749,6 +17751,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if item.rowCount() == 1:
             placeholder = item.child(0)
             if placeholder and placeholder.data(Qt.ItemDataRole.UserRole) == _TREE_PLACEHOLDER:
+                if self._selected_chain_expand(item):
+                    return      # a "Selected Only" chain item
                 if path is not None:
                     self._tree_populating = True
                     item.removeRow(0)
@@ -18782,10 +18786,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         switched on — never touches or rebuilds "/ [Full Filesystem]" at
         all.
 
-        Each ancestor segment on the way to a scope folder gets a bare
-        item with only the ONE child continuing toward that folder — no
-        placeholder, so it can't be expanded to reveal unrelated real
-        siblings (that would defeat the whole point of this view). The
+        Each ancestor segment on the way to a scope folder gets an item
+        whose children are only the ones continuing toward scope folders,
+        never its unrelated real siblings (that would defeat the whole
+        point of this view). Since 2026-12-05 those items are created only
+        where the branch is shown open; a collapsed one holds a placeholder
+        that _selected_chain_expand replaces with its chain children (never
+        the real folder's), so the cost is what is shown, not the scope. The
         scope folder itself DOES get a real, ordinary lazy-placeholder,
         so its own actual subtree stays fully browsable — matching
         _rebuild_file_view_from_checked's own recursive aggregation. A
@@ -18797,9 +18804,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
         Auto-expansion itself stops at a landmark level (see
         _selected_only_landmark_sets) — every item down to and including
-        the scope folder is still CREATED here (so ticking/navigation
-        still works, and a manual click still opens any of them), only
-        whether each one starts OPEN is affected. past_landmark tracks
+        the scope folder is still reachable (made on opening, or by
+        _selected_chain_item for navigation), only whether each one starts
+        OPEN is affected. past_landmark tracks
         every path at or below a landmark, independent of creation order
         or whether a given ancestor item was shared with an earlier scope
         path in this same pass (an already-created item still needs its
@@ -18815,7 +18822,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         was just (un)ticked, and leaving the tree's own selection
         highlight on a now-destroyed item with nothing visibly selected.
         Two fixes, both scoped to the SYNTHETIC ancestor-chain items this
-        method itself builds (the `created` dict) — never the real
+        method itself builds (self._sel_items) — never the real
         content lazily loaded under an already-expanded scope-folder
         leaf, which this same `removeRows` also wipes: restoring THAT
         would mean re-triggering an arbitrarily deep async re-population,
@@ -18872,14 +18879,22 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 if _data and _data != _TREE_PLACEHOLDER:
                     current_path = _data
 
-        self.tree_model.blockSignals(True)
-        try:
-            root.removeRows(0, root.rowCount())
-            created: dict[str, QStandardItem] = {'': root}
-            full_expand: set[str] = set()
-            past_landmark: set[str] = set()
-            for scope_path in sorted(_top_scope_paths(self._selected_only_scope),
-                                     key=lambda p: p.count('/')):
+        # Worked out first, without creating anything: each synthetic
+        # ancestor's chain children (in order), the scope folders that get
+        # a real placeholder (full_expand), and which paths are at or below
+        # a landmark. Items are then created only where the branch is shown
+        # open (above a landmark, or opened by hand before); a collapsed
+        # chain item carries a placeholder and gets its chain children when
+        # opened (_selected_chain_expand). Creating every item at once
+        # froze the window: 2,295 items took 80-360 ms on IOS17's User
+        # Media (freeze check, 2026-12-05), and more on a bigger case.
+        chain: dict[str, list[str]] = {}
+        full_expand: set[str] = set()
+        past_landmark: set[str] = set()
+        seen_paths: set[str] = {''}
+        top = _top_scope_paths(self._selected_only_scope)
+        if top != ['']:
+            for scope_path in sorted(top, key=lambda p: p.count('/')):
                 parts = [p for p in scope_path.split('/') if p]
                 cur_path = ''
                 skip_rest = False
@@ -18892,52 +18907,57 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                         # reachable by ordinary expansion.
                         skip_rest = True
                         break
-                    if cur_path not in created:
-                        parent_item = created[parent_path]
-                        item = QStandardItem(self._tree_label(cur_path))
-                        item.setData(cur_path, Qt.ItemDataRole.UserRole)
-                        item.setEditable(False)
-                        if cur_path in self.folder_map:
-                            item.setCheckable(True)
-                            item.setCheckState(self._tree_check_state_for(cur_path))
-                            self._research_tree_style(item, cur_path)
-                        parent_item.appendRow(item)
-                        created[cur_path] = item
+                    if cur_path not in seen_paths:
+                        seen_paths.add(cur_path)
+                        chain.setdefault(parent_path, []).append(cur_path)
                     if (parent_path in past_landmark
                             or cur_path in media_only_paths
                             or parent_path in container_paths):
                         past_landmark.add(cur_path)
-                if skip_rest:
-                    continue
-                if scope_path == '':
-                    # The root itself is ticked: show its real top-level
-                    # folders under "Selected Only", each loading on expand
-                    # like the full tree. A placeholder here would hang off
-                    # the "Selected Only" header itself, whose UserRole is
-                    # _SELECTED_ROOT_MARKER, not a folder, so expanding it
-                    # found no children: the branch showed one blank row.
-                    full_expand.add('')
-                    pending_root_job = self._tree_pending_jobs.get('')
-                    self._populate_tree_children_batched(root, '', synchronous=True)
-                    if pending_root_job is not None:
-                        # The full tree's own '' job, if one was mid-flight.
-                        self._tree_pending_jobs.setdefault('', pending_root_job)
-                    # Known to the selection restore below, and left
-                    # collapsed (they load on expand, like the full tree).
-                    for _r in range(root.rowCount()):
-                        _top = root.child(_r)
-                        _top_path = _top.data(Qt.ItemDataRole.UserRole)
-                        if _top_path:
-                            created[_top_path] = _top
-                            full_expand.add(_top_path)
-                    continue
-                leaf_item = created.get(scope_path)
-                if leaf_item is not None and self.folder_map.get(scope_path):
-                    placeholder = QStandardItem()
-                    placeholder.setData(_TREE_PLACEHOLDER, Qt.ItemDataRole.UserRole)
-                    placeholder.setEditable(False)
-                    leaf_item.appendRow(placeholder)
+                if not skip_rest and self.folder_map.get(scope_path):
                     full_expand.add(scope_path)
+        self._sel_chain = chain
+        self._sel_full_expand = full_expand
+        self._sel_items = {'': root}
+        to_expand: list = []
+
+        def opens(path: str) -> bool:
+            # full_expand leaves are never opened here (see below)
+            return path in chain and (path not in past_landmark
+                                      or path in previously_expanded)
+
+        self.tree_model.blockSignals(True)
+        try:
+            root.removeRows(0, root.rowCount())
+            if top == ['']:
+                # The root itself is ticked: show its real top-level
+                # folders under "Selected Only", each loading on expand
+                # like the full tree. A placeholder here would hang off
+                # the "Selected Only" header itself, whose UserRole is
+                # _SELECTED_ROOT_MARKER, not a folder, so expanding it
+                # found no children: the branch showed one blank row.
+                pending_root_job = self._tree_pending_jobs.get('')
+                self._populate_tree_children_batched(root, '', synchronous=True)
+                if pending_root_job is not None:
+                    # The full tree's own '' job, if one was mid-flight.
+                    self._tree_pending_jobs.setdefault('', pending_root_job)
+                # Known to the selection restore below, and left
+                # collapsed (they load on expand, like the full tree).
+                for _r in range(root.rowCount()):
+                    _top = root.child(_r)
+                    _top_path = _top.data(Qt.ItemDataRole.UserRole)
+                    if _top_path:
+                        self._sel_items[_top_path] = _top
+                        full_expand.add(_top_path)
+            else:
+                stack = ['']
+                while stack:
+                    path = stack.pop()
+                    for child_path, child in self._selected_chain_make_children(
+                            self._sel_items[path], path, opens):
+                        if opens(child_path):
+                            to_expand.append(child)
+                            stack.append(child_path)
         finally:
             self.tree_model.blockSignals(False)
         # A real, confirmed Qt quirk, found 2026-10-05 while testing expand-
@@ -18956,61 +18976,104 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # second-rebuild test; with it, all three correctly stick.
         self.tree_view.doItemsLayout()
         self.tree_view.expand(self.tree_model.indexFromItem(root))
-        for path in created:
-            if not path or path in full_expand:
-                # A scope folder's own leaf item (full_expand) still
-                # carries a REAL, ordinary lazy placeholder — expanding
-                # it here would fire Qt's own `expanded` signal straight
-                # into _on_tree_item_expanded, which schedules an ASYNC
-                # _populate_tree_children_batched call for THIS item. A
-                # real, confirmed crash risk: if the scope changes again
-                # (a further checkbox click) before that async job runs,
-                # this whole 'Selected Only' subtree gets torn down by
-                # this same method's own root.removeRows() above, and the
-                # stale job then tries to append a row to an
-                # already-deleted QStandardItem. Left collapsed instead —
-                # expanding it later by an ordinary user click is
-                # completely safe, since _on_tree_item_expanded only ever
-                # fires then from a live item, never a since-destroyed
-                # one. Confirmed via direct reproduction before this fix:
-                # checking two folders, declining a replace-confirmation,
-                # then confirming a second one crashed with exactly
-                # "Internal C++ object (QStandardItem) already deleted".
-                # Deliberately unconditional — NEVER force-expanded here
-                # even if it was previously_expanded (see this method's
-                # own docstring on why that's a hard constraint, not just
-                # a default).
-                continue
-            if path in past_landmark and path not in previously_expanded:
-                # past_landmark — added 2026-10-03 alongside full_expand
-                # for the identical reason: an item at or below the
-                # app-id/media-folder landmark still carries only the
-                # single pre-built child continuing toward the scope
-                # folder (never a lazy placeholder of its own, unlike a
-                # full_expand leaf) — nothing async is scheduled by
-                # leaving it collapsed, so there's no crash risk here,
-                # just the default "don't auto-open this" intent — which
-                # previously_expanded (2026-10-05) now overrides when the
-                # examiner had manually opened this exact item before.
-                continue
-            self.tree_view.expand(self.tree_model.indexFromItem(created[path]))
+        # Only chain items are opened here, never a scope folder's own leaf
+        # item (full_expand): it carries a REAL, ordinary lazy placeholder,
+        # and expanding it here would fire Qt's own `expanded` signal
+        # straight into _on_tree_item_expanded, which schedules an ASYNC
+        # _populate_tree_children_batched call for THIS item. A real,
+        # confirmed crash risk: if the scope changes again (a further
+        # checkbox click) before that async job runs, this whole 'Selected
+        # Only' subtree gets torn down by this same method's own
+        # root.removeRows() above, and the stale job then tries to append a
+        # row to an already-deleted QStandardItem ("Internal C++ object
+        # (QStandardItem) already deleted", reproduced before that fix).
+        # Left collapsed instead — expanding it later by an ordinary user
+        # click is completely safe. Deliberately unconditional — NEVER
+        # force-expanded here even if it was previously_expanded. An item
+        # at or below the app-id/media-folder landmark (past_landmark,
+        # 2026-10-03) is left collapsed too, unless the examiner had opened
+        # it before (previously_expanded, 2026-10-05).
+        for item in to_expand:
+            self.tree_view.expand(self.tree_model.indexFromItem(item))
 
         # Restore or redirect the tree's own current selection — see
         # this method's own docstring, point (2).
         if current_path is not None:
-            _item = created.get(current_path)
+            _item = self._selected_chain_item(current_path)
             if _item is not None:
                 self.tree_view.setCurrentIndex(self.tree_model.indexFromItem(_item))
             else:
                 _parts = [p for p in current_path.split('/') if p]
                 while len(_parts) > 1:
                     _parts.pop()
-                    _ancestor_item = created.get('/'.join(_parts))
+                    _ancestor_item = self._selected_chain_item('/'.join(_parts))
                     if _ancestor_item is not None:
                         _idx = self.tree_model.indexFromItem(_ancestor_item)
                         self.tree_view.setCurrentIndex(_idx)
                         self.on_folder_selected(_idx)
                         break
+
+    def _selected_chain_make_children(self, item, path: str, opens=None) -> list:
+        """Create *item*'s chain children in the "Selected Only" branch (from
+        the plan _rebuild_selected_only_children made): [(path, item)]. A
+        child that is a scope folder with subfolders gets the real lazy
+        placeholder (its own subtree is browsable); a chain child gets a
+        placeholder for its own chain children unless *opens* says it is
+        built open now (the caller then builds it)."""
+        made = []
+        chain, full_expand = self._sel_chain, self._sel_full_expand
+        for child_path in chain.get(path, ()):
+            child = QStandardItem(self._tree_label(child_path))
+            child.setData(child_path, Qt.ItemDataRole.UserRole)
+            child.setEditable(False)
+            if child_path in self.folder_map:
+                child.setCheckable(True)
+                child.setCheckState(self._tree_check_state_for(child_path))
+                self._research_tree_style(child, child_path)
+            if child_path in full_expand or (
+                    child_path in chain and not (opens and opens(child_path))):
+                placeholder = QStandardItem()
+                placeholder.setData(_TREE_PLACEHOLDER, Qt.ItemDataRole.UserRole)
+                placeholder.setEditable(False)
+                child.appendRow(placeholder)
+            item.appendRow(child)
+            self._sel_items[child_path] = child
+            made.append((child_path, child))
+        return made
+
+    def _selected_chain_expand(self, item) -> bool:
+        """If *item* is a collapsed chain item of the current "Selected
+        Only" branch holding only its placeholder, replace that with its
+        chain children (never the real folder's other children) and return
+        True; False for any other item (the caller loads real children)."""
+        path = item.data(Qt.ItemDataRole.UserRole)
+        if (not isinstance(path, str) or path not in getattr(self, '_sel_chain', {})
+                or self._sel_items.get(path) is not item):
+            return False
+        if item.rowCount() == 1 and item.child(0).data(Qt.ItemDataRole.UserRole) == _TREE_PLACEHOLDER:
+            item.removeRow(0)
+            self._selected_chain_make_children(item, path)
+        return True
+
+    def _selected_chain_item(self, path: str):
+        """The "Selected Only" item for *path*, creating the collapsed chain
+        items on the way to it if needed (not expanded); None if *path* is
+        not in the branch."""
+        items = getattr(self, '_sel_items', {})
+        if path in items:
+            return items[path]
+        parts = [p for p in path.split('/') if p]
+        cur = ''
+        for part in parts:
+            parent = cur
+            cur = f"{cur}/{part}" if cur else part
+            if cur not in items:
+                parent_item = items.get(parent)
+                if parent_item is None or not self._selected_chain_expand(parent_item):
+                    return None
+                if cur not in items:
+                    return None
+        return items.get(path)
 
     def _apply_selected_only_visibility(self) -> None:
         """Instantly switches which of the two top-level tree roots is

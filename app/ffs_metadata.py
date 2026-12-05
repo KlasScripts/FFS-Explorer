@@ -130,8 +130,15 @@ def _names_from_index(info: dict, case_dir: str, yield_cb=None) -> list:
         names = idx.all_names()
         if yield_cb:
             yield_cb()
-        out = list(dict.fromkeys(names))
-        del names
+        # in chunks: one dict.fromkeys over 830,298 names held Python's
+        # lock 0.14 s and froze the window at case open (2026-12-05)
+        seen: dict = {}
+        for a in range(0, len(names), _YIELD_EVERY):
+            seen.update(dict.fromkeys(names[a:a + _YIELD_EVERY]))
+            if yield_cb:
+                yield_cb()
+        out = list(seen)
+        del names, seen
         if yield_cb:
             yield_cb()
         if len(out) != info['n']:

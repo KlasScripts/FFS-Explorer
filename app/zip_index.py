@@ -47,6 +47,8 @@ import os
 import struct
 import zlib
 from array import array
+from functools import partial
+from itertools import accumulate
 
 _MAGIC = b"FFSIDX\x00\x04"   # 4: stored-file data offsets
 _HEADER = struct.Struct("<8sQ")              # magic, number of sections
@@ -544,6 +546,10 @@ def is_current(path: str, *, require_offsets: bool = False) -> bool:
         return False
 
 
+# one stored name from its bytes, as ZipIndex.name decodes it
+_DECODE_NAME = partial(str, encoding="utf-8", errors="surrogatepass")
+
+
 class ZipIndex:
     """A mapped .ffsidx: len(), name(i), find(name), the columns, extra(i)."""
 
@@ -577,16 +583,35 @@ class ZipIndex:
         s = self.name_start[i]
         return str(self._names[s:s + self.name_len[i]], "utf-8", "surrogatepass")
 
-    def all_names(self) -> list[str]:
-        """name(i) for every entry, in index order. An ASCII name pool (the
-        usual case) is decoded once and cut, ~10x faster than one decode
-        per name: 2.5 million names took ~4 s that way (2026-11-22)."""
-        raw = bytes(self._names)
-        starts, lens = self.name_start, self.name_len
-        if raw.isascii():
-            text = raw.decode("ascii")
-            return [text[s:s + n] for s, n in zip(starts, lens)]
-        return [self.name(i) for i in range(self._n)]
+    def all_names(self, chunk: int = 20_000) -> list[str]:
+        """name(i) for every entry, in index order, *chunk* names at a time.
+        The pool is written name after name, so a chunk's names are one
+        span, cut at their lengths: copied and decoded at once (ASCII) or
+        name by name from the copy (not ASCII), all in C. A chunk laid out
+        any other way is read name by name. Never one call over the whole
+        pool: copying IOS17's 122 MB pool and deduplicating its 830,298
+        names in single calls held Python's lock 0.3 s on the case-load
+        thread, which froze the window with it (2026-12-05); one decode per
+        name took ~4 s for 2.5 million names (2026-11-22)."""
+        starts, lens, pool = self.name_start, self.name_len, self._names
+        out: list[str] = []
+        for a in range(0, self._n, chunk):
+            b = min(a + chunk, self._n)
+            st, ln = starts[a:b], lens[a:b]
+            lo = st[0]
+            cuts = list(accumulate(ln, initial=lo))
+            if cuts[:-1] != st.tolist():
+                out.extend([str(pool[s:s + n], "utf-8", "surrogatepass")
+                            for s, n in zip(st, ln)])
+                continue
+            raw = bytes(pool[lo:cuts[-1]])
+            rel = list(accumulate(ln, initial=0))
+            parts = map(slice, rel, rel[1:])
+            if raw.isascii():
+                out.extend(map(raw.decode("ascii").__getitem__, parts))
+            else:
+                out.extend(map(_DECODE_NAME, map(raw.__getitem__, parts)))
+        return out
 
     def orig_name(self, i: int) -> str:
         s = self.orig_start[i]

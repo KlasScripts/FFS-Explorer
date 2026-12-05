@@ -60,6 +60,44 @@ class TimelineBuildWorker(QThread):
             self.failed.emit(f"{type(exc).__name__}: {exc}")
 
 
+class TimelineQueryWorker(QThread):
+    """Runs one Timeline query (and, with *fill*, the Source/App lists) off
+    the window thread: on a large case the sorted query alone took 0.45 s,
+    which froze the window (freeze check, 2026-12-05). Own connection."""
+    done = Signal(dict)
+
+    def __init__(self, case_dir: str, seq: int, params: dict, fill: bool = False):
+        super().__init__()
+        self.case_dir = case_dir
+        self.seq = seq
+        self._p = params
+        self._fill = fill
+
+    def run(self):
+        p = self._p
+        out = {'seq': self.seq, 'case_dir': self.case_dir, 'params': p}
+        try:
+            with closing(_open_cache_db(self.case_dir)) as cache:
+                if self._fill:
+                    out['sources'] = timeline.source_list(cache)
+                    out['apps'] = timeline.apps(cache)
+                args = (p['start'], p['end'], p['scripts'], p['app'], p['text'])
+                offset = 0
+                if p['center_ms'] is not None:
+                    total = timeline.count(cache, *args)
+                    if total > p['limit']:
+                        before = timeline.count_before(cache, p['center_ms'], *args,
+                                                       descending=p['desc'])
+                        offset = max(0, min(before - p['limit'] // 2, total - p['limit']))
+                rows, total = timeline.query(cache, *args, descending=p['desc'],
+                                             limit=p['limit'], offset=offset)
+                out.update(rows=rows, total=total, offset=offset, n_all=cache.execute(
+                    'SELECT COUNT(*) FROM timeline_events').fetchone()[0])
+        except Exception as exc:     # shown to the examiner, never swallowed
+            out['error'] = f"{type(exc).__name__}: {exc}"
+        self.done.emit(out)
+
+
 class TimelineTableModel(QAbstractTableModel):
     def __init__(self, fmt_ms):
         super().__init__()
@@ -392,9 +430,12 @@ class TimelineViewerMixin:
             self._timeline_ensure_built()
             return
         self._tl_built_for = self._case_dir
-        self._timeline_fill_combos()
-        self._timeline_load()
+        # The Source/App lists are refilled by the next query (whichever
+        # load runs: a waiting "Go to" loads the list itself).
+        self._tl_fill_pending = True
         pending, self._tl_after_build = self._tl_after_build, []
+        if not pending:
+            self._timeline_load()
         for fn in pending:
             fn()
 
@@ -411,10 +452,10 @@ class TimelineViewerMixin:
                 w.wait(5000)
 
     # ── filters and query ────────────────────────────────────────────────
-    def _timeline_fill_combos(self) -> None:
-        with closing(_open_cache_db(self._case_dir)) as cache:
-            sources = timeline.source_list(cache)
-            apps = timeline.apps(cache)
+    def _timeline_fill_combos(self, sources, apps) -> bool:
+        """Refill the Source and App lists (read by the query worker).
+        True if a list's choice is no longer there and fell back to All."""
+        fell_back = False
         on = sorted({(s[1], s[0]) for s in sources
                      if s[3] in timeline.HAS_EVENTS and s[4]})
         for combo, items in ((self._tl_source, [(lbl, sn) for lbl, sn in on]),
@@ -426,8 +467,10 @@ class TimelineViewerMixin:
             for text, data in items:
                 combo.addItem(text, data)
             i = combo.findData(keep) if keep is not None else 0
+            fell_back = fell_back or i < 0
             combo.setCurrentIndex(max(i, 0))
             combo.blockSignals(False)
+        return fell_back
 
     def _timeline_window_ms(self):
         if not self._tl_window_check.isChecked():
@@ -442,29 +485,46 @@ class TimelineViewerMixin:
         self._tl_around_label.setVisible(False)
         self._timeline_load()
 
-    def _timeline_load(self, center_ms=None) -> None:
-        """Query and show the events the filters select. With *center_ms*
-        and more matches than the cap, the rows shown are centred on that
-        time (and the status says which part of the list it is)."""
+    def _timeline_load(self, center_ms=None, then=None) -> None:
+        """Query and show the events the filters select, on a worker thread
+        (TimelineQueryWorker); *then* runs once the rows are shown. Only the
+        latest load is shown: an older one finishing later is dropped. With
+        *center_ms* and more matches than the cap, the rows shown are centred
+        on that time (and the status says which part of the list it is)."""
         if not getattr(self, '_case_dir', None) or self._tl_built_for != self._case_dir:
             return
         start, end = self._timeline_window_ms()
         script = self._tl_source.currentData()
-        scripts = [script] if script else None
-        app = self._tl_app.currentData()
-        text = self._tl_text.text().strip() or None
-        desc = self._tl_desc.isChecked()
-        limit = 100_000
-        offset = 0
-        with closing(_open_cache_db(self._case_dir)) as cache:
-            total = timeline.count(cache, start, end, scripts, app, text)
-            if center_ms is not None and total > limit:
-                before = timeline.count_before(cache, center_ms, start, end, scripts,
-                                               app, text, descending=desc)
-                offset = max(0, min(before - limit // 2, total - limit))
-            rows, total = timeline.query(cache, start, end, scripts, app, text,
-                                         descending=desc, limit=limit, offset=offset)
-            n_all = cache.execute('SELECT COUNT(*) FROM timeline_events').fetchone()[0]
+        params = {'start': start, 'end': end, 'scripts': [script] if script else None,
+                  'app': self._tl_app.currentData(),
+                  'text': self._tl_text.text().strip() or None,
+                  'desc': self._tl_desc.isChecked(), 'limit': 100_000,
+                  'center_ms': center_ms}
+        self._tl_query_seq = getattr(self, '_tl_query_seq', 0) + 1
+        self._tl_query_then = then
+        worker = TimelineQueryWorker(self._case_dir, self._tl_query_seq, params,
+                                     fill=getattr(self, '_tl_fill_pending', False))
+        worker.done.connect(self._timeline_on_query)
+        # Kept referenced until the thread has really finished.
+        self._tl_old_workers = [w for w in getattr(self, '_tl_old_workers', [])
+                                if w.isRunning()] + [worker]
+        self._tl_status.setText("Loading events…")
+        worker.start()
+
+    def _timeline_on_query(self, out: dict) -> None:
+        if (out['seq'] != getattr(self, '_tl_query_seq', 0)
+                or out['case_dir'] != getattr(self, '_case_dir', None)):
+            return      # a newer load is on its way, or another case is open
+        if 'error' in out:
+            self._tl_status.setText(f"The Timeline could not be read: {out['error']}")
+            return
+        if 'sources' in out:
+            self._tl_fill_pending = False
+            if self._timeline_fill_combos(out['sources'], out['apps']):
+                # The chosen Source/App is gone: load again with All.
+                self._timeline_load(out['params']['center_ms'], self._tl_query_then)
+                return
+        rows, total, offset, n_all = out['rows'], out['total'], out['offset'], out['n_all']
         self._tl_model.set_rows(rows)
         if total > len(rows):
             # Never silently capped (A-51).
@@ -483,6 +543,9 @@ class TimelineViewerMixin:
             if total != n_all:
                 status += f" (of {n_all:,} on the Timeline)"
         self._tl_status.setText(status + f" · times shown as {self._timestamp_mode_text()}")
+        then, self._tl_query_then = self._tl_query_then, None
+        if then is not None:
+            then()
 
     # ── pivot / go to ────────────────────────────────────────────────────
     def _timeline_add_time_menu(self, menu, times) -> bool:
@@ -573,10 +636,18 @@ class TimelineViewerMixin:
             m = int(minutes or self._tl_around.value())
             self._timeline_reset_filters((utc_ms - m * 60_000, utc_ms + m * 60_000))
             self._tl_marker = {'kind': 'around', 'ms': utc_ms, 'what': what, 'minutes': m}
-            self._timeline_load(center_ms=utc_ms)
-            self._tl_marker['nearest'] = self._timeline_select_nearest(utc_ms)
-            self._timeline_set_around_label()
+            self._timeline_load(center_ms=utc_ms,
+                                then=lambda: self._timeline_mark_nearest(utc_ms))
         self._timeline_when_ready(_go)
+
+    def _timeline_mark_nearest(self, utc_ms: int) -> None:
+        """After a "Go to" / "around" load: select the nearest event and
+        say how far it is from the time asked for."""
+        mk = getattr(self, '_tl_marker', None)
+        if not mk or mk['ms'] != utc_ms:
+            return
+        mk['nearest'] = self._timeline_select_nearest(utc_ms)
+        self._timeline_set_around_label()
 
     def _timeline_go_to(self, utc_ms: int, what: str = "") -> None:
         """Switch to the Timeline with no filters and select the event
@@ -584,9 +655,8 @@ class TimelineViewerMixin:
         def _go():
             self._timeline_reset_filters(None)
             self._tl_marker = {'kind': 'goto', 'ms': utc_ms, 'what': what}
-            self._timeline_load(center_ms=utc_ms)
-            self._tl_marker['nearest'] = self._timeline_select_nearest(utc_ms)
-            self._timeline_set_around_label()
+            self._timeline_load(center_ms=utc_ms,
+                                then=lambda: self._timeline_mark_nearest(utc_ms))
         self._timeline_when_ready(_go)
 
     @staticmethod

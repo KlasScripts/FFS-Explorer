@@ -77,6 +77,20 @@ jobs:
         run: |
           Compress-Archive -Path dist\ffs-explorer\* -DestinationPath "ffs-explorer-windows-$env:FFS_VERSION.zip"
 
+      - name: Verify Windows ZIP contains the Unified Log decoder
+        env:
+          FFS_VERSION: ${{ github.event.inputs.tag_name || github.ref_name }}
+        run: |
+          $archive = [System.IO.Compression.ZipFile]::OpenRead("ffs-explorer-windows-$env:FFS_VERSION.zip")
+          try {
+            $decoder = $archive.GetEntry("_internal/unified_log/ffs-unified-log.exe")
+            if ($null -eq $decoder -or $decoder.Length -eq 0) {
+              throw "The Windows ZIP is missing the Unified Log decoder."
+            }
+          } finally {
+            $archive.Dispose()
+          }
+
       - name: Create GitHub Release and upload asset
         uses: softprops/action-gh-release@v2
         with:

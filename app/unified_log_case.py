@@ -109,7 +109,8 @@ def _scan(db, binary, capture, source, entries, open_entry):
             for relative, name in entries.items():
                 target = folder / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(_read(read, name))
+                with open_entry(name) as member, target.open("wb") as output:
+                    shutil.copyfileobj(member, output)
         with closing(iter_logarchive(binary, folder, workers=min(8, os.cpu_count() or 1))) as records:
             extract_airdrop(records, db, capture, prefiltered=True)
     return True
@@ -121,7 +122,16 @@ def report_rows(paths, rule):
         raise ValueError("Unknown Unified Log rule")
     binary = _helper()
     if not binary.is_file():
-        raise RuntimeError("Unified Log decoder is missing from this build")
+        if getattr(sys, "frozen", False) and sys.platform == "win32":
+            raise RuntimeError(
+                "Unified Log decoder is missing. Extract the full Windows release ZIP "
+                "and keep _internal/unified_log/ffs-unified-log.exe beside the app "
+                "in its original folder structure."
+            )
+        raise RuntimeError(
+            "Unified Log decoder is missing. In the repository, build it with "
+            "cargo build --locked --release --manifest-path native/unified_log/Cargo.toml"
+        )
     version = sha256(binary.read_bytes()).hexdigest()
     adapter = paths["_adapter"]
     captures = _captures(paths["_zip_names"])

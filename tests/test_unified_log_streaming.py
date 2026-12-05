@@ -5,6 +5,7 @@ import zipfile
 
 import pytest
 
+import unified_log_case
 from unified_log_case import _stage_sysdiagnose
 from unified_log_events import extract_airdrop
 from zip_cd_cache import _extract_cd_payload
@@ -53,3 +54,29 @@ def test_airdrop_does_not_match_past_nul_and_keeps_full_message():
         actual = [row[0] for row in db.execute("SELECT message FROM unified_log_airdrop")]
     assert count == 1
     assert actual == expected
+
+
+def test_loose_trace_files_stream_to_decoder(monkeypatch):
+    files = {
+        "data/db/diagnostics/Persist/example.tracev3": b"synthetic trace",
+        "data/db/diagnostics/timesync/boot.timesync": b"synthetic timesync",
+    }
+    staged = {
+        "Persist/example.tracev3": next(iter(files)),
+        "timesync/boot.timesync": "data/db/diagnostics/timesync/boot.timesync",
+    }
+
+    def decode(binary, folder, workers):
+        for relative, original in staged.items():
+            assert (folder / relative).read_bytes() == files[original]
+        yield {"message": "AirDrop ID", "evidence": "Persist/example.tracev3"}
+
+    monkeypatch.setattr(unified_log_case, "iter_logarchive", decode)
+    with sqlite3.connect(":memory:") as db:
+        assert unified_log_case._scan(
+            db, "decoder", "capture", "data/db", staged,
+            lambda name: io.BytesIO(files[name]),
+        )
+        assert db.execute("SELECT message, evidence FROM unified_log_airdrop").fetchall() == [
+            ("AirDrop ID", "Persist/example.tracev3"),
+        ]

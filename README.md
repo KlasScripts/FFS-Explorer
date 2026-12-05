@@ -33,7 +33,7 @@ Use `--deflate` to benchmark a compressed XML member.
 
 ### Windows program
 
-Download the latest release from [GitHub releases](https://github.com/KlasScripts/FFS-Explorer/releases/latest). The file is named `ffs-explorer-windows-v*.zip`. Unzip it and run `ffs-explorer.exe`.
+Download the latest release from [GitHub releases](https://github.com/KlasScripts/FFS-Explorer/releases/latest). The file is named `ffs-explorer-windows-v*.zip`. Extract the full ZIP and run `ffs-explorer.exe` from the extracted folder. The AirDrop Unified Logs report uses the decoder shipped in `_internal/unified_log/ffs-unified-log.exe` and needs no separate Rust installation.
 
 There is no Mac or Linux build. On those systems, run from source.
 
@@ -65,6 +65,19 @@ python ffs-explorer.py
 ```
 
 On a Mac, the usual PyAV install cannot decode HEVC video thumbnails.
+
+#### Unified Log reports from source
+
+To run **AirDrop — Unified Logs** from a source checkout, install stable
+Rust, then build the decoder from the repository root:
+
+```sh
+cargo build --locked --release --manifest-path native/unified_log/Cargo.toml
+```
+
+FFS Explorer finds the compiled decoder under `native/unified_log/target/release/`.
+Run the build again after updating the native decoder source. The Windows release
+ZIP includes the decoder.
 
 ## The window
 

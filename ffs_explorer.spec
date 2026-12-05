@@ -47,7 +47,9 @@ with open(_VERSION_FILE, 'w', encoding='utf-8') as _f:
 a = Analysis(
     ['ffs-explorer.py'],
     pathex=['app'],
-    binaries=[],
+    binaries=[
+        ('native/unified_log/target/release/ffs-unified-log.exe', 'unified_log'),
+    ] if sys.platform == 'win32' else [],
     datas=[
         # Bundle config JSON files under config/ next to the exe
         ('config/hardware_models.json', 'config'),

@@ -54,6 +54,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Build Unified Log decoder
+        run: |
+          rustup update stable --no-self-update
+          cargo +stable build --locked --release --manifest-path native/unified_log/Cargo.toml
+
       - name: Build with PyInstaller
         # The release tag is shown in the window title (ffs_explorer.spec's
         # VERSION, app/version.py). The checkout is shallow with no tags, so

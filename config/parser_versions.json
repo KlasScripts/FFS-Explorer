@@ -566,6 +566,11 @@
       "hash": "16d591777791647f",
       "version": 2
     },
+    "ios:airdrop_unified_logs": {
+      "changelog": {},
+      "hash": "236509a20254aa43",
+      "version": 1
+    },
     "ios:app_report": {
       "changelog": {
         "4": "Factored the duplicated run() body (shared with android/app_report.py) into app_intelligence.build_app_report_rows()."

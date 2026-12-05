@@ -1,0 +1,10 @@
+[package]
+name = "ffs-unified-log"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+macos-unifiedlogs = { git = "https://github.com/mandiant/macos-UnifiedLogs.git", rev = "8d543d98acdee2ecb6aecdad7044b304f8378ec6" }
+regex = "1"
+serde_json = "1"
+chrono = "0.4"

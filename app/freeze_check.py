@@ -124,7 +124,7 @@ class FreezeCheck:
                 self.notes.append(f'{name}: {type(exc).__name__}: {exc}')
         # Not inside this tick: Qt does not deliver a timer again while its
         # own handler runs, so a modal dialog an action opens (its exec)
-        # could never be closed by the next tick (the AI Summary dialog
+        # could never be closed by the next tick (a dialog
         # stayed open 586 s, 2026-12-05).
         QTimer.singleShot(0, run)
 
@@ -191,8 +191,8 @@ class FreezeCheck:
             for r in range(model.rowCount(parent)):
                 idx = model.index(r, 0, parent)
                 val = idx.data(Qt.ItemDataRole.UserRole)
-                # a report itself (its app node shows it), never AI Summary
-                # or another tool node, which opens a dialog instead
+                # a report itself (its app node shows it), never a tool node,
+                # which opens a dialog instead
                 if isinstance(val, str) and val.startswith(_ART_GROUP):
                     return idx
                 found = walk(idx)

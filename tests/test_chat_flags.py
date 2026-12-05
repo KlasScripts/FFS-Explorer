@@ -60,14 +60,3 @@ def test_same_opener_from_me_in_many_chats():
     r = cf.score_chats(chats, tm.Matcher([]))
     assert r['k0']['score'] == 1.5 and 'same opening message from Me in 3 chats' in r['k0']['reasons'][0]
     assert r['spam1']['score'] == 0
-
-
-def test_meaning_hits_count_as_a_category():
-    chats = {'a': CHATS['grooming'], 'b': CHATS['friends']}
-    bank = [{'text': 'send me a picture without your clothes on', 'source': 'OWNER'}]
-    meaning = {'_bank': bank, 'a': {'scores': [0, 0, 0, 0, 0, 0, 0.06], 'nearest': [None] * 6 + [0], 'skew': None},
-               'b': {'scores': [0, 0], 'nearest': [None, None], 'skew': None}}
-    r = cf.score_chats(chats, tm.Matcher(T), meaning=meaning)
-    assert 'Similar to known grooming messages' in r['a']['categories']
-    text = cf.report_text('Alex', CHATS['grooming']['messages'], r['a'])
-    assert 'meaning score 0.06, like "send me a picture without your clothes on" (OWNER)' in text

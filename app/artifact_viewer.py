@@ -686,7 +686,6 @@ class ArtifactFilterWorker(QThread):
 
 
 # ── Tree node role sentinels ──────────────────────────────────────────────────
-_ART_AI_SUMMARY = "__art_ai_summary__"  # singleton — opens AISummaryDialog, no page of its own
 _ART_GROUP  = "__art_group__:"   # app-name node — clicking it shows the Report
 _ART_APP_GROUP = "__art_app_group__:"  # multi-report app parent (see app_group_label
                                         # below) — clicking it shows one designated
@@ -1463,51 +1462,22 @@ class ArtifactRunnerDialog(QDialog):
             super().closeEvent(event)
 
 
-class AISummaryWorker(QThread):
-    """Runs ai_summary.run_summary() on a background thread. A real run is
-    several sequential local-LLM calls (one per time-gap chunk, plus a
-    hierarchical reduce over the mini-summaries — see ai_summary.py's own
-    module docstring) — confirmed by direct testing to take anywhere from
-    well under a minute (a handful of chunks) to several minutes (a
-    fragmented, multi-month dataset), so this must never run on the GUI
-    thread."""
-
-    done = Signal(dict)      # the full result dict from run_summary (has 'error' on failure)
-    progress = Signal(str)   # one short status line per chunk/combine call — see ai_summary.run_summary's own progress param
-
-    def __init__(self, case_dir: str, script_name: str, platform: str, parent=None):
-        super().__init__(parent)
-        self._case_dir = case_dir
-        self._script_name = script_name
-        self._platform = platform
-
-    def run(self) -> None:
-        import ai_summary
-        try:
-            result = ai_summary.run_summary(self._case_dir, self._script_name,
-                                            platform=self._platform,
-                                            progress=self.progress.emit)
-        except Exception as exc:
-            result = {"error": str(exc)}
-        self.done.emit(result)
-
-
 class RedFlagsWorker(QThread):
     """Red flags of one chat_groups report, scored in chat_flags' worker
     process (seconds on a big phone; a QThread doing it would starve the GUI
     of the GIL) and kept in casecache.db."""
     done = Signal(str, str, str, object)      # case_dir, script, fingerprint, flags or None
 
-    def __init__(self, case_dir, script_name, platform, missing, model, fp, parent=None):
+    def __init__(self, case_dir, script_name, platform, missing, fp, parent=None):
         super().__init__(parent)
-        self._args = (case_dir, script_name, platform, missing, model, fp)
+        self._args = (case_dir, script_name, platform, missing, fp)
 
     def run(self):
-        case_dir, script_name, platform, missing, model, fp = self._args
+        case_dir, script_name, platform, missing, fp = self._args
         flags = None
         try:
             import chat_flags
-            flags = chat_flags.compute_in_process(case_dir, script_name, platform, missing, model)
+            flags = chat_flags.compute_in_process(case_dir, script_name, platform, missing)
             chat_flags.cache_put(case_dir, script_name, fp, flags)
         except Exception as exc:
             try:
@@ -1518,685 +1488,6 @@ class RedFlagsWorker(QThread):
         self.done.emit(case_dir, script_name, fp, flags)
 
 
-class ChatSummaryWorker(QThread):
-    """Runs ai_summary.run_chat_summaries() off the GUI thread: one local-LLM
-    summary per chat of a chat_groups report, each saved as it finishes.
-    stop() ends the run after the chat in progress."""
-
-    done = Signal(dict)
-    progress = Signal(str)
-
-    def __init__(self, case_dir: str, script_name: str, platform: str,
-                 only_missing: bool, parent=None, keys=None, focus=None):
-        super().__init__(parent)
-        self._case_dir = case_dir
-        self._script_name = script_name
-        self._platform = platform
-        self._only_missing = only_missing
-        self._keys, self._focus = keys, focus
-        self._stop = False
-
-    def stop(self) -> None:
-        self._stop = True
-
-    def run(self) -> None:
-        import ai_summary
-        from artifact_runner import list_artifacts
-        try:
-            mod = {sn: m for sn, m in list_artifacts(self._platform)}.get(self._script_name)
-            result = ai_summary.run_chat_summaries(
-                self._case_dir, self._script_name, getattr(mod, 'chat_groups', None) or {},
-                getattr(mod, 'timestamp_fields', {}) or {}, only_missing=self._only_missing,
-                progress=self.progress.emit, should_stop=lambda: self._stop,
-                keys=self._keys, focus=self._focus)
-        except Exception as exc:
-            result = {"error": str(exc)}
-        self.done.emit(result)
-
-
-class MeaningCheckWorker(QThread):
-    """Embeds every message of a chat_groups report with the local embedding
-    model (meaning_check.run), caching vectors in casecache.db."""
-
-    done = Signal(dict)
-    progress = Signal(str)
-
-    def __init__(self, case_dir: str, script_name: str, platform: str, model: str, parent=None):
-        super().__init__(parent)
-        self._case_dir, self._script_name = case_dir, script_name
-        self._platform, self._model = platform, model
-        self._stop = False
-
-    def stop(self) -> None:
-        self._stop = True
-
-    def run(self) -> None:
-        import ai_summary
-        import ai_summary_store
-        import meaning_check
-        from artifact_runner import list_artifacts
-        try:
-            # every messaging report: the phone's own messages are the
-            # harmless side of the comparison, so all of them are needed
-            from artifact_db import list_completed_artifacts
-            mods = {sn: m for sn, m in list_artifacts(self._platform)}
-            with closing(_open_results_db(self._case_dir)) as conn:
-                done = list_completed_artifacts(conn)
-            chats = {}
-            for sn in done:
-                mod = mods.get(sn)
-                if mod is None or not getattr(mod, 'chat_groups', None):
-                    continue
-                for k, c in ai_summary.load_chat_messages(
-                        self._case_dir, sn, mod.chat_groups,
-                        getattr(mod, 'timestamp_fields', {}) or {}).items():
-                    chats[f"{sn}\x1f{k}"] = c
-            result = meaning_check.run(self._case_dir, chats, ai_summary_store.get_connection(),
-                                       self._model, progress=self.progress.emit,
-                                       should_stop=lambda: self._stop)
-        except Exception as exc:
-            result = {"error": str(exc)}
-        self.done.emit(result)
-
-
-class ModelListWorker(QThread):
-    """GET .../models against the configured local LLM server — a plain
-    network call (local_llm.list_models), but still off the GUI thread:
-    the server may be unreachable and hang up to its own timeout rather
-    than fail instantly."""
-
-    done = Signal(dict)  # {'models': [...]} or {'error': ...}
-
-    def __init__(self, endpoint_base: str, api_key: str, parent=None):
-        super().__init__(parent)
-        self._endpoint_base = endpoint_base
-        self._api_key = api_key
-
-    def run(self) -> None:
-        import local_llm
-        self.done.emit(local_llm.list_models(self._endpoint_base, self._api_key))
-
-
-class AISummaryDialog(QDialog):
-    """The AI Summary feature's configuration + run dialog — reachable from
-    the Artifact tree's own "AI Summary" top-level node (_ART_AI_SUMMARY /
-    ArtifactViewerMixin._open_ai_summary_dialog below). Lets an examiner
-    pick which already-completed report to summarize, which of its columns
-    get sent to the local LLM, the chunk-size/time-gap thresholds that
-    drive ai_summary.py's map-reduce splitting, and the prompt template
-    itself — then run it and see the result.
-
-    Deliberately reads/writes settings through ai_summary.py /
-    ai_summary_store.py, the SAME module the MCP tools
-    (get_ai_summary_settings/set_ai_summary_settings/run_ai_summary in
-    mcp_server.py) already use — a setting saved here and one saved via an
-    AI client editing it through MCP are the same setting, never two
-    independent copies, and a run triggered from either surface sends
-    exactly the same data the same way.
-    """
-
-    def __init__(self, case_dir: str, platform: str, reports: list,
-                parent=None):
-        """*reports* is [(script_name, display_label), ...] for every
-        report that's actually been run in this case — built by the caller
-        (ArtifactViewerMixin._open_ai_summary_dialog) the same way
-        _refresh_artifact_tab already enumerates completed parsers, so
-        this dialog never needs its own copy of that logic."""
-        super().__init__(parent)
-        self.setWindowTitle("AI Summary")
-        self._case_dir = case_dir
-        self._platform = platform
-        self._worker = None
-        self._model_worker = None
-        self._generating_script_name = None
-        self._column_checks: list[tuple[QCheckBox, str]] = []
-
-        outer = QVBoxLayout(self)
-
-        if not reports:
-            outer.addWidget(note_label(
-                "No artifact reports have been run in this case yet — run a "
-                "parser first (see the Apps node), then reopen AI Summary."))
-            close_btn = QPushButton("Close")
-            close_btn.clicked.connect(self.reject)
-            outer.addWidget(close_btn)
-            self.setMinimumSize(420, 120)
-            return
-
-        # Everything configuration-related lives in ONE scrollable section
-        # (report picker, columns, chunking, prompt, connection) — found
-        # necessary by direct testing: this dialog has enough content that
-        # a fixed dialog height (via setMinimumSize alone, the first cut's
-        # approach) squeezed rows below their natural size and made the
-        # chunk-size row visually collide with the column checklist above
-        # it. Wrapping the config section in a QScrollArea means it simply
-        # scrolls instead, regardless of how many columns a report has or
-        # how small the dialog gets resized — never another cramped-layout
-        # bug of this shape. The action buttons, progress log, and result
-        # area stay OUTSIDE the scroll, pinned at the bottom, since those
-        # are what an examiner needs visible at a glance once a run starts.
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        form_widget = QWidget()
-        form = QVBoxLayout(form_widget)
-
-        # ── Report picker ──────────────────────────────────────────────
-        report_row = QHBoxLayout()
-        report_row.addWidget(QLabel("Report:"))
-        self._report_combo = QComboBox()
-        for script_name, label in reports:
-            self._report_combo.addItem(label, script_name)
-        report_row.addWidget(self._report_combo, 1)
-        form.addLayout(report_row)
-
-        # ── Columns to send ────────────────────────────────────────────
-        # Per-chat mode (2026-10-24): a report declaring chat_groups is
-        # summarised one chat at a time, shown in the Text tab when the
-        # chat is opened; columns/chunking don't apply there.
-        self._chat_mode_note = note_label(
-            "This is a messaging report, so it is summarised one chat at a time. "
-            "Each summary appears in the bottom Text tab when you open that chat "
-            "(or all of them when you open Chat Groups). The model fills in a fixed "
-            "checklist (picture requests, meeting or calls, delete/hide/don't tell, "
-            "sex/age/money/drugs/threats) with quoted words and message numbers; "
-            "the app checks every entry, works out who sent media itself, and adds "
-            "its own word scan as a safety net.")
-        form.addWidget(self._chat_mode_note)
-        self._only_missing_check = QCheckBox(
-            "Only chats without an up-to-date summary (skip unchanged chats)")
-        self._only_missing_check.setChecked(True)
-        form.addWidget(self._only_missing_check)
-        self._which_row = QWidget()
-        which_lay = QHBoxLayout(self._which_row)
-        which_lay.setContentsMargins(0, 0, 0, 0)
-        which_lay.addWidget(QLabel("Which chats:"))
-        self._which_combo = QComboBox()
-        self._which_combo.addItem("Chats with red flags, highest first", "flagged")
-        self._which_combo.addItem("Top 10 by red flags", "top10")
-        self._which_combo.addItem("All chats", "all")
-        self._which_combo.setToolTip(
-            "Red-flagged chats first, so the model spends its time where it matters. Chats over "
-            "150 messages are summarised around their strongest red-flag session.")
-        which_lay.addWidget(self._which_combo, 1)
-        form.addWidget(self._which_row)
-        self._meaning_row = QWidget()
-        meaning_lay = QHBoxLayout(self._meaning_row)
-        meaning_lay.setContentsMargins(0, 0, 0, 0)
-        meaning_lay.addWidget(QLabel("Embedding model (meaning check):"))
-        self._embed_combo = QComboBox()
-        self._embed_combo.setEditable(True)
-        meaning_lay.addWidget(self._embed_combo, 1)
-        self._meaning_btn = QPushButton("Run Meaning Check")
-        self._meaning_btn.setToolTip(
-            "Turn every message into a meaning vector with the local embedding model, so Red "
-            "Flags can also find messages that mean something like known grooming messages in "
-            "other words. Each message is only embedded once.")
-        self._meaning_btn.clicked.connect(self._on_meaning_check)
-        meaning_lay.addWidget(self._meaning_btn)
-        form.addWidget(self._meaning_row)
-
-        columns_group = QGroupBox("Columns to send")
-        self._columns_group = columns_group
-        self._columns_layout = QVBoxLayout(columns_group)
-        self._columns_layout.setSpacing(2)
-        form.addWidget(columns_group)
-
-        # ── Chunking ───────────────────────────────────────────────────
-        chunk_group = QGroupBox("Chunking")
-        self._chunk_group = chunk_group
-        chunk_group_layout = QVBoxLayout(chunk_group)
-        chunk_row = QHBoxLayout()
-        chunk_row.addWidget(QLabel("Rows per chunk (max):"))
-        self._chunk_size_spin = QSpinBox()
-        self._chunk_size_spin.setRange(1, 1000)
-        chunk_row.addWidget(self._chunk_size_spin)
-        chunk_row.addSpacing(20)
-        chunk_row.addWidget(QLabel("New chunk after a gap of (minutes):"))
-        self._max_gap_spin = QDoubleSpinBox()
-        self._max_gap_spin.setRange(0.5, 100000)
-        self._max_gap_spin.setDecimals(1)
-        chunk_row.addWidget(self._max_gap_spin)
-        chunk_row.addStretch()
-        chunk_group_layout.addLayout(chunk_row)
-        chunk_group_layout.addWidget(note_label(
-            "Rows are grouped into chunks along natural time gaps in the "
-            "data, not fixed counts — a chunk only splits mid-session if it "
-            "also hits the row cap above. Each chunk gets its own LLM call; "
-            "more than one chunk is then combined into a final narrative."))
-        form.addWidget(chunk_group)
-
-        # ── Prompt ─────────────────────────────────────────────────────
-        prompt_group = QGroupBox("Prompt template (must contain {data})")
-        prompt_group_layout = QVBoxLayout(prompt_group)
-        self._prompt_edit = QPlainTextEdit()
-        self._prompt_edit.setFixedHeight(140)
-        prompt_group_layout.addWidget(self._prompt_edit)
-        self._prompt_error = error_label()
-        prompt_group_layout.addWidget(self._prompt_error)
-        form.addWidget(prompt_group)
-
-        # ── Connection ─────────────────────────────────────────────────
-        conn_group = QGroupBox("Local LLM connection")
-        conn_group_layout = QVBoxLayout(conn_group)
-        conn_row = QHBoxLayout()
-        conn_row.addWidget(QLabel("Endpoint:"))
-        self._endpoint_edit = QLineEdit()
-        conn_row.addWidget(self._endpoint_edit, 1)
-        conn_group_layout.addLayout(conn_row)
-
-        key_row = QHBoxLayout()
-        key_row.addWidget(QLabel("API key:"))
-        self._api_key_edit = QLineEdit()
-        self._api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        key_row.addWidget(self._api_key_edit, 1)
-        conn_group_layout.addLayout(key_row)
-
-        model_row = QHBoxLayout()
-        model_row.addWidget(QLabel("Model:"))
-        self._model_combo = QComboBox()
-        self._model_combo.setEditable(True)
-        model_row.addWidget(self._model_combo, 1)
-        self._refresh_models_btn = QPushButton("Refresh Models")
-        self._refresh_models_btn.clicked.connect(self._on_refresh_models)
-        model_row.addWidget(self._refresh_models_btn)
-        conn_group_layout.addLayout(model_row)
-
-        self._connection_status = note_label("")
-        conn_group_layout.addWidget(self._connection_status)
-        form.addWidget(conn_group)
-
-        form.addStretch()
-        scroll.setWidget(form_widget)
-        outer.addWidget(scroll, 1)
-
-        # ── Action buttons (pinned, not scrolled) ─────────────────────
-        btn_row = QHBoxLayout()
-        self._save_btn = QPushButton("Save Settings")
-        self._save_btn.clicked.connect(self._on_save_settings)
-        self._generate_btn = QPushButton("Generate Summary")
-        self._generate_btn.clicked.connect(self._on_generate)
-        self._stop_btn = QPushButton("Stop")
-        self._stop_btn.setToolTip("Stop after the chat being summarised now; finished ones are kept")
-        self._stop_btn.clicked.connect(self._on_stop)
-        self._stop_btn.setVisible(False)
-        self._close_btn = QPushButton("Close")
-        self._close_btn.clicked.connect(self.reject)
-        btn_row.addWidget(self._save_btn)
-        btn_row.addStretch()
-        btn_row.addWidget(self._generate_btn)
-        btn_row.addWidget(self._stop_btn)
-        btn_row.addWidget(self._close_btn)
-        outer.addLayout(btn_row)
-
-        # ── Log (pinned) — a lightweight sense of what's being sent/
-        # returned call-by-call, fed by AISummaryWorker's progress signal
-        # (itself fed by ai_summary.run_summary's own progress callback).
-        # Deliberately just short status lines, never the actual chunk
-        # text/prompt content — see the "not too much data" ask this was
-        # built for. ──────────────────────────────────────────────────
-        log_group = QGroupBox("Log")
-        log_group_layout = QVBoxLayout(log_group)
-        self._log_edit = QPlainTextEdit()
-        self._log_edit.setReadOnly(True)
-        self._log_edit.setFixedHeight(90)
-        self._log_edit.setFont(QFont("Courier", 10))
-        log_group_layout.addWidget(self._log_edit)
-        outer.addWidget(log_group)
-
-        # ── Result (pinned) ────────────────────────────────────────────
-        result_group = QGroupBox("Result")
-        result_group_layout = QVBoxLayout(result_group)
-        self._status_label = note_label("Ready.")
-        result_group_layout.addWidget(self._status_label)
-        self._output_edit = QPlainTextEdit()
-        self._output_edit.setReadOnly(True)
-        result_group_layout.addWidget(self._output_edit, 1)
-
-        self._show_chunks_check = QCheckBox("Show per-chunk detail")
-        self._show_chunks_check.toggled.connect(self._on_toggle_chunk_detail)
-        result_group_layout.addWidget(self._show_chunks_check)
-        self._chunk_detail_edit = QPlainTextEdit()
-        self._chunk_detail_edit.setReadOnly(True)
-        self._chunk_detail_edit.setFixedHeight(140)
-        self._chunk_detail_edit.setVisible(False)
-        result_group_layout.addWidget(self._chunk_detail_edit)
-        outer.addWidget(result_group, 1)
-
-        # A true floor (the dialog can be resized smaller and the scroll
-        # area absorbs it) plus an explicit initial size that actually
-        # fits the content — NOT relying on Qt's sizeHint-on-first-show,
-        # since setMinimumSize below would itself pre-empt that (the exact
-        # bug this whole restructure fixes; see the scroll-area comment
-        # above). resize() after setMinimumSize wins since it's above the
-        # floor either way.
-        self.setMinimumSize(560, 480)
-        self.resize(720, 860)
-
-        self._report_combo.currentIndexChanged.connect(self._on_report_changed)
-        self._on_report_changed()
-
-    # ── Helpers ────────────────────────────────────────────────────────
-
-    def _current_script_name(self):
-        return self._report_combo.currentData()
-
-    def _is_chat_report(self, script_name) -> bool:
-        from artifact_runner import list_artifacts
-        mod = {sn: m for sn, m in list_artifacts(self._platform)}.get(script_name)
-        return bool(getattr(mod, 'chat_groups', None))
-
-    def _rebuild_column_checks(self, all_columns: list, selected: set) -> None:
-        while self._columns_layout.count():
-            item = self._columns_layout.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
-        self._column_checks = []
-        for col in all_columns:
-            cb = QCheckBox(col)
-            cb.setChecked(col in selected)
-            self._columns_layout.addWidget(cb)
-            self._column_checks.append((cb, col))
-        self._columns_layout.addStretch()
-
-    def _collect_selected_columns(self) -> list:
-        return [col for cb, col in self._column_checks if cb.isChecked()]
-
-    def _validate_prompt(self) -> bool:
-        if "{data}" not in self._prompt_edit.toPlainText():
-            self._prompt_error.setText(
-                "Prompt must contain a {data} placeholder — nothing would be sent otherwise.")
-            return False
-        self._prompt_error.setText("")
-        return True
-
-    # ── Slots ──────────────────────────────────────────────────────────
-
-    def _on_report_changed(self, *_args) -> None:
-        import ai_summary
-        import ai_summary_store
-        script_name = self._current_script_name()
-        if not script_name:
-            return
-        settings = ai_summary.get_settings(self._case_dir, script_name)
-        self._rebuild_column_checks(settings["all_columns"], set(settings["columns"]))
-        self._chunk_size_spin.setValue(settings["chunk_size"])
-        self._max_gap_spin.setValue(settings["max_gap_minutes"])
-        self._chat_mode = self._is_chat_report(script_name)
-        for w in (self._columns_group, self._chunk_group):
-            w.setVisible(not self._chat_mode)
-        for w in (self._chat_mode_note, self._only_missing_check, self._meaning_row, self._which_row):
-            w.setVisible(self._chat_mode)
-        if self._chat_mode and not self._embed_combo.currentText():
-            self._embed_combo.addItem(ai_summary_store.get_embedding_model())
-        self._show_chunks_check.setVisible(not self._chat_mode)
-        if self._chat_mode:
-            self._show_chunks_check.setChecked(False)
-        self._generate_btn.setText("Summarise Chats" if self._chat_mode else "Generate Summary")
-        self._prompt_edit.setPlainText(ai_summary_store.get_chat_prompt(script_name)
-                                       if self._chat_mode else settings["prompt"])
-        self._prompt_error.setText("")
-
-        conn = ai_summary_store.get_connection()
-        self._endpoint_edit.setText(conn["endpoint"])
-        self._api_key_edit.setText(conn["api_key"])
-        self._model_combo.clear()
-        if conn["model"]:
-            self._model_combo.addItem(conn["model"])
-        self._model_combo.setCurrentText(conn["model"])
-
-        self._output_edit.clear()
-        self._chunk_detail_edit.clear()
-        self._log_edit.clear()
-        self._status_label.setText(
-            "Ready." if settings["all_columns"] else
-            "This report has no columns yet — has it been run in this case?")
-
-    def _on_save_settings(self) -> bool:
-        import ai_summary_store
-        if not self._validate_prompt():
-            return False
-        if getattr(self, '_chat_mode', False):
-            ai_summary_store.set_chat_prompt(self._current_script_name(),
-                                             self._prompt_edit.toPlainText())
-            ai_summary_store.set_connection(
-                endpoint=self._endpoint_edit.text().strip(),
-                api_key=self._api_key_edit.text(),
-                model=self._model_combo.currentText().strip(),
-            )
-            self._status_label.setText("Settings saved.")
-            return True
-        columns = self._collect_selected_columns()
-        if not columns:
-            self._prompt_error.setText("Select at least one column to send.")
-            return False
-        ai_summary_store.set_report_settings(
-            self._current_script_name(),
-            columns=columns,
-            chunk_size=self._chunk_size_spin.value(),
-            max_gap_minutes=self._max_gap_spin.value(),
-            prompt=self._prompt_edit.toPlainText(),
-        )
-        ai_summary_store.set_connection(
-            endpoint=self._endpoint_edit.text().strip(),
-            api_key=self._api_key_edit.text(),
-            model=self._model_combo.currentText().strip(),
-        )
-        self._status_label.setText("Settings saved.")
-        return True
-
-    def _on_refresh_models(self) -> None:
-        endpoint = self._endpoint_edit.text().strip()
-        if not endpoint:
-            self._connection_status.setText("Enter an endpoint first.")
-            return
-        # *endpoint* is the full chat-completions URL; the models list
-        # lives at the API root instead (see local_llm.list_models).
-        base = endpoint
-        if base.endswith("/chat/completions"):
-            base = base[: -len("/chat/completions")]
-        self._refresh_models_btn.setEnabled(False)
-        self._connection_status.setText("Checking…")
-        self._model_worker = ModelListWorker(base, self._api_key_edit.text())
-        self._model_worker.done.connect(self._on_models_listed)
-        self._model_worker.start()
-
-    def _on_models_listed(self, result: dict) -> None:
-        self._refresh_models_btn.setEnabled(True)
-        if "error" in result:
-            self._connection_status.setText(f"Could not reach server: {result['error']}")
-            return
-        models = result.get("models", [])
-        embed_models = [m for m in models if "embed" in m.lower()]
-        if embed_models:
-            cur_embed = self._embed_combo.currentText()
-            self._embed_combo.clear()
-            self._embed_combo.addItems(embed_models)
-            if cur_embed:
-                self._embed_combo.setCurrentText(cur_embed)
-        models = [m for m in models if "embed" not in m.lower()] or models
-        current = self._model_combo.currentText()
-        self._model_combo.clear()
-        self._model_combo.addItems(models)
-        if current and current not in models:
-            self._model_combo.addItem(current)
-        self._model_combo.setCurrentText(current)
-        self._connection_status.setText(
-            f"{len(models)} model(s) found." if models else
-            "Connected, but no models are currently loaded.")
-
-    def _on_generate(self) -> None:
-        if not self._on_save_settings():
-            return
-        if getattr(self, '_chat_mode', False):
-            self._on_generate_chats()
-            return
-        script_name = self._current_script_name()
-        self._generating_script_name = script_name
-        for w in (self._generate_btn, self._save_btn, self._report_combo, self._close_btn):
-            w.setEnabled(False)
-        self._output_edit.clear()
-        self._chunk_detail_edit.clear()
-        self._log_edit.clear()
-        self._status_label.setText(
-            "Running — one LLM call per time-gap chunk, then a combine pass. "
-            "Can take from under a minute to several minutes depending on how "
-            "fragmented the data is.")
-
-        self._worker = AISummaryWorker(self._case_dir, script_name, self._platform)
-        self._worker.progress.connect(self._log_edit.appendPlainText)
-        self._worker.done.connect(self._on_generate_done)
-        self._worker.start()
-
-    def _on_generate_done(self, result: dict) -> None:
-        for w in (self._generate_btn, self._save_btn, self._report_combo, self._close_btn):
-            w.setEnabled(True)
-
-        if "error" in result:
-            self._status_label.setText(f"Error: {result['error']}")
-            completed = result.get("completed_chunks")
-            if completed:
-                self._output_edit.setPlainText(
-                    "(The final combine step failed — showing the per-chunk "
-                    "mini-summaries that did complete, so nothing already "
-                    "produced is lost.)\n\n" + self._render_chunks(completed))
-            return
-
-        self._output_edit.setPlainText(result["text"])
-        self._status_label.setText(
-            f"Done — {result['chunk_count']} chunk(s), {result['total_rows']} row(s).")
-        self._chunk_detail_edit.setPlainText(self._render_chunks(result.get("chunks", [])))
-
-        import ai_summary
-        ai_summary.save_summary(self._case_dir, self._generating_script_name, result)
-
-    def _on_generate_chats(self) -> None:
-        script_name = self._current_script_name()
-        self._generating_script_name = script_name
-        for w in (self._generate_btn, self._save_btn, self._report_combo, self._close_btn):
-            w.setEnabled(False)
-        self._stop_btn.setVisible(True)
-        self._stop_btn.setEnabled(True)
-        self._output_edit.clear()
-        self._log_edit.clear()
-        self._status_label.setText("Summarising chats (red-flagged first); each is saved as it finishes.")
-        keys, focus = None, None
-        parent = self.parent()
-        which = self._which_combo.currentData()
-        if parent is not None and hasattr(parent, '_art_red_flags'):
-            flags = parent._art_red_flags(script_name)
-            if parent._art_flags_pending(script_name):
-                self._status_label.setText("Red flags for this report are still being worked out "
-                                           "in the background; try again in a moment.")
-                for w in (self._generate_btn, self._save_btn, self._report_combo, self._close_btn):
-                    w.setEnabled(True)
-                self._stop_btn.setVisible(False)
-                return
-            ranked = sorted(flags, key=lambda k: -flags[k].get('score', 0))
-            focus = {k: f['session'] for k, f in flags.items() if f.get('session')}
-            if which == "flagged":
-                keys = [k for k in ranked if flags[k].get('score')]
-            elif which == "top10":
-                keys = [k for k in ranked if flags[k].get('score')][:10]
-            else:
-                keys = ranked
-            if not keys:
-                self._status_label.setText("No chats have red flags with the current keyword "
-                                           "lists — choose \"All chats\" to summarise them anyway.")
-                for w in (self._generate_btn, self._save_btn, self._report_combo, self._close_btn):
-                    w.setEnabled(True)
-                self._stop_btn.setVisible(False)
-                return
-        self._worker = ChatSummaryWorker(self._case_dir, script_name, self._platform,
-                                         self._only_missing_check.isChecked(), keys=keys, focus=focus)
-        self._worker.progress.connect(self._log_edit.appendPlainText)
-        self._worker.done.connect(self._on_chats_done)
-        self._worker.start()
-
-    def _on_meaning_check(self) -> None:
-        import ai_summary_store
-        if not self._on_save_settings():
-            return
-        model = self._embed_combo.currentText().strip()
-        if not model:
-            self._status_label.setText("Choose an embedding model (Refresh Models lists them).")
-            return
-        ai_summary_store.set_embedding_model(model)
-        for w in (self._generate_btn, self._save_btn, self._report_combo, self._close_btn,
-                  self._meaning_btn):
-            w.setEnabled(False)
-        self._stop_btn.setVisible(True)
-        self._stop_btn.setEnabled(True)
-        self._log_edit.clear()
-        self._status_label.setText("Meaning check: embedding messages (each only once)…")
-        self._worker = MeaningCheckWorker(self._case_dir, self._current_script_name(),
-                                          self._platform, model)
-        self._worker.progress.connect(self._log_edit.appendPlainText)
-        self._worker.done.connect(self._on_meaning_done)
-        self._worker.start()
-
-    def _on_meaning_done(self, result: dict) -> None:
-        for w in (self._generate_btn, self._save_btn, self._report_combo, self._close_btn,
-                  self._meaning_btn):
-            w.setEnabled(True)
-        self._stop_btn.setVisible(False)
-        if "error" in result:
-            self._status_label.setText(f"Meaning check failed: {result['error']}")
-            return
-        self._status_label.setText(
-            f"Meaning check done: {result.get('embedded', 0):,} message(s) embedded now, "
-            f"{result.get('cached', 0):,} already done. Red Flags now include meaning.")
-        parent = self.parent()
-        if parent is not None and hasattr(parent, '_art_refresh_chat_summary_text'):
-            parent._art_flags_mem = None
-            parent._art_refresh_chat_summary_text()
-
-    def _on_stop(self) -> None:
-        if self._worker is not None and isinstance(self._worker, (ChatSummaryWorker, MeaningCheckWorker)):
-            self._worker.stop()
-            self._stop_btn.setEnabled(False)
-            self._status_label.setText("Stopping after the current chat…")
-
-    def _on_chats_done(self, result: dict) -> None:
-        for w in (self._generate_btn, self._save_btn, self._report_combo, self._close_btn):
-            w.setEnabled(True)
-        self._stop_btn.setVisible(False)
-        if "error" in result:
-            self._status_label.setText(f"Error: {result['error']}")
-            return
-        self._status_label.setText(
-            f"{result['done']} chat(s) summarised, {result['skipped']} unchanged, "
-            f"{result['failed']} failed, in {result['seconds']:.0f} s"
-            + (f" — {result['flagged']} point(s) flagged ⚠" if result['flagged'] else "")
-            + ". Open a chat to read its summary in the Text tab.")
-        self._output_edit.setPlainText(
-            "Summaries are shown in the bottom Text tab: open a chat under Chat Groups, "
-            "or the Chat Groups folder for all of them.")
-        parent = self.parent()
-        if parent is not None and hasattr(parent, '_art_refresh_chat_summary_text'):
-            parent._art_refresh_chat_summary_text()
-
-    @staticmethod
-    def _render_chunks(chunks: list) -> str:
-        return "\n\n".join(
-            f"[{c['rows']} rows"
-            + (f", {c['time_range']}" if c.get("time_range") else "")
-            + f"]\n{c['text']}"
-            for c in chunks
-        )
-
-    def _on_toggle_chunk_detail(self, checked: bool) -> None:
-        self._chunk_detail_edit.setVisible(checked)
-
-    def closeEvent(self, event):
-        if self._worker and self._worker.isRunning():
-            event.ignore()
-        else:
-            super().closeEvent(event)
-
-
-# Local copy of ffs-explorer.py's QSettings names (app/ modules never import
-# the top-level script; see media_viewer.py's copy).
 _SETTINGS_ORG = "KlasScripts"
 _SETTINGS_APP = "FFS Explorer"
 _SIDEBAR_FOLDED_KEY = 'artifact_sidebar_folded'
@@ -2550,33 +1841,9 @@ class ArtifactViewerMixin:
         validation_layout.addWidget(self._art_validation_view)
         self._art_validation_script_name = None
 
-        # AI Summary group-root page — an app_group's designated overview
-        # member can opt in to showing its persisted AI Summary here
-        # (rendered as markdown/rich text) instead of a raw stats report;
-        # see artifacts/android/chrome_web_history.py's group_overview_mode
-        # and _art_show_ai_summary_panel below. Read-only display only —
-        # nothing on this page ever calls the LLM itself, that only
-        # happens through the AI Summary dialog (_open_ai_summary_dialog)
-        # or the MCP run_ai_summary tool, both of which persist their
-        # result the same way (ai_summary.save_summary) so either surface
-        # generating a summary makes it show up here.
-        ai_summary_page = QWidget()
-        ai_summary_page_layout = QVBoxLayout(ai_summary_page)
-        ai_summary_page_layout.setContentsMargins(4, 4, 4, 4)
-        self._art_ai_summary_label = note_label("")
-        ai_summary_page_layout.addWidget(self._art_ai_summary_label)
-        self._art_ai_summary_view = QTextBrowser()
-        self._art_ai_summary_view.setOpenExternalLinks(False)
-        ai_summary_page_layout.addWidget(self._art_ai_summary_view)
-
         # Document page — a report declaring view_mode = "document" (e.g.
         # artifacts/ios|android/device_info.py) renders as prose/markdown
-        # here instead of the normal table, via the SAME QTextBrowser
-        # widget the AI Summary page above already uses — this page is
-        # deliberately a separate, generic instance rather than reusing
-        # ai_summary_page itself, since that one is specifically tied to
-        # ai_summary.py's own generated-at/chunk-count label and the
-        # group_overview_mode dispatch, neither of which applies here.
+        # here instead of the normal table.
         # Storage stays completely unchanged: the module's run() still
         # returns list[dict] like every other parser (one row, one
         # "document_markdown" column) via the normal write_artifact_results
@@ -2595,8 +1862,7 @@ class ArtifactViewerMixin:
         self._art_stack.addWidget(self._art_script_view)  # 2
         self._art_stack.addWidget(_notes_page)             # 3
         self._art_stack.addWidget(validation_page)          # 4
-        self._art_stack.addWidget(ai_summary_page)          # 5
-        self._art_stack.addWidget(document_page)            # 6
+        self._art_stack.addWidget(document_page)            # 5
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self._build_art_sidebar())
@@ -2827,16 +2093,6 @@ class ArtifactViewerMixin:
                     cat_item.appendRow(_build_report_item(members[0][0]))
             root.appendRow(cat_item)
             self._art_tree_view.setExpanded(self._art_tree_model.indexFromItem(cat_item), True)
-
-        # A second, always-present top-level sibling — clicking it opens
-        # AISummaryDialog directly (see _on_art_tree_clicked) rather than
-        # showing a page of its own in _art_stack, so it needs no report-
-        # notes/script/source/etc. children the way a per-parser group
-        # does. Always shown, even with nothing parsed yet — the dialog
-        # itself explains when there's nothing to summarize yet.
-        ai_summary_item = _item("AI Summary", _ART_AI_SUMMARY)
-        ai_summary_item.setFont(QFont("Arial", weight=QFont.Weight.Bold))
-        self._art_tree_model.invisibleRootItem().appendRow(ai_summary_item)
 
         # Deliberately NOT auto-selecting/showing anything here, even
         # though this method also runs after a parser finishes running
@@ -3604,51 +2860,21 @@ class ArtifactViewerMixin:
                 ref, ref_label = newest, f"30 days before the newest message ({fmt(newest)})"
         return ref, ref_label
 
-    def _art_all_chat_messages(self) -> dict:
-        """{"<script>\x1f<chat key>": chat} for every chat_groups report run in
-        this case: the phone's own messaging, the harmless side of the
-        meaning check."""
-        import ai_summary
-        from artifact_db import list_completed_artifacts
-        from artifact_runner import list_artifacts
-        platform = 'android' if self._is_android_archive() else 'ios'
-        mods = {sn: m for sn, m in list_artifacts(platform)}
-        try:
-            with closing(_open_results_db(self._case_dir)) as conn:
-                done = list_completed_artifacts(conn)
-        except Exception:
-            done = []
-        out = {}
-        for sn in done:
-            mod = mods.get(sn)
-            decl = getattr(mod, 'chat_groups', None) if mod else None
-            if not decl:
-                continue
-            try:
-                chats = ai_summary.load_chat_messages(self._case_dir, sn, decl,
-                                                      getattr(mod, 'timestamp_fields', {}) or {})
-            except Exception:
-                continue
-            out.update({f"{sn}\x1f{k}": c for k, c in chats.items()})
-        return out
-
     def _art_red_flags(self, script_name: str, chats: list | None = None) -> dict:
         """{chat key: chat_flags result} for a chat_groups report (each with
         its chat 'name'), or {} while they are worked out in the background
         (_art_flags_pending is then True; the page or chat on show is
         refreshed when they arrive) or can't be (never breaks the page).
         Kept in memory and in casecache.db under chat_flags.fingerprint (the
-        report's rows, keyword lists, meaning-check vectors), so a page or
+        report's rows, keyword lists), so a page or
         chat opens at once after the first time. Until 2026-11-17 this
         re-scored every message on the GUI thread on every click: its key
         held the case databases' file times, which change all the time.
         *chats*: the Chat Groups summary when the caller has it."""
         try:
-            import ai_summary_store
             import chat_flags
             from artifact_runner import list_artifacts
-            model = ai_summary_store.get_embedding_model()
-            fp = chat_flags.fingerprint(self._case_dir, script_name, model)
+            fp = chat_flags.fingerprint(self._case_dir, script_name)
             mem = getattr(self, '_art_flags_mem', None)
             if mem is None:
                 mem = self._art_flags_mem = {}
@@ -3679,7 +2905,7 @@ class ArtifactViewerMixin:
                     act = _deletion_activity(c, ref, fmt, c['name'])
                     if isinstance(act[10], int) and act[10] > 0:
                         missing[c['key']] = act[10]
-            worker = RedFlagsWorker(self._case_dir, script_name, platform, missing, model, fp, self)
+            worker = RedFlagsWorker(self._case_dir, script_name, platform, missing, fp, self)
             worker.done.connect(self._art_red_flags_done)
             running[(self._case_dir, script_name)] = (fp, worker)
             worker.start()
@@ -3716,21 +2942,15 @@ class ArtifactViewerMixin:
             self._art_show_chat_summary_text(*target)
 
     def _art_show_chat_summary_text(self, script_name: str, key: str | None) -> None:
-        """Put the saved AI chat summary in the bottom Text tab: one chat's
-        (*key*), or every chat's when *key* is None (the Chat Groups
-        folder). Says so plainly when there is none yet."""
-        import ai_summary
+        """Put the red flags in the bottom Text tab: one chat's (*key*) with
+        its key messages in context, or every chat ranked when *key* is
+        None (the Chat Groups folder)."""
         import chat_flags
+        import chat_messages
         self._art_summary_text_target = (script_name, key)
-        try:
-            saved = ai_summary.load_chat_summaries(self._case_dir, script_name)
-        except Exception:
-            saved = {}
         flags = self._art_red_flags(script_name)
         pending = self._art_flags_pending(script_name)
         sep = "\n\n" + "═" * 70 + "\n\n"
-        how = ("No AI summary yet. To make one: AI Summary (bottom of the Device "
-               "Artifacts list) → choose this report → Summarise Chats.")
         if key is not None:
             chat = {}
             if not pending:
@@ -3746,23 +2966,20 @@ class ArtifactViewerMixin:
                         if memo and memo[0] == ck:
                             chat = memo[1]
                         else:
-                            chat = ai_summary.load_chat_messages(
+                            chat = chat_messages.load_chat_messages(
                                 self._case_dir, script_name, decl,
                                 getattr(mod, 'timestamp_fields', {}) or {}, only_key=key).get(key) or {}
                             self._art_one_chat_memo = (ck, chat)
                 except Exception:
                     chat = {}
-            rec = saved.get(key)
-            name = ((rec or {}).get("chat_name") or (flags.get(key) or {}).get("name")
-                    or chat.get("name") or "this chat")
+            name = (flags.get(key) or {}).get("name") or chat.get("name") or "this chat"
             parts = []
             if pending:
                 parts.append("RED FLAGS — being worked out in the background; this text "
                              "updates when done.")
             elif chat:
                 parts.append(chat_flags.report_text(name, chat["messages"], flags.get(key)))
-            parts.append(rec["report"] if rec else how)
-            self._load_text_preview(sep.join(parts), f"Red flags and AI summary — {name}")
+            self._load_text_preview(sep.join(parts), f"Red flags — {name}")
             return
         ranked = sorted((k for k in flags if flags[k].get("score")),
                         key=lambda k: -flags[k]["score"])
@@ -3788,25 +3005,8 @@ class ArtifactViewerMixin:
             note = next((f["rarity_note"] for f in flags.values() if f.get("rarity_note")), "")
             if note:
                 lines += ["", f"Note: {note}."]
-            first = next(iter(flags.values()), {})
-            state = first.get("meaning", "not run")
-            pool = first.get("meaning_pool", 0)
-            import meaning_check
-            if state != "not run" and pool < meaning_check.MIN_HARMLESS:
-                lines += ["", f"Meaning check: the phone has only {pool} message(s) to compare with, "
-                              "so meaning scores are less reliable here."]
-            if state != "complete":
-                lines += ["", "Meaning check: " + ("only partly run" if state == "partial" else "not run")
-                          + " — it finds messages that MEAN something like known grooming messages "
-                            "in other words. Run it from AI Summary → this report → Run Meaning "
-                            "Check (needs LM Studio with an embedding model)."]
             parts.append("\n".join(lines))
-        if saved:
-            recs = sorted(saved.values(), key=lambda r: (r["chat_name"] or "").lower())
-            parts += [r["report"] for r in recs]
-        else:
-            parts.append(how)
-        self._load_text_preview(sep.join(parts), "Red flags and AI chat summaries")
+        self._load_text_preview(sep.join(parts), "Red flags")
 
     def _art_refresh_chat_summary_text(self) -> None:
         """Re-show the summary for whatever chat/folder is open (after a run)."""
@@ -3842,19 +3042,10 @@ class ArtifactViewerMixin:
         role_val = index.data(Qt.ItemDataRole.UserRole)
         if not role_val:
             return
-        if role_val == _ART_AI_SUMMARY:
-            self._open_ai_summary_dialog()
-        elif role_val.startswith(_ART_GROUP):
+        if role_val.startswith(_ART_GROUP):
             self._art_show_report(role_val[len(_ART_GROUP):])
         elif role_val.startswith(_ART_APP_GROUP):
-            overview_script = role_val[len(_ART_APP_GROUP):]
-            from artifact_runner import list_artifacts
-            platform = 'android' if self._is_android_archive() else 'ios'
-            mod = {sn: m for sn, m in list_artifacts(platform)}.get(overview_script)
-            if getattr(mod, 'group_overview_mode', None) == 'ai_summary':
-                self._art_show_ai_summary_panel(overview_script)
-            else:
-                self._art_show_report(overview_script)
+            self._art_show_report(role_val[len(_ART_APP_GROUP):])
         elif role_val.startswith(_ART_NOTES):
             self._art_show_notes(role_val[len(_ART_NOTES):])
         elif role_val.startswith(_ART_SCRIPT):
@@ -4389,38 +3580,6 @@ class ArtifactViewerMixin:
         self._art_update_worker = worker   # keep a reference so it isn't GC'd mid-run
         worker.start()
 
-    def _art_show_ai_summary_panel(self, script_name: str) -> None:
-        """Group-root landing view for an app_group whose designated
-        overview member opts in via group_overview_mode = "ai_summary"
-        (see artifacts/android/chrome_web_history.py) — shows the LAST
-        GENERATED AI Summary for that report (ai_summary.load_summary),
-        rendered as markdown/rich text via QTextBrowser.setMarkdown,
-        rather than a raw stats table. Nothing here ever calls the LLM
-        itself — generating/regenerating only happens through the AI
-        Summary dialog (_open_ai_summary_dialog) or the MCP run_ai_summary
-        tool, both of which persist their result the same way
-        (ai_summary.save_summary); this is a read-only display of
-        whichever surface generated it last."""
-        import ai_summary
-        summary = ai_summary.load_summary(self._case_dir, script_name) if self._case_dir else None
-        if not summary:
-            self._art_ai_summary_label.setText(
-                "No AI summary has been generated yet for this report.")
-            self._art_ai_summary_view.setMarkdown(
-                "Open **AI Summary** from the tree, pick this report, and click "
-                "**Generate Summary** to create one. This view shows the result "
-                "once one exists — nothing here calls the model itself."
-            )
-        else:
-            generated = _local_date(summary.get("generated_at") or "")
-            self._art_ai_summary_label.setText(
-                f"Generated {generated or 'unknown date'} — "
-                f"{summary['chunk_count']} chunk(s), {summary['total_rows']} row(s) "
-                f"of real data went into this. It's an AI-generated narrative, not "
-                f"raw evidence — verify anything material against the underlying "
-                f"report before relying on it.")
-            self._art_ai_summary_view.setMarkdown(summary["text"])
-        self._art_stack.setCurrentIndex(5)
 
     def _art_show_report(self, script_name: str, scope: tuple | None = None,
                          scope_key: str | None = None):
@@ -4488,7 +3647,7 @@ class ArtifactViewerMixin:
                 self.status_bar.showMessage(f"Could not load report: {exc}")
             conn.close()
             self._art_document_view.setMarkdown(row[0] if row else "*No data.*")
-            self._art_stack.setCurrentIndex(6)
+            self._art_stack.setCurrentIndex(5)
             return
 
         # record_source (see Conventions): a list of {label, file_key,
@@ -4792,7 +3951,7 @@ class ArtifactViewerMixin:
     def _art_show_messages_around(self, script_name: str, rowid, n: int) -> None:
         """The report limited to *rowid*'s chat and the *n* messages either
         side of it, ordered as the chat is (time, then rowid; rows with no
-        time last, as ai_summary.load_chat_messages orders them), with
+        time last, as chat_messages.load_chat_messages orders them), with
         *rowid* selected. Says so when the row is gone."""
         from artifact_runner import list_artifacts
         platform = 'android' if self._is_android_archive() else 'ios'
@@ -5343,38 +4502,6 @@ class ArtifactViewerMixin:
         dlg.parsers_completed.connect(self._on_attachment_links_changed)
         dlg.exec()
 
-    def _open_ai_summary_dialog(self) -> None:
-        """Entry point for the tree's "AI Summary" node (_ART_AI_SUMMARY).
-        Builds the list of already-completed reports the same way
-        _refresh_artifact_tab enumerates them, then hands off to
-        AISummaryDialog for everything else — column selection, chunk
-        size/time-gap thresholds, prompt editing, connection settings, and
-        running it, all backed by ai_summary.py/ai_summary_store.py (the
-        same modules the MCP tools use)."""
-        if not self._case_dir:
-            QMessageBox.information(self, "No Case Folder",
-                                    "A case folder is required for AI Summary.\n"
-                                    "Use File → Process Case… to set one first.")
-            return
-        from artifact_db import list_completed_artifacts
-        from artifact_runner import list_artifacts
-        platform = 'android' if self._is_android_archive() else 'ios'
-        try:
-            with closing(_open_results_db(self._case_dir)) as case_conn:
-                completed = list_completed_artifacts(case_conn)
-        except Exception:
-            completed = []
-        modules = {sn: mod for sn, mod in list_artifacts(platform)}
-        reports = sorted(
-            ((sn, getattr(modules.get(sn), 'name', sn)) for sn in completed),
-            key=lambda t: t[1].lower(),
-        )
-        dlg = AISummaryDialog(self._case_dir, platform, reports, parent=self)
-        dlg.exec()
-
-    # ── Photos.sqlite quick-process offer ─────────────────────────────────────
-
-    @staticmethod
     def _is_ios_media_path(ui_path: str) -> bool:
         """True for the iOS media root or any subfolder, for both Cellebrite
         ('mobile/Media/…') and GrayKey ('private/var/mobile/Media/…')."""

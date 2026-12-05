@@ -1,6 +1,6 @@
 """report_columns_store.py — per-report column ORDER and VISIBILITY state
 for the Artifact Viewer's Report table (added 2026-08-30), keyed by bare
-script_name (same convention as ai_summary_store.py/parser_versions.py —
+script_name (same convention as research_store.py/parser_versions.py —
 a script's own name, no platform prefix, since a report is addressed the
 same way everywhere in this app).
 
@@ -47,7 +47,7 @@ _session_visible: dict[str, list] = {}
 
 def store_path() -> str:
     """Location of report_columns.json (next to exe when frozen, else
-    config/) — same convention as research_store.py/ai_summary_store.py.
+    config/) — same convention as research_store.py.
     Holds column ORDER only — see the module docstring for why visibility
     is intentionally not part of this file."""
     if getattr(sys, "frozen", False):
@@ -58,7 +58,7 @@ def store_path() -> str:
 
 def load() -> dict:
     """Return the whole settings dict; cached by file mtime+size, same
-    pattern as research_store.load()/ai_summary_store.load()."""
+    pattern as research_store.load()."""
     path = store_path()
     try:
         st = os.stat(path)
@@ -227,7 +227,7 @@ def columns_for_this_view(chosen, populated, one_chat=False, direct=False) -> li
 def get_visible_columns(script_name: str, all_columns: list):
     """The CURRENT-SESSION visible-column list for *script_name*,
     filtered to only names still present in *all_columns* (drops a stale
-    name the same way ai_summary_store.get_report_settings does — a
+    name the same way research_store keys its entries — a
     parser's own columns can change between versions). Returns None
     (meaning "never customized THIS session") if the examiner hasn't
     picked All/Core/None/a custom subset for this report since the app

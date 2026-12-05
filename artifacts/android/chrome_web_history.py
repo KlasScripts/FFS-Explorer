@@ -1,17 +1,11 @@
 name = "Chrome Web History"
 app_group_label = "Chrome"
 group_sort_key = 1
-# Clicking the bold "Chrome" parent node itself shows THIS report's
-# generated AI Summary (rendered as markdown/HTML), not a raw stats
-# dashboard -- chrome_overview.py (a one-row counts table) was removed
-# 2026-08-29 per direct feedback that it "does not really add anything";
-# an interpretive narrative of what the activity actually shows is more
-# useful as the group's landing view than a bare count table. See
-# artifact_viewer.py's _refresh_artifact_tab/_on_art_tree_clicked for the
-# is_group_overview + group_overview_mode mechanism, and ai_summary.py's
-# save_summary/load_summary for where the persisted text comes from.
+# Clicking the bold "Chrome" parent node itself shows THIS report (the
+# group's overview member; is_group_overview, see artifact_viewer.py's
+# _refresh_artifact_tab/_on_art_tree_clicked). It showed a generated AI
+# summary until the local-AI features were removed (2026-12-05).
 is_group_overview = True
-group_overview_mode = "ai_summary"
 description = (
     "Every page Chrome visited, one row per visit event -- typed vs "
     "clicked-link vs omnibox-search vs redirect is decoded from "

@@ -51,7 +51,7 @@ def write_artifact_results(
         # missing/unknown field. Confirmed a real, shipped bug: found via
         # chrome_overview.py's total_downloads (a real, meaningful
         # confirmed-zero count) rendering as a blank cell everywhere this
-        # table is read (Report table, query_artifact, AI Summary).
+        # table is read (Report table, query_artifact).
         # `.get(c)` alone still correctly returns '' for a genuinely
         # missing key or a value that's already None.
         value = row.get(c)

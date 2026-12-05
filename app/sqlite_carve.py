@@ -1658,8 +1658,8 @@ def _epoch_seconds(raw_value, unit_code: str):
     artifact_runner.py's docstring) -> UTC epoch seconds, or None if it
     can't be evaluated (non-numeric value, or an unrecognized unit_code).
     Deliberately re-implemented here rather than imported from
-    artifact_viewer.py/ai_summary.py (both already have their own copy of
-    this exact conversion) — this module has zero dependency on either, the
+    artifact_viewer.py (which already has its own copy of
+    this exact conversion) — this module has no dependency on it, the
     same reasoning blob_safe's own docstring gives for its own duplicated
     copy of mcp_server._blob_safe."""
     try:

@@ -27,7 +27,6 @@ SESSION_GAP_S = 2 * 3600
 REQUEST_MEDIA_S = 30 * 60
 MIN_CHATS_FOR_RARITY = 10
 _PICTURE_CATEGORY = "Pictures / camera"
-_MEANING = "Similar to known grooming messages"
 OPENER_MIN_CHATS = 3
 OPENER_MIN_CHARS = 8
 
@@ -35,8 +34,6 @@ OPENER_MIN_CHARS = 8
 def _category(term: dict) -> str:
     """Scoring category of a matched term."""
     cat = term.get("category") or ""
-    if term.get("list") == "meaning":
-        return cat
     if term.get("list") == "drugs":
         if cat.startswith("Drug name"):
             return "Drugs"
@@ -72,18 +69,12 @@ def level(score: float) -> str:
     return ""
 
 
-def score_chats(chats: dict, matcher, unexplained_missing: dict | None = None,
-                meaning: dict | None = None) -> dict:
+def score_chats(chats: dict, matcher, unexplained_missing: dict | None = None) -> dict:
     """*chats*: {key: {'name', 'messages': [{speaker, text, media, ts, time}]}}
-    (ai_summary.load_chat_messages). Returns {key: {score, level, categories,
+    (chat_messages.load_chat_messages). Returns {key: {score, level, categories,
     reasons, evidence: [(n, category, matched, how, speaker)], key_messages,
-    window, rarity_note}}. *meaning*: meaning_check.chat_meaning() output;
-    a message whose meaning resembles a known grooming message counts as the
-    category "Similar to known grooming messages" in its session."""
+    window, rarity_note}}."""
     unexplained_missing = unexplained_missing or {}
-    meaning = meaning or {}
-    bank = meaning.get("_bank") or []
-    import meaning_check
     hits_by_chat = {}
     chats_with_term: dict = {}
     for key, chat in chats.items():
@@ -98,17 +89,6 @@ def score_chats(chats: dict, matcher, unexplained_missing: dict | None = None,
             per_msg.append(hs)
             for h in hs:
                 seen_terms.add(id(h["term"]))
-        mk = meaning.get(key)
-        if mk:
-            for i, (sc, j) in enumerate(zip(mk["scores"], mk["nearest"])):
-                if sc > 0 and j is not None and i < len(per_msg):
-                    ex = bank[j]
-                    per_msg[i] = per_msg[i] + [{
-                        "term": {"term": ex["text"], "category": meaning_check.CATEGORY,
-                                 "list": "meaning", "source": ex.get("source", "")},
-                        "matched": (chat["messages"][i].get("text") or "")[:80],
-                        "how": f"meaning score {sc:.2f}, like \"{ex['text']}\" ({ex.get('source', '')})",
-                        "start": 0, "end": 0}]
         hits_by_chat[key] = per_msg
         for t in seen_terms:
             chats_with_term[t] = chats_with_term.get(t, 0) + 1
@@ -269,16 +249,12 @@ def report_text(name: str, messages: list, r: dict, context: int = 2) -> str:
             shown.add(k)
             m = messages[k - 1]
             text = m.get("text") or "[no text]"
-            for matched, c, _h in marks.get(k, []):
-                if c != _MEANING:
-                    text = text.replace(matched, f"»{matched}«", 1)
+            for matched, _c, _h in marks.get(k, []):
+                text = text.replace(matched, f"»{matched}«", 1)
             arrow = "▶" if k in key_set or k in marks else " "
             out.append(f"{arrow} #{k}  {m.get('time', '')[:16]}  {m.get('speaker', '')}: {text}")
             for matched, cat, how in marks.get(k, []):
-                if cat == _MEANING:
-                    out.append(f"        {cat}: {how}")
-                else:
-                    out.append(f"        {cat}: »{matched}«" + ("" if how == "exact" else f" ({how})"))
+                out.append(f"        {cat}: »{matched}«" + ("" if how == "exact" else f" ({how})"))
     return "\n".join(out)
 
 
@@ -289,7 +265,7 @@ def report_text(name: str, messages: list, r: dict, context: int = 2) -> str:
 # and worked out in a worker process (pure-Python CPU work in a QThread
 # starves the GUI of the GIL, as found for the carver, A-81).
 
-FLAGS_VERSION = 1          # bump when scoring changes: kept results are then not reused
+FLAGS_VERSION = 2          # bump when scoring changes: kept results are then not reused
 
 
 def report_stamp(case_dir: str, script_name: str) -> str:
@@ -315,13 +291,11 @@ def report_stamp(case_dir: str, script_name: str) -> str:
     return f"{hashlib.sha1((sql[0] if sql else '').encode()).hexdigest()[:12]}|{n}|{last}"
 
 
-def fingerprint(case_dir: str, script_name: str, model: str) -> str:
+def fingerprint(case_dir: str, script_name: str) -> str:
     """What the red flags of *script_name* depend on: the report's rows
     (count, last rowid, table definition), the keyword lists (files' size
-    and time), the meaning-check vectors kept for *model* (count) and
-    FLAGS_VERSION. Cheap: a few queries, no message read."""
+    and time) and FLAGS_VERSION. Cheap: a few queries, no message read."""
     import os
-    import sqlite3
     import keyword_lists
     parts = [str(FLAGS_VERSION), script_name, report_stamp(case_dir, script_name)]
     for path in (keyword_lists.user_path(), *[keyword_lists.baseline_path(n) for n in keyword_lists.LISTS]):
@@ -330,16 +304,6 @@ def fingerprint(case_dir: str, script_name: str, model: str) -> str:
             parts.append(f"{st.st_mtime_ns}:{st.st_size}")
         except OSError:
             parts.append('-')
-    try:
-        c = sqlite3.connect(f"file:{os.path.join(case_dir, 'casecache.db')}?mode=ro", uri=True, timeout=5)
-        try:
-            parts.append(str(c.execute("SELECT count(*) FROM text_embeddings WHERE model=?",
-                                       (model,)).fetchone()[0]))
-        finally:
-            c.close()
-    except sqlite3.Error:
-        parts.append('0')
-    parts.append(model or '')
     return "|".join(parts)
 
 
@@ -383,54 +347,25 @@ def cache_put(case_dir: str, script_name: str, fp: str, flags: dict) -> None:
         pass                       # a cache: never break the page
 
 
-def compute_for_report(case_dir: str, script_name: str, platform: str, missing: dict,
-                       model: str) -> dict:
+def compute_for_report(case_dir: str, script_name: str, platform: str, missing: dict) -> dict:
     """In the worker process: {chat key: flags} for *script_name*, each with
     the chat's 'name' added (so a page can list it without loading every
-    message) and the meaning-check state. *missing*: {chat key: deleted
-    messages no timer explains} from the Chat Groups summary."""
-    import ai_summary
+    message). *missing*: {chat key: deleted messages no timer explains}
+    from the Chat Groups summary."""
+    import chat_messages
     import keyword_lists
     import term_matcher
     from artifact_runner import list_artifacts
-    from artifact_db import list_completed_artifacts
-    import sqlite3
-    import os
-    mods = {sn: m for sn, m in list_artifacts(platform)}
-    mod = mods.get(script_name)
+    mod = {sn: m for sn, m in list_artifacts(platform)}.get(script_name)
     decl = getattr(mod, 'chat_groups', None) or {}
     if not decl:
         return {}
-    msgs = ai_summary.load_chat_messages(case_dir, script_name, decl,
-                                         getattr(mod, 'timestamp_fields', {}) or {})
+    msgs = chat_messages.load_chat_messages(case_dir, script_name, decl,
+                                            getattr(mod, 'timestamp_fields', {}) or {})
     matcher = term_matcher.Matcher(keyword_lists.enabled_terms())
-    meaning = {}
-    try:
-        import meaning_check
-        everything = {}
-        c = sqlite3.connect(f"file:{os.path.join(case_dir, 'caseresults.db')}?mode=ro", uri=True, timeout=5)
-        try:
-            done = list_completed_artifacts(c)
-        finally:
-            c.close()
-        for sn in done:
-            d = getattr(mods.get(sn), 'chat_groups', None) if mods.get(sn) else None
-            if not d:
-                continue
-            got = msgs if sn == script_name else ai_summary.load_chat_messages(
-                case_dir, sn, d, getattr(mods[sn], 'timestamp_fields', {}) or {})
-            everything.update({f"{sn}\x1f{k}": v for k, v in got.items()})
-        own = {f"{script_name}\x1f{k}": v for k, v in msgs.items()}
-        meaning = meaning_check.chat_meaning(case_dir, own, model, everything)
-        meaning = {(k.split("\x1f", 1)[1] if "\x1f" in k else k): v for k, v in meaning.items()}
-    except Exception:
-        meaning = {}
-    flags = score_chats(msgs, matcher, missing or {}, meaning)
+    flags = score_chats(msgs, matcher, missing or {})
     for k, f in flags.items():
         f['name'] = msgs.get(k, {}).get('name') or ''
-        f['meaning'] = ('complete' if meaning.get('_complete') else
-                        'partial' if meaning else 'not run')
-        f['meaning_pool'] = meaning.get('_harmless', 0)
     return flags
 
 
@@ -448,9 +383,8 @@ def _pool():
     return _POOL
 
 
-def compute_in_process(case_dir: str, script_name: str, platform: str, missing: dict,
-                       model: str) -> dict:
+def compute_in_process(case_dir: str, script_name: str, platform: str, missing: dict) -> dict:
     """compute_for_report() in the worker process; blocks the calling
     (non-GUI) thread without holding the GIL."""
     return _pool().submit(compute_for_report, case_dir, script_name, platform,
-                          missing, model).result()
+                          missing).result()

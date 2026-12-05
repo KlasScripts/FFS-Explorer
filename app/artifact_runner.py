@@ -1149,6 +1149,17 @@ def decompress_http_body(body: bytes, content_encoding: str) -> tuple[bytes | No
 # ── Loading ───────────────────────────────────────────────────────────────────
 
 def load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple[str, str]]]:
+    """Load all artifact scripts for a platform (one load at a time:
+    preload_in_background's thread and the window both load, and each load
+    records parser versions in parser_versions.json). See _load_artifacts."""
+    with _LOAD_LOCK:
+        return _load_artifacts(platform)
+
+
+_LOAD_LOCK = threading.Lock()
+
+
+def _load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple[str, str]]]:
     """Load all artifact scripts for a platform.
 
     Returns (modules, errors):
@@ -1343,6 +1354,21 @@ def list_artifacts(platform: str) -> list[tuple[str, object]]:
 
     Thin wrapper over load_artifacts() for callers that don't need load errors."""
     return load_artifacts(platform)[0]
+
+
+
+def preload_in_background(platforms=('ios', 'android')) -> None:
+    """Load every parser once on a background thread (B-99): the first load
+    imports the scripts and their libraries (0.47 s for iOS from source,
+    mostly file reads), which froze the window at case open; later loads
+    take ~0.03 s. Called once at startup, long before a case is open."""
+    def _run():
+        for platform in platforms:
+            try:
+                load_artifacts(platform)
+            except Exception:
+                pass
+    threading.Thread(target=_run, name='ffs-parser-preload', daemon=True).start()
 
 
 # ── File saving ───────────────────────────────────────────────────────────────

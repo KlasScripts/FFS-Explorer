@@ -19687,6 +19687,17 @@ if __name__ == "__main__":
     window.show()
     startup_log.step("main window show() called")
     QTimer.singleShot(0, startup_log.window_shown)
+    # The parser scripts' first load (imports) off the window, before any
+    # case opens: at case open it froze the window 0.66 s (B-99).
+    try:
+        import artifact_runner
+        artifact_runner.preload_in_background()
+    except Exception:
+        pass
+    # Scripted freeze check (release gate, scripts/freeze_check.py): only
+    # with --freeze-check <plan.json> on the command line.
+    import freeze_check
+    freeze_check.start_if_asked(window, sys.argv)
     # Freeze logger heartbeat (app/freeze_log.py): a freeze is the GUI thread
     # missing these beats. Parented to the app so it lives all session.
     import freeze_log

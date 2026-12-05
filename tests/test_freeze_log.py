@@ -236,3 +236,16 @@ def test_long_freeze_dumps_every_thread_once(fl, monkeypatch, tmp_path):
     assert '_busy_gui_work' in text and 'Thread ' in text
     rec = max(fl.recent, key=lambda r: r['seconds'])
     assert rec['seconds'] > 1.2
+
+
+def test_listeners_get_every_freeze_even_past_the_log_cap(fl, monkeypatch):
+    """The scripted freeze check (app/freeze_check.py) hears every freeze,
+    with the same text the log gets, also after MAX_LOGGED."""
+    monkeypatch.setattr(fl, 'MAX_LOGGED', 0)
+    heard = []
+    fl.listeners.append(lambda s, text: heard.append((s, text)))
+    _run_as_gui(fl, lambda: (_beat_for(fl, 0.4), _busy_gui_work(0.9), _beat_for(fl, 0.4)))
+    assert heard
+    s, text = max(heard)
+    assert 0.6 < s < 1.5
+    assert text.startswith('GUI froze')

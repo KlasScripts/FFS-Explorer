@@ -96,6 +96,9 @@ _state = {
 }
 _lock = threading.Lock()
 recent: list[dict] = []   # the last few freezes (for tests and diagnostics)
+# called as listener(seconds, text) for every freeze, logged or not (the
+# scripted freeze check, app/freeze_check.py); runs on the watcher thread
+listeners: list = []
 _crash_file = None
 
 
@@ -442,9 +445,6 @@ def _end_freeze(seconds: float) -> None:
     rec['same_stretch'] = _state.get('same_stretch')
     del recent[:-19]
     recent.append(rec)
-    if _state['logged'] >= MAX_LOGGED:
-        return
-    _state['logged'] += 1
     try:
         # Lock starvation: the watcher itself could not run for most of it.
         starved = rec['starved'] >= 0.5 * seconds
@@ -497,7 +497,16 @@ def _end_freeze(seconds: float) -> None:
             lines.append('    every thread\'s stack at %.0f s is in crash.log' % HARD_S)
         for name, st, k in rec['others']:
             lines.append(f'    busy meanwhile: {name} ({k} samples): {_fmt(st)}')
-        _logger.warning('%s', '\n'.join(lines))
+        text = '\n'.join(lines)
+        for listener in list(listeners):
+            try:
+                listener(seconds, text)
+            except Exception:
+                pass
+        if _state['logged'] >= MAX_LOGGED:
+            return
+        _state['logged'] += 1
+        _logger.warning('%s', text)
     except Exception:
         pass
 

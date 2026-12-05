@@ -308,6 +308,8 @@ def _load_prefs() -> dict:
         # disk-heavy ones
         'worker_processes': s.value('worker_processes', 0, type=int),
         'disk_workers': s.value('disk_workers', 0, type=int),
+        # stage_timing.tsv in the case folder (on by default, owner 2026-12-05)
+        'performance_log': s.value('performance_log', True, type=bool),
     }
 
 
@@ -327,6 +329,7 @@ def _save_prefs(prefs: dict):
               bool(prefs.get('user_media_ignore_editable', False)))
     s.setValue('worker_processes', int(prefs.get('worker_processes', 0)))
     s.setValue('disk_workers', int(prefs.get('disk_workers', 0)))
+    s.setValue('performance_log', bool(prefs.get('performance_log', True)))
 
 
 def _apply_worker_processes(n: int | None = None, disk: int | None = None) -> int:
@@ -5180,6 +5183,10 @@ class PreferencesDialog(QDialog):
             "much of it; past some number of readers the disk is the limit. "
             "Workers run below normal priority, so the window stays "
             "responsive. Applies to the next stage started."))
+        self._perf_log_check = QCheckBox(
+            "Record a performance log (stage_timing.tsv in the case folder)")
+        self._perf_log_check.setChecked(bool(prefs.get('performance_log', True)))
+        layout.addWidget(self._perf_log_check)
 
         # ── Media Browser ────────────────────────────────────────────────────
         sep_media = QFrame()
@@ -5356,8 +5363,10 @@ class PreferencesDialog(QDialog):
             'user_media_ignore_editable': self._user_media_ignore_check.isChecked(),
             'worker_processes': self._worker_spin.value(),
             'disk_workers': self._disk_spin.value(),
+            'performance_log': self._perf_log_check.isChecked(),
         })
         _apply_worker_processes(self._worker_spin.value(), self._disk_spin.value())
+        stage_timing.ENABLED = self._perf_log_check.isChecked()
         self.accept()
 
 
@@ -19853,6 +19862,7 @@ if __name__ == "__main__":
         gc.callbacks.append(_gc_cb)
     try:
         _apply_worker_processes()
+        stage_timing.ENABLED = bool(_load_prefs().get('performance_log', True))
         startup_log.step("worker processes configured")
     except Exception:
         pass

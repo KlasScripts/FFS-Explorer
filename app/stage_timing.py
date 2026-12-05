@@ -5,7 +5,8 @@ MB/s. Written to stage_timing.tsv in the case folder, one row per stage,
 appended per run, so runs on different machines and worker settings can be
 compared (owner request 2026-11-28: use every core and the SSD fully).
 
-Measured every 0.5 s with psutil, the same way on Windows and Mac. What
+Measured every 2 s with psutil (0.5 s until 2026-12-05: the sampler showed
+up beside window freezes), the same way on Windows and Mac. What
 the numbers mean:
   - cores: CPU seconds of the app and its worker processes per second of
     wall time (4.0 = four cores busy). A worker that ends between two
@@ -28,7 +29,10 @@ FILE_NAME = 'stage_timing.tsv'
 COLUMNS = ['run_started_utc', 'stage', 'seconds', 'cores_avg', 'cores_peak', 'workers_peak',
            'read_mb_s_avg', 'read_mb_s_peak', 'write_mb_s_avg', 'read_gb', 'worker_setting',
            'logical_cores', 'physical_cores', 'ram_gb', 'os', 'note']
-INTERVAL = 0.5
+INTERVAL = 2.0
+# Preferences ▸ Performance "Record performance log" (on by default, owner
+# 2026-12-05): off, a StageLog records and writes nothing.
+ENABLED = True
 
 
 def machine() -> dict:
@@ -71,6 +75,7 @@ class StageLog:
         self._thread: threading.Thread | None = None
         self._written = False
         self.error = ''
+        self.enabled = ENABLED
         try:
             import psutil
             self._psutil = psutil
@@ -81,6 +86,8 @@ class StageLog:
 
     # ── stages ───────────────────────────────────────────────────────────
     def begin(self, name: str, sequential: bool = True) -> None:
+        if not self.enabled:
+            return
         try:
             with self._lock:
                 if name in self._open:

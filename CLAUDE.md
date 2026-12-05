@@ -27,6 +27,7 @@ section map below instead of reading it whole.
 | **`ASSUMPTIONS.md`** | **Every fact about the data and every design decision**, with its evidence: the FFS formats and paths, what the zip reader relies on, scan scope, recovery limits, review-feature decisions, rejected ideas and why, Qt/build pitfalls. |
 | `CLAUDE.md` (this file) | Code map and coding rules only. No facts or decision history. |
 | `WRITING_ARTIFACT_PARSERS.md` | How to write a parser, with examples. |
+| `STAGES.md` | Every stage the app runs (startup, case open, Process Case, parser runs, using the case, closing), each with what it does. Update it when a stage is added, removed or changed. |
 | **Issue log** (ffs-notes repo) | **Open bugs, features, and ideas.** GitHub issues on `KlasScripts/ffs-notes`, plus the `ISSUES.md` inbox there. See "Issue log" below. |
 | Thinking write-ups (ffs-notes `research/`) | Older ideas, the processing walkthrough, verification status, and review notes. Evidence only. Open work is the issue log. |
 

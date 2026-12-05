@@ -1722,6 +1722,21 @@ Tools menu when AI access was off once hid every other Tools action too.
   metadata is one msgpack map, and each slice would need its own copy of
   it (gigabytes) or the result shipped between processes.
 
+**A-101. The window thread only does work bounded by what is on screen.**
+*Decision (owner), 2026-12-05.* Work that grows with the case (all files,
+all media, all folders in a scope, every event, every parser) runs off the
+window (`app/off_window.py`: newest request wins, the result is handed to
+the window ready-made). A background thread never makes one call over a
+case-sized collection (one sort, set, msgpack pack or a copy of a big
+buffer holds Python's lock and freezes the window); it works in pieces
+(`off_window` helpers), or uses a process for long pure-Python work
+(A-81). Pool threads start at app start. Guarded by the freeze check
+(`scripts/freeze_check.py`, 0.25 s) on IOS17 and the synthetic
+300k-picture iPhone (`scripts/make_synthetic_media_case.py`) before a
+release. Evidence: every freeze found 2026-12-05 had this cause (case open
+up to 1.67 s, User Media 1.07 s, Timeline 0.45 s, a failed first-open
+parse 8 s).
+
 ## 17. Corrections needed elsewhere
 
 The four `FFS_processing.md` corrections below were applied on 2026-11-24.

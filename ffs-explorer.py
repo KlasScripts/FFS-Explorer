@@ -109,6 +109,7 @@ from zip_cd_cache import (CachedZipView, is_valid as _cd_cache_valid,
 from ffs_metadata import (_build_folder_tree, _find_missing_plists,
                           _UUID_RE, parse_archive_metadata, persist_result,
                           _parse_child as _ffs_parse_child,
+                          _folder_file_counts,
                           unpack_snapshot, frozenset_in_steps,
                           SNAPSHOT_KEY as _SNAPSHOT_KEY,
                           SNAPSHOT_VERSION as _SNAPSHOT_VERSION)
@@ -1614,34 +1615,6 @@ def _meta_col_keys_for(data: dict) -> tuple:
     entry (~0.4 s on an 830k-entry archive), so ZipMetadataWorker runs it
     before metadata_ready instead of the GUI thread (see _ui_extras)."""
     return tuple(k for k in _META_COL_HEADERS if _ft_any_set(data, k))
-
-
-def _folder_file_counts(folder_map, counts: dict) -> dict:
-    """Fill *counts* with every folder's file count, as
-    FastZipBrowser._count_files_recursive gives it (files under the folder,
-    recursively, each folder once), deepest folders first. Qt-free, for the
-    load worker: on the GUI thread the sort of every folder alone froze the
-    window 0.8 s on a 475k-folder case (2026-11-18)."""
-    folders = list(folder_map)
-    is_folder = set(folders).__contains__      # a C lookup, not the file table's
-    children = folder_map.get
-
-    def count(folder, visited):
-        if folder in counts:
-            return counts[folder]
-        if folder in visited:
-            return 0
-        visited.add(folder)
-        n = 0
-        for child in children(folder, []):
-            n += count(child, visited) if is_folder(child) else 1
-        counts[folder] = n
-        return n
-    for i, f in enumerate(sorted(folders, key=lambda p: p.count('/'), reverse=True)):
-        if i % 5000 == 0:
-            time.sleep(0)
-        count(f, set())
-    return counts
 
 
 def _duplicate_groups_for(duplicate_files: dict) -> dict:
@@ -3722,6 +3695,27 @@ def _run_in_slices(steps, alive, done) -> None:
 
 
 _SLICE = 2048         # items between yields of a sliced job
+
+
+def _sorted_in_slices(items, chunk: int = 20000, piece: int = 8192):
+    """Generator returning sorted(items) (the same order as list.sort), a
+    slice at a time for _run_in_slices: chunks sorted, then merged a piece
+    at a time, with a yield after each, so no one call sorts the whole
+    list on the window thread."""
+    items = items if isinstance(items, list) else list(items)
+    chunks = []
+    for lo in range(0, len(items), chunk):
+        chunks.append(sorted(items[lo:lo + chunk]))
+        yield
+    if len(chunks) <= 1:
+        return chunks[0] if chunks else []
+    out, it = [], heapq.merge(*chunks)
+    while True:
+        part = list(islice(it, piece))
+        if not part:
+            return out
+        out.extend(part)
+        yield
 
 
 def _sorted_order_in_slices(rows, steps, progress=None):
@@ -13059,23 +13053,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         first_page(paths, dirs, flags) is called once with the first
         _LAZY_FIRST_PAGE; progress(folders listed, folders, paths so far)
         now and then (B-80)."""
-        folders = list(folders)
-        extra_files = sorted(extra_files)
-        # the same order as list.sort, a slice of the work at a time
-        chunks = []
-        for lo in range(0, len(folders), 20000):
-            chunks.append(sorted(folders[lo:lo + 20000]))
-            yield
-        if len(chunks) > 1:
-            folders, it = [], heapq.merge(*chunks)
-            while True:
-                piece = list(islice(it, 8192))
-                if not piece:
-                    break
-                folders.extend(piece)
-                yield
-        else:
-            folders = chunks[0] if chunks else []
+        # both sorted a slice at a time (_sorted_in_slices): one sort of the
+        # 312,783 files User Media ticks was a single call on the window
+        folders = yield from _sorted_in_slices(folders)
+        extra_files = yield from _sorted_in_slices(extra_files)
         fm, meta = self.folder_map, self.full_metadata
         classify = self._classify_entry
         empty_entries = self._empty_folder_entries
@@ -13104,14 +13085,18 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         groups = chain(map(counted, folders), (extra_files,))
         candidates = chain.from_iterable(groups)
         n_batches = 0
-        while batch := list(islice(candidates, _SLICE)):
+        # small batches: the frame deadline is checked between batches, and
+        # beside busy worker threads one batch of _SLICE (2,048) files took
+        # ~1 s of frozen window in the exe on 312,783 ticked files
+        # (2026-12-05); progress every 16 of the old batch size
+        while batch := list(islice(candidates, _SLICE // 8)):
             add(batch)
             if not page_sent and len(out) >= self._LAZY_FIRST_PAGE:
                 n = self._LAZY_FIRST_PAGE
                 first_page(out[:n], dirs[:n], flags[:n])
                 page_sent = True
             n_batches += 1
-            if progress is not None and n_batches % 16 == 0:
+            if progress is not None and n_batches % 128 == 0:
                 progress(n_folders[0], len(folders), len(out))
             yield
         return out, dirs, (flags if path_flag is not None else None)

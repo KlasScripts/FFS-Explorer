@@ -28,7 +28,7 @@ import msgpack
 
 from adapters import FfsAdapter
 from db_utils import (_open_cache_db, load_guid_bundle_map, load_folder_data,
-                      save_blob, save_guid_bundle_map, save_folder_sizes,
+                      save_blob, save_guid_bundle_map, save_folder_sizes, save_folder_counts,
                       save_app_registry, open_blob)
 from zip_cd_cache import CachedZipView, load as _cd_cache_load
 
@@ -65,6 +65,38 @@ def _chunked(d: dict, n: int):
         if not block:
             return
         yield block
+
+
+def _folder_file_counts(folder_map, counts: dict) -> dict:
+    """Fill *counts* with every folder's file count, as
+    FastZipBrowser._count_files_recursive gives it (files under the folder,
+    recursively, each folder once), deepest folders first. Worked out in
+    the first-open parse process and saved with the folder sizes
+    (2026-12-05: on the load worker it shared Python's lock with the window
+    and froze it at the first open of 2.9 million entries); the load worker
+    still counts a case saved before that. On the GUI thread the sort of
+    every folder alone froze the window 0.8 s on a 475k-folder case
+    (2026-11-18)."""
+    folders = list(folder_map)
+    is_folder = set(folders).__contains__      # a C lookup, not the file table's
+    children = folder_map.get
+
+    def count(folder, visited):
+        if folder in counts:
+            return counts[folder]
+        if folder in visited:
+            return 0
+        visited.add(folder)
+        n = 0
+        for child in children(folder, []):
+            n += count(child, visited) if is_folder(child) else 1
+        counts[folder] = n
+        return n
+    for i, f in enumerate(sorted(folders, key=lambda p: p.count('/'), reverse=True)):
+        if i % 5000 == 0:
+            time.sleep(0)
+        count(f, set())
+    return counts
 
 
 def _empty_folder_entries(adapter_args, zip_names, ui_metadata, folder_map) -> list:
@@ -184,13 +216,20 @@ def pack_snapshot(adapter_args, delta, zip_names, zip_ui_paths,
     if file_table_dir:
         import file_table
         path = file_table.new_path(file_table_dir)
+        # the User Media locations, as a bit per file (file_table.USER_MEDIA)
+        try:
+            um = FfsAdapter(adapter_args[0], adapter_args[1], adapter_args[2],
+                            bool(adapter_args[3])).user_media_folders()
+        except Exception:
+            um = None
         try:
             try:
                 # zip_ui_paths as a bit per file (file_table.ZipPaths)
-                file_table.write(ui_metadata, folder_map, path, in_zip=zip_ui_paths)
+                file_table.write(ui_metadata, folder_map, path, in_zip=zip_ui_paths,
+                                 user_media=um)
                 ui_in_table = zip_ui_paths is not None
             except ValueError:
-                file_table.write(ui_metadata, folder_map, path)
+                file_table.write(ui_metadata, folder_map, path, user_media=um)
             table_name = os.path.basename(path)
             if table_out is not None:
                 table_out.append(path)
@@ -758,6 +797,8 @@ def parse_archive_metadata(zip_path: str, case_dir: str, status_cb=None,
         'metadata_only':  metadata_only,
         'guid_to_bundle': guid_to_bundle,
         'folder_sizes':   folder_sizes,
+        # every folder's file count (the Files column), saved beside the sizes
+        'folder_counts':  _folder_file_counts(folder_map, {}),
         'snapshot_blob':  snapshot_blob,
         'app_registry':   app_registry_rows,
         # the file table the snapshot names (persist_result removes the
@@ -785,6 +826,8 @@ def persist_result(case_dir: str, result: dict) -> None:
             save_guid_bundle_map(db, result['guid_to_bundle'])
         if result.get('need_save_sizes'):
             save_folder_sizes(db, result['folder_sizes'])
+        if result.get('folder_counts') is not None:
+            save_folder_counts(db, result['folder_counts'])
         if result.get('need_save_app_registry'):
             save_app_registry(db, result['app_registry'])
         if result.get('snapshot_blob') is not None:

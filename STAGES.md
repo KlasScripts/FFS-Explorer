@@ -29,7 +29,8 @@ later opens are quick.
 | Archive index (`.ffsidx`) | Builds a compact index of every entry in the zip (names, offsets, sizes, times), in a separate process. Names are read as A-80 says (UTF-8, backslashes kept). |
 | Repeated paths | Gives a file stored twice in the zip a "[capture 1 of 2]" name, so both copies are kept (A-72). |
 | Metadata parse | In a separate process: works out the format (Cellebrite or GrayKey, iOS or Android), reads each file's times, sizes and attributes, maps app container GUIDs to bundle ids (container plists, LaunchServices), builds the folder tree and folder sizes. |
-| File table (`.ffsfiles`) | Saves the file list and folder contents as one mapped file in the case folder, with each folder's position, so it is read in place, not loaded. |
+| File table (`.ffsfiles`) | Saves the file list and folder contents as one mapped file in the case folder, with each folder's position, so it is read in place, not loaded. Marks every file under a User Media location, so the User Media list never walks the case. |
+| Folder file counts | Counts how many files each folder holds (the Files column), saved beside the folder sizes. |
 | Header-scan counts | Counts how many files each header-scan tier would read, for Process Case and the header-scan banner. |
 | Empty folders, LevelDB folders | Notes which entries are empty folders and which folders are LevelDB/IndexedDB, once. |
 | Snapshot | Saves all of the above, so a reopen only reads it. |
@@ -46,11 +47,11 @@ later opens are quick.
 | Embedded media | Adds media found inside databases, plists and web cache records under their container, as children. |
 | Time columns | Works out which time columns this archive has (Created, Changed, Modified, Accessed only when present). |
 | File types and case results | In the background: the header-scan types, EXIF/video metadata, duplicate groups, report attachment links, the Photos.sqlite index and the time zone settings. |
-| Folder file counts | The Files column: how many files each folder holds, counted once and saved. |
+| Folder file counts | Reads the counts saved at the first open (a case made before they were saved is counted once, in the background). |
 | Folder list | Every folder path, saved, so ticking a large branch is instant. |
 | Archive reader | Prepares the zip reader for viewing and exporting files. |
 | Folder tree | Shown once the jobs it uses are done (types, empty folders, file counts, folder list, archive reader); filled in slices. The rest finish after. |
-| User Media list | In the background: every picture and video in the user-media locations, minus the ignore list and files marked seen. Fills the "User Media (N)" count. |
+| User Media list | In the background: every picture and video in the user-media locations (read from the file table's marks), minus the ignore list and files marked seen. Fills the "User Media (N)" count. |
 | Device information | Reads the device's name, model, OS version and similar, and labels the case. Shows a banner when the OS version is newer or older than the evidence locations were checked against. |
 | iOS System Check | In a separate process, once per case: signs of jailbreaking or sideloading, and how much of the system partition the extraction holds. Shown at open only when signs are found. |
 | Process Case | On a new case, opens Process Case (below) once everything above is done. Nothing runs until you press Run. |

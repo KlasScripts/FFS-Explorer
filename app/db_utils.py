@@ -1400,7 +1400,8 @@ def load_folder_data(conn: 'sqlite3.Connection') -> tuple[dict, dict]:
         if isinstance(value, list) and len(value) == 2:
             if value[0] != -1:   # -1 = sentinel written by save_folder_sizes before counts known
                 counts[path] = value[0]
-            sizes[path] = value[1]
+            if value[1] != -1:   # -1 = no size known: save_folder_counts for a folder with no size
+                sizes[path] = value[1]
         if i % 20_000 == 19_999:
             time.sleep(0)
     return counts, sizes
@@ -1449,8 +1450,10 @@ def save_folder_counts(conn: 'sqlite3.Connection', counts: dict) -> None:
         both.update(keys[lo:lo + off_window.CHUNK])
         off_window.yield_lock()
     paths = off_window.sorted_chunked(list(both))     # a set's order changes per run
+    # a folder with a count but no size (the root '') gets -1, "no size",
+    # not a size of 0 it never had
     save_blob(conn, 'folder_data', _FOLDER_DATA_VERSION, _pack_folder_data(
-        paths, lambda p: [counts.get(p, 0), existing_sizes.get(p, 0)]))
+        paths, lambda p: [counts.get(p, 0), existing_sizes.get(p, -1)]))
 
 
 # ── Device info ───────────────────────────────────────────────────────────────

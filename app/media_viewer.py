@@ -2058,7 +2058,14 @@ class MediaViewerMixin:
                     return list(found)
             except Exception:
                 pass
-        under = self._user_media_files_under(norm, folder_map)
+        # the file table's USER_MEDIA bits, made at the first-open parse
+        # (file_table.user_media_paths; None when they can't answer: then
+        # the folders are walked as before)
+        import file_table
+        under = None if keys is not None else file_table.user_media_paths(
+            self.full_metadata, prefixes)
+        if under is None:
+            under = self._user_media_files_under(norm, folder_map)
         if under is None:
             # *keys*: a list of full_metadata's keys taken on the GUI thread, so
             # this can run on _USER_MEDIA_POOL without iterating a dict the GUI

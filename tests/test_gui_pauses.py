@@ -697,3 +697,27 @@ def test_table_hit_navigator_steps_through_a_files_hits(monkeypatch):
     finally:
         browser.zip_path = None
         browser.close()
+
+
+def test_sorted_in_slices_is_sorted_with_yields():
+    """_sorted_in_slices gives sorted(items) a slice at a time (the File
+    Browser's ticked-file listing: one sort of 312,783 paths was a single
+    call on the window)."""
+    import random
+    m = _main_module()
+    rnd = random.Random(2)
+    items = [f'd{rnd.randrange(50)}/f{rnd.randrange(10_000)}' for _ in range(5000)]
+
+    def run(gen):
+        steps = 0
+        try:
+            while True:
+                next(gen)
+                steps += 1
+        except StopIteration as stop:
+            return stop.value, steps
+    for chunk, piece in ((700, 300), (20000, 8192), (1, 1)):
+        got, steps = run(m._sorted_in_slices(items, chunk, piece))
+        assert got == sorted(items)
+        assert chunk >= len(items) or steps > 1
+    assert run(m._sorted_in_slices([]))[0] == []

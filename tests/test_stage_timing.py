@@ -20,7 +20,10 @@ def _rows(case):
         return list(csv.DictReader(f, delimiter='\t'))
 
 
-def test_stages_rows_and_worker_cpu(tmp_path):
+def test_stages_rows_and_worker_cpu(tmp_path, monkeypatch):
+    # sampled every 0.5 s here (the app samples every 2 s): the stages below
+    # last 0.6-2 s, and this checks what is measured, not how often
+    monkeypatch.setattr(stage_timing, 'INTERVAL', 0.5)
     log = stage_timing.StageLog(str(tmp_path), 'auto: 2 search/metadata/leveldb, 2 sweep')
     log.begin('integrity_hash', sequential=False)
     log.begin('a')

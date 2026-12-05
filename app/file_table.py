@@ -82,6 +82,7 @@ _I64_MIN, _I64_MAX = -(1 << 63), (1 << 63) - 1
 _U64_MAX = (1 << 64) - 1
 WHOLE = 1 << 15                # flags bit: the entry is stored whole (msgpack)
 IN_ZIP = 1 << 14               # flags bit: the path has its own entry in the zip (zip_ui_paths)
+USER_MEDIA = 1 << 13           # flags bit: the path is under a User Media location (um_rule)
 _HEADER = struct.Struct('<8sQ')
 _SECTION = struct.Struct('<16sQQ')
 SUFFIX = '.ffsfiles'
@@ -215,12 +216,16 @@ def _columns_entry_by_entry(ui_metadata, names, n_files, order, flags, p_start, 
     return cols
 
 
-def write(ui_metadata: dict, folder_map: dict, path: str, in_zip=None) -> None:
+def write(ui_metadata: dict, folder_map: dict, path: str, in_zip=None,
+          user_media=None) -> None:
     """Write the file list and folder contents to *path* (through a temporary
     file). ValueError if anything would not read back exactly. *in_zip*:
     the file-list paths that have their own zip entry (zip_ui_paths), kept
     as a bit per file (ZipPaths reads it); ValueError if one is not in the
-    file list."""
+    file list. *user_media*: the User Media location prefixes
+    (FfsAdapter.user_media_folders); every file-list path under one gets
+    the USER_MEDIA bit, and the prefixes are kept as the rule they were
+    made by (user_media_paths reads them only while the rule matches)."""
     names: list[str] = list(ui_metadata)
     row: dict[str, int] = {n: i for i, n in enumerate(names)}
     n_files = len(names)
@@ -273,6 +278,15 @@ def write(ui_metadata: dict, folder_map: dict, path: str, in_zip=None) -> None:
                 flags[i] |= IN_ZIP
                 n_in_zip += 1
 
+    um_rule = b''
+    if user_media is not None:
+        norm, um_rule = _um_rule(user_media)
+        exact, starts = frozenset(norm), tuple(p + '/' for p in norm)
+        for i in range(n_files):
+            n = names[i]
+            if n in exact or n.startswith(starts):
+                flags[i] |= USER_MEDIA
+
     enc = [n.encode('utf-8', 'surrogatepass') for n in names]
     if b'\x00' in b''.join(enc):      # a NUL in any name is a NUL in them all joined
         raise ValueError('a path holds a NUL character')
@@ -291,7 +305,8 @@ def write(ui_metadata: dict, folder_map: dict, path: str, in_zip=None) -> None:
                 ('p_len', p_len.tobytes()), ('pool', bytes(pool)),
                 ('folder_rows', folder_rows.tobytes()), ('child_start', child_start.tobytes()),
                 ('child_len', child_len.tobytes()), ('children', children.tobytes()),
-                ('folder_pos', _folder_positions(folder_rows, len(names)).tobytes())]
+                ('folder_pos', _folder_positions(folder_rows, len(names)).tobytes()),
+                ('um_rule', um_rule)]
     sections += [('c_' + k, cols[k].tobytes()) for k in FIELDS]
     head = _HEADER.size + _SECTION.size * len(sections)
     offset = (head + 7) & ~7
@@ -310,6 +325,36 @@ def write(ui_metadata: dict, folder_map: dict, path: str, in_zip=None) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+
+
+def _um_rule(prefixes) -> tuple[list, bytes]:
+    """(the prefixes without a trailing '/', sorted; the rule's bytes)."""
+    norm = sorted({p.rstrip('/') for p in prefixes})
+    return norm, chr(10).join(norm).encode('utf-8', 'surrogatepass') + bytes([10])
+
+
+def user_media_paths(ui_metadata, prefixes) -> list | None:
+    """Every file-list path under one of *prefixes* (a User Media location),
+    in file-list order, read from the USER_MEDIA bits (2026-12-05, owner:
+    worked out once at the first-open parse, so the User Media list never
+    walks the case), plus entries added since the case opened; None when
+    the bits can't answer (a plain dict, a table without them, or one made
+    by other locations: then the caller walks the folders as before)."""
+    table = getattr(ui_metadata, 'table', None)
+    rule = getattr(table, 'um_rule', None)
+    if rule is None or rule != _um_rule(prefixes)[1]:
+        return None
+    norm = _um_rule(prefixes)[0]
+    exact, starts = frozenset(norm), tuple(p + '/' for p in norm)
+    flags, gone, top = table.flags, ui_metadata.gone, ui_metadata.top
+    out = []
+    for a in range(0, table.n_files, _RUN):
+        for k, nm in enumerate(table.names_run(a, min(a + _RUN, table.n_files))):
+            if flags[a + k] & USER_MEDIA and nm not in gone:
+                out.append(nm)
+    seen = set(out) if top else ()
+    out.extend(p for p in top if p not in seen and (p in exact or p.startswith(starts)))
+    return out
 
 
 def _folder_positions(folder_rows, n_rows: int) -> array:
@@ -376,6 +421,9 @@ class FileTable:
         # before gets it here, where the table is opened (the case-load
         # worker), never lazily on the first lookup: building it there froze
         # the window 0.5 s at case open (_inject_nested_archives).
+        # the User Media locations the USER_MEDIA bits were made by (None:
+        # a table written before the bits, or without them)
+        self.um_rule = bytes(s['um_rule']) if s.get('um_rule') else None
         if 'folder_pos' in s and len(s['folder_pos']) == 4 * self.n_rows:
             self._folder_pos = s['folder_pos'].cast('i')
         else:

@@ -6,18 +6,24 @@ for load and freeze testing (never evidence).
         [--pictures 300000] [--seed 1]
 
 Every entry of *base* is copied (its contents too when under 1 MB, so the
-synthetic iPhone's few real files come along), then *--pictures* small,
-distinct, decodable pictures are added where phones keep them:
+synthetic iPhone's few real files come along). A picture or video the base
+holds EMPTY (the synthetic iPhone's are all empty) gets real content of its
+own type (JPEG, PNG, GIF, HEIC, MOV, MP4), and its size in the file
+metadata is set to match, so no picture is a 0-byte file. Then
+*--pictures* small, distinct, decodable pictures are added where phones
+keep them:
 
   * ~60% camera roll   private/var/mobile/Media/DCIM/1NNAPPLE/IMG_NNNN.JPG
-    (1,000 a folder; 1 in 10 a PNG screenshot)
+    (1,000 a folder; 1 in 4 a HEIC, 1 in 10 a PNG screenshot, 1 in 20 a
+    short MOV video)
   * ~25% WhatsApp      Shared/AppGroup/<id>/Message/Media/<chat>/<a>/<b>/<uuid>.jpg
     (1 in 8 a byte-identical copy of a camera picture: duplicate groups)
   * ~10% app caches    Data/Application/<id>/Library/Caches/<app>/<hash>.jpg
   * ~5%  graphics      small PNG/GIF icons and stickers in app folders
 
 JPEGs carry EXIF DateTimeOriginal (most with OffsetTimeOriginal), so the
-EXIF and Timeline stages have work. No videos (no encoder is assumed).
+EXIF and Timeline stages have work. HEIC needs pillow-heif and the videos
+PyAV (both in the project's venv).
 Use only a synthetic or public base image. A README is written next to the
 zip saying what it is.
 """
@@ -73,6 +79,51 @@ def _png(rnd: random.Random, size: int = 32, kind: str = 'PNG') -> bytes:
     return out.getvalue()
 
 
+def _heic(rnd: random.Random) -> bytes:
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+    img = Image.new('RGB', (64, 64), tuple(rnd.randrange(256) for _ in range(3)))
+    ImageDraw.Draw(img).rectangle([8, 8, 40, 40], fill=tuple(rnd.randrange(256) for _ in range(3)))
+    out = io.BytesIO()
+    img.save(out, 'HEIF')
+    return out.getvalue()
+
+
+def _video(rnd: random.Random, fmt: str) -> bytes:
+    """A distinct one-second 64x64 video (fmt 'mov' or 'mp4')."""
+    import av
+    out = io.BytesIO()
+    c = av.open(out, 'w', format=fmt)
+    st = c.add_stream('mpeg4', rate=10)
+    st.width = st.height = 64
+    st.pix_fmt = 'yuv420p'
+    base = tuple(rnd.randrange(256) for _ in range(3))
+    for i in range(10):
+        frame = av.VideoFrame.from_image(
+            Image.new('RGB', (64, 64), (base[0], (base[1] + i * 20) % 256, base[2])))
+        for pk in st.encode(frame):
+            c.mux(pk)
+    for pk in st.encode():
+        c.mux(pk)
+    c.close()
+    return out.getvalue()
+
+
+def _fill(rnd: random.Random, ext: str, when: datetime) -> bytes | None:
+    """Content for an empty base picture/video of type *ext*, or None."""
+    if ext in ('.jpg', '.jpeg'):
+        return _jpeg(rnd, when, None)
+    if ext == '.png':
+        return _png(rnd, 32)
+    if ext == '.gif':
+        return _png(rnd, 24, 'GIF')
+    if ext == '.heic':
+        return _heic(rnd)
+    if ext in ('.mov', '.mp4'):
+        return _video(rnd, ext[1:])
+    return None
+
+
 def _guid(rnd: random.Random) -> str:
     return str(uuid.UUID(int=rnd.getrandbits(128))).upper()
 
@@ -95,10 +146,18 @@ def main() -> int:
                                                          allowZip64=True) as dst:
         infos = src.infolist()
         print(f'copying {len(infos):,} base entries')
+        base_sizes: dict = {}               # metadata key -> size of a filled base file
         for k, info in enumerate(infos):
             if info.filename == META:
                 continue                    # written at the end, with the new files
             data = src.read(info) if 0 < info.file_size <= SMALL else b''
+            name = info.filename
+            if not data and name.startswith(FS) and not name.endswith('/'):
+                filled = _fill(rnd, os.path.splitext(name)[1].lower(),
+                               datetime(*info.date_time))
+                if filled is not None:
+                    data = filled
+                    base_sizes[name[len(FS):]] = len(data)
             zi = zipfile.ZipInfo(info.filename, info.date_time)
             zi.external_attr = info.external_attr
             dst.writestr(zi, data)
@@ -140,8 +199,12 @@ def main() -> int:
         for k in range(n_cam):
             when = start + timedelta(minutes=k * 7 + rnd.randrange(5))
             folder = f'{ROOT}/Media/DCIM/{100 + k // 1000}APPLE'
-            if k % 10 == 9:
+            if k % 20 == 19:
+                path, data = f'{folder}/IMG_{k % 10000:04d}.MOV', _video(rnd, 'mov')
+            elif k % 10 == 9:
                 path, data = f'{folder}/IMG_{k % 10000:04d}.PNG', _png(rnd, 48)
+            elif k % 4 == 3:
+                path, data = f'{folder}/IMG_{k % 10000:04d}.HEIC', _heic(rnd)
             else:
                 path, data = f'{folder}/IMG_{k % 10000:04d}.JPG', _jpeg(rnd, when, rnd.choice(offsets))
                 if len(camera) < 20_000:          # a pool for WhatsApp's copies
@@ -170,9 +233,11 @@ def main() -> int:
             kind = 'GIF' if k % 5 == 4 else 'PNG'
             path = f'{rnd.choice(apps)}/stickers/{k:07d}.{kind.lower()}'
             add(path, _png(rnd, 24, kind), when)
-        # The base's file metadata, byte for byte after a new entry count,
-        # then the added files and folders (a map32 header: 0xdf + count).
-        print(f'writing {META} (+{len(new_meta):,} entries)')
+        # The base's file metadata after a new entry count (a map32
+        # header: 0xdf + count): byte for byte, or entry by entry when
+        # filled base files need their sizes set; then the added files.
+        print(f'writing {META} (+{len(new_meta):,} entries, '
+              f'{len(base_sizes):,} base sizes set)')
         with src.open(META) as f_in, dst.open(zipfile.ZipInfo(META, (2024, 1, 13, 0, 0, 0)),
                                              'w', force_zip64=True) as f_out:
             head = f_in.read(5)
@@ -180,8 +245,29 @@ def main() -> int:
                 raise SystemExit('the base metadata map has no map32 header')
             n_base = struct.unpack('>I', head[1:])[0]
             f_out.write(MAP32 + struct.pack('>I', n_base + len(new_meta)))
-            shutil.copyfileobj(f_in, f_out, 8 << 20)
             packer = msgpack.Packer(use_bin_type=True)
+            if base_sizes:
+                # Each entry's bytes copied as they are; only an entry whose
+                # size changes is unpacked and packed again (unpacking and
+                # packing all 2.5 million in Python took over an hour).
+                raw = f_in.read()
+                unp = msgpack.Unpacker(raw=False, strict_map_key=False, max_buffer_size=0)
+                unp.feed(raw)
+                for _ in range(n_base):
+                    start = unp.tell()
+                    key = unp.unpack()
+                    if key in base_sizes:
+                        entry = unp.unpack()
+                        if isinstance(entry, dict):
+                            entry['size'] = base_sizes[key]
+                        f_out.write(packer.pack(key))
+                        f_out.write(packer.pack(entry))
+                    else:
+                        unp.skip()
+                        f_out.write(raw[start:unp.tell()])
+                del raw
+            else:
+                shutil.copyfileobj(f_in, f_out, 8 << 20)
             for key, entry in new_meta:
                 f_out.write(packer.pack(key))
                 f_out.write(packer.pack(entry))

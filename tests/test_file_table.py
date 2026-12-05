@@ -359,3 +359,25 @@ def test_has_children_without_building_the_list(table):
     assert FM.has_children('added') and FM.has_children('private/var/mobile/Empty')
     del FM['private/var/mobile/F1']
     assert not FM.has_children('private/var/mobile/F1')
+
+
+def test_user_media_bits_answer_like_the_walk(tmp_path):
+    """USER_MEDIA bits (made at the first-open parse) give the files under
+    the User Media locations exactly; another rule, or no bits, is None."""
+    ui, fm = _sample(600)
+    prefixes = ['private/var/mobile/F1', 'private/var/mobile/F7/']
+    path = ft.new_path(str(tmp_path))
+    ft.write(ui, fm, path, user_media=prefixes)
+    FL = ft.FileList(ft.FileTable(path))
+    want = [p for p in ui if p.startswith(('private/var/mobile/F1/', 'private/var/mobile/F7/'))]
+    assert want and ft.user_media_paths(FL, prefixes) == want
+    assert ft.user_media_paths(FL, ['private/var/mobile/F7', 'private/var/mobile/F1']) == want
+    assert ft.user_media_paths(FL, ['private/var/mobile/F2']) is None       # another rule
+    assert ft.user_media_paths(dict(ui), prefixes) is None                 # not a table
+    FL['private/var/mobile/F1/added.jpg'] = {'size': 1}
+    del FL[want[0]]
+    got = ft.user_media_paths(FL, prefixes)
+    assert want[0] not in got and got[-1] == 'private/var/mobile/F1/added.jpg'
+    path2 = ft.new_path(str(tmp_path))
+    ft.write(ui, fm, path2)
+    assert ft.user_media_paths(ft.FileList(ft.FileTable(path2)), prefixes) is None

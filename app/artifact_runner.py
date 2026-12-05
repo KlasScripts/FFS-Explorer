@@ -1153,10 +1153,36 @@ def load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple[
     preload_in_background's thread and the window both load, and each load
     records parser versions in parser_versions.json). See _load_artifacts."""
     with _LOAD_LOCK:
-        return _load_artifacts(platform)
+        sig = _scripts_signature(platform)
+        hit = _LOADED.get(platform)
+        if hit is not None and hit[0] == sig:
+            return list(hit[1]), list(hit[2])
+        modules, errors = _load_artifacts(platform)
+        _LOADED[platform] = (sig, modules, errors)
+        return list(modules), list(errors)
 
 
 _LOAD_LOCK = threading.Lock()
+# platform -> (scripts signature, modules, errors): the list is loaded once
+# and kept while no script changes (2026-12-05). Loading runs every script
+# again (35-60 ms warm, 0.47 s cold), and it was redone on the window thread
+# each time a report's notes, the artifact tree or the Timeline needed the
+# list. No parser keeps state in its module between runs (checked when this
+# was added): sharing the module objects changes nothing a run sees.
+_LOADED: dict = {}
+
+
+def _scripts_signature(platform: str) -> tuple:
+    """Every script file of *platform* by name, size and modification time:
+    a script added, removed or edited gives a new signature."""
+    plat_dir = os.path.join(_ARTIFACTS_DIR, platform)
+    try:
+        with os.scandir(plat_dir) as it:
+            return tuple(sorted(
+                (e.name, st.st_size, st.st_mtime_ns)
+                for e in it if e.name.endswith('.py') and (st := e.stat())))
+    except OSError:
+        return ()
 
 
 def _load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple[str, str]]]:

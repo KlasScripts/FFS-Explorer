@@ -58,10 +58,23 @@ class FreezeCheck:
         with self._lock:
             self.freezes.append({'step': self.step, 'seconds': round(seconds, 3), 'where': text})
 
+    def _shown(self) -> str:
+        """What the window shows after a step (counts only, no names): the
+        Media Browser's list and page, the File Browser's rows."""
+        w = self.w
+        try:
+            if w.center_tabs.currentIndex() == 1:
+                return (f"media list {len(w._media_all_paths):,}, "
+                        f"page {w._media_model.rowCount():,}")
+            return f"file rows {w.file_model.rowCount():,}"
+        except Exception as exc:
+            return f'? ({type(exc).__name__})'
+
     def _begin(self, name: str) -> None:
         now = time.monotonic()
         if self.step != 'startup':
-            self.steps.append({'step': self.step, 'seconds': round(now - self._t_step, 2)})
+            self.steps.append({'step': self.step, 'seconds': round(now - self._t_step, 2),
+                               'shown': self._shown()})
         with self._lock:
             self.step = name
         self._t_step = now
@@ -166,11 +179,14 @@ class FreezeCheck:
 
     @staticmethod
     def _first_report(model):
+        from artifact_viewer import _ART_GROUP
         def walk(parent):
             for r in range(model.rowCount(parent)):
                 idx = model.index(r, 0, parent)
                 val = idx.data(Qt.ItemDataRole.UserRole)
-                if model.rowCount(idx) == 0 and isinstance(val, str) and val:
+                # a report itself (its app node shows it), never AI Summary
+                # or another tool node, which opens a dialog instead
+                if isinstance(val, str) and val.startswith(_ART_GROUP):
                     return idx
                 found = walk(idx)
                 if found is not None:

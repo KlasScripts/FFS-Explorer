@@ -59,7 +59,7 @@ def main() -> int:
     for s in r['steps']:
         n = [f for f in r['freezes'] if f['step'] == s['step']]
         mark = f"  {len(n)} freeze(s), longest {max(f['seconds'] for f in n):.2f} s" if n else ''
-        print(f"  {s['seconds']:7.1f} s  {s['step']}{mark}")
+        print(f"  {s['seconds']:7.1f} s  {s['step']}{mark}  [{s.get('shown', '')}]")
     for d in r['dialogs_closed']:
         print(f'  dialog closed: {d}')
     for n in r['notes']:

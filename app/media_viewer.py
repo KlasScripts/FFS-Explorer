@@ -28,6 +28,7 @@ from dialog_helpers import note_label
 from zip_cd_cache import CachedZipView, load as _zcd_load
 import user_media_ignore_list
 import file_browser_presets
+import off_window
 # MEDIA_EXTENSIONS/VIDEO_THUMB_EXTENSIONS/TEXT_ATTACHMENT_EXTENSIONS/
 # sniff_media_kind moved to header_scan.py 2026-08-25 (re-exported here
 # unchanged, so existing `from media_viewer import ...` call sites keep
@@ -1537,6 +1538,76 @@ def _purge_outdated_thumbnails(db) -> None:
 
 # ── Mixin ─────────────────────────────────────────────────────────────────────
 
+def _file_type_of(ui_path: str, overrides) -> str:
+    """The File Browser's Type for a media path ('Picture', 'Graphic',
+    'Video', ...): extension first, else the header scan's type
+    (MediaViewerMixin._file_type_for's rule, usable off the window)."""
+    ext = os.path.splitext(ui_path)[1].lower()
+    if ext in GRAPHIC_EXTENSIONS:
+        return 'Graphic'
+    if ext in VIDEO_THUMB_EXTENSIONS:
+        return 'Video'
+    if ext in MEDIA_EXTENSIONS:
+        return 'Picture'
+    return overrides.get(ui_path, 'Other')
+
+
+def _kind_of(ui_path: str, overrides, kind_types: dict) -> str:
+    """'picture' | 'video' | 'graphics' (MediaViewerMixin._media_kind's rule)."""
+    ft = _file_type_of(ui_path, overrides)
+    for kind in ('graphics', 'video', 'picture'):
+        if ft in kind_types[kind]:
+            return kind
+    return 'picture'
+
+
+def _media_list_compute(spec: dict) -> dict:
+    """The Media Browser's active list from the folder's full one (run off
+    the window by MediaViewerMixin._recompute_media_all_paths): duplicates
+    collapsed, seen files left out, the kind filter and its sort. On a big
+    case this is hundreds of thousands of paths (0.1-0.15 s of frozen
+    window on IOS17's User Media, 2026-12-05); every step works in pieces
+    or in Python, never one call over the whole list (off_window)."""
+    all_paths = spec['paths']
+    if spec['hide_dups'] and spec['dup_files']:
+        dup_files, kept, deduped = spec['dup_files'], set(), []
+        for p in all_paths:
+            info = dup_files.get(p)
+            if info is not None:
+                if info['md5'] in kept:
+                    continue
+                kept.add(info['md5'])
+            deduped.append(p)
+    else:
+        deduped = list(all_paths)
+    out = {'hidden_by_dup': len(all_paths) - len(deduped)}
+    if spec['hide_seen']:
+        seen = spec['seen']
+        paths = [p for p in deduped if p not in seen]
+    else:
+        paths = deduped
+    out['hidden_by_seen'] = len(deduped) - len(paths)
+    kind = spec['kind']
+    if kind != 'all':
+        overrides, kind_types = spec['overrides'], spec['kind_types']
+        before = len(paths)
+        paths = [p for p in paths if _kind_of(p, overrides, kind_types) == kind]
+        out['hidden_by_type'] = before - len(paths)
+        meta, sort_key = spec['metadata'], spec['sort_key']
+        get_value = getattr(meta, 'get_value', None)
+        if get_value is not None:
+            keys = [get_value(p, sort_key) or 0 for p in paths]
+        else:
+            keys = [(meta.get(p) or {}).get(sort_key) or 0 for p in paths]
+        order = off_window.sorted_chunked(range(len(paths)), key=keys.__getitem__,
+                                          reverse=spec['sort_desc'])
+        paths = [paths[i] for i in order]
+    else:
+        out['hidden_by_type'] = 0
+    out['paths'] = paths
+    return out
+
+
 class MediaViewerMixin:
     """Methods and setup for the media-browser tab.
 
@@ -2481,14 +2552,7 @@ class MediaViewerMixin:
         'Graphic' here too, not 'Picture', now that header_scan.
         classify_magic's own signature table makes that same split (see
         header_scan.py's _SIGNATURES)."""
-        ext = os.path.splitext(ui_path)[1].lower()
-        if ext in GRAPHIC_EXTENSIONS:
-            return 'Graphic'
-        if ext in VIDEO_THUMB_EXTENSIONS:
-            return 'Video'
-        if ext in MEDIA_EXTENSIONS:
-            return 'Picture'
-        return self._header_type_overrides.get(ui_path, 'Other')
+        return _file_type_of(ui_path, self._header_type_overrides)
 
     def _media_kind(self, ui_path: str) -> str:
         """'picture' | 'video' | 'graphics' for the Picture/Video/
@@ -2511,12 +2575,8 @@ class MediaViewerMixin:
         _recompute_media_all_paths, the only real caller) — falls back
         to _FALLBACK_KIND_TYPES if called before that (e.g. a future
         caller that forgets to)."""
-        ft = self._file_type_for(ui_path)
-        kind_types = getattr(self, '_kind_types', self._FALLBACK_KIND_TYPES)
-        for kind in ('graphics', 'video', 'picture'):
-            if ft in kind_types[kind]:
-                return kind
-        return 'picture'
+        return _kind_of(ui_path, self._header_type_overrides,
+                        getattr(self, '_kind_types', self._FALLBACK_KIND_TYPES))
 
     def _has_frame_risk(self, ui_path: str) -> bool:
         """True if ui_path's thumbnail might not show the whole story —
@@ -2692,11 +2752,8 @@ class MediaViewerMixin:
         self._media_delegate.set_seen_paths(self._media_seen_paths)
         self._media_delegate.set_bookmark_colors(self._media_bookmark_colors)
 
-        self._recompute_media_all_paths()
-
         self._media_total_files = total_files
         self._media_sort_desc   = sort_desc
-        self._update_media_status_text()
 
         # Built per fetched page (_media_zip_info_for), not here for every
         # media file: 31,696 lookups (IOS17 Selected Only mobile/) were a
@@ -2727,15 +2784,25 @@ class MediaViewerMixin:
                 if (src := meta.get(p, {}).get('_embedded_media_source'))
             }
 
-        target_page = 0
-        pending = self._pending_media_selection
-        if pending and pending in self._media_all_paths:
-            target_page = self._media_all_paths.index(pending) // self._media_page_size
-        self._load_media_page(target_page)
-
-        if pending and pending in self._media_all_paths:
-            self._select_media_item(pending)
-        self._pending_media_selection = None
+        def show_first_page():
+            self._update_media_status_text()
+            target_page = 0
+            pending = self._pending_media_selection
+            if pending:
+                try:
+                    target_page = self._media_all_paths.index(pending) // self._media_page_size
+                except ValueError:
+                    pending = None
+            self._load_media_page(target_page)
+            if pending:
+                self._select_media_item(pending)
+            self._pending_media_selection = None
+        # the active list is made off the window; the page shows when it
+        # lands. Until then the grid is empty (never the previous folder's
+        # files under this folder's name).
+        self._media_all_paths = []
+        self._media_model.set_items([])
+        self._recompute_media_all_paths(then=show_first_page)
 
     # FALLBACK sort per Picture/Video/Graphics button (added 2026-10-11,
     # direct request: "a sort fa[c]tion like excel were you can set
@@ -2813,11 +2880,10 @@ class MediaViewerMixin:
             self._refresh_bookmark_panel()
         if not self._media_all_paths_unfiltered:
             return
-        self._recompute_media_all_paths()
-        self._load_media_page(0)
-        self._update_media_status_text()
+        self._recompute_media_all_paths(then=lambda: (self._load_media_page(0),
+                                                      self._update_media_status_text()))
 
-    def _recompute_media_all_paths(self) -> None:
+    def _recompute_media_all_paths(self, then=None) -> None:
         """Re-derives the ACTIVE _media_all_paths from the folder's TRUE
         full list (_media_all_paths_unfiltered) plus the current seen-set
         and the "hide seen files" preference — added 2026-09-24 for the
@@ -2848,42 +2914,40 @@ class MediaViewerMixin:
         # a non-chosen copy. Running before the seen filter means a group
         # whose shown copy is already "Not Relevant" stays gone, rather
         # than another copy surfacing to be reviewed all over again.
+        # The seen and type reductions are counted SEPARATELY (2026-10-11:
+        # a lingering Videos filter's reduction was mislabelled "hidden as
+        # seen"). All of it runs off the window (_media_list_compute,
+        # off_window, 2026-12-05); *then* runs on the window once the new
+        # list is in place. Only the newest request lands, and only for the
+        # same folder list and case.
         all_paths = self._media_all_paths_unfiltered
-        if self._media_hide_duplicates:
-            deduped = self._collapse_duplicate_paths(all_paths)
-        else:
-            deduped = list(all_paths)
-        self._media_hidden_by_dup = len(all_paths) - len(deduped)
-        if self._media_hide_seen:
-            paths = [p for p in deduped if p not in self._media_seen_paths]
-        else:
-            paths = deduped
-        # Tracked SEPARATELY from the type-filter reduction below — added
-        # 2026-10-11, direct bug report: a lingering Pictures/Videos/
-        # Graphics selection from a PREVIOUSLY viewed folder silently
-        # carried over to a new one ("select an app folder... shows
-        # nothing... i want it like before to show the media files in
-        # that location"), and the status line's own old single
-        # "N hidden as seen" note mislabeled a type-filter reduction as a
-        # seen-filter one even once that was found — confirmed directly:
-        # a folder with zero matching videos but an active "Videos"
-        # filter showed "3 hidden as seen" when the real cause was 3 of 4
-        # files not being videos at all.
-        self._media_hidden_by_seen = len(deduped) - len(paths)
-        if self._media_type_filter != 'all':
+        kind = self._media_type_filter
+        spec = {'paths': all_paths, 'hide_dups': self._media_hide_duplicates,
+                'dup_files': getattr(self, '_duplicate_files', {}) or {},
+                'hide_seen': self._media_hide_seen, 'seen': self._media_seen_paths,
+                'kind': kind, 'overrides': self._header_type_overrides,
+                'metadata': self.full_metadata}
+        if kind != 'all':
             self._resolve_media_type_sets()
-            before_type = len(paths)
-            paths = [p for p in paths if self._media_kind(p) == self._media_type_filter]
-            self._media_hidden_by_type = before_type - len(paths)
-            sort_key, sort_desc = self._preset_sort(
-                self._SORT_PRESET_NAME_FOR_KIND[self._media_type_filter],
-                self._MEDIA_TYPE_PRESETS[self._media_type_filter])
-            paths.sort(
-                key=lambda p: self.full_metadata.get(p, {}).get(sort_key) or 0,
-                reverse=sort_desc)
-        else:
-            self._media_hidden_by_type = 0
-        self._media_all_paths = paths
+            spec['kind_types'] = dict(self._kind_types)
+            spec['sort_key'], spec['sort_desc'] = self._preset_sort(
+                self._SORT_PRESET_NAME_FOR_KIND[kind], self._MEDIA_TYPE_PRESETS[kind])
+        case_dir = self._case_dir
+
+        def landed(out):
+            self._media_hidden_by_dup = out['hidden_by_dup']
+            self._media_hidden_by_seen = out['hidden_by_seen']
+            self._media_hidden_by_type = out['hidden_by_type']
+            self._media_all_paths = out['paths']
+            if then is not None:
+                then()
+
+        def failed(msg):
+            self._media_status.setText(f"The media list could not be made: {msg.splitlines()[0]}")
+        self._media_status.setText(f"Updating the list of {len(all_paths):,} media file(s)…")
+        off_window.run('media list', _media_list_compute, spec, done=landed, failed=failed,
+                       still_valid=lambda: (self._media_all_paths_unfiltered is all_paths
+                                            and self._case_dir == case_dir))
 
     def _on_media_type_filter_changed(self, button) -> None:
         """Picture/Video/Graphics preset toggle click handler — added
@@ -2892,8 +2956,8 @@ class MediaViewerMixin:
         the hide-seen filter's own live re-apply), resets to page 0
         since the filtered+resorted set is effectively a new view."""
         self._media_type_filter = self._media_type_buttons.get(button, 'all')
-        self._recompute_media_all_paths()
-        self._load_media_page(0)
+        self._recompute_media_all_paths(then=lambda: (self._load_media_page(0),
+                                                      self._update_media_status_text()))
 
     def _refresh_media_bookmark_badges(self) -> None:
         """Re-reads bookmark state from caseresults.db and updates the
@@ -3319,8 +3383,9 @@ class MediaViewerMixin:
         # never appear on the resulting page either way; see
         # _load_media_page's own docstring.
         if self._media_hide_seen:
-            self._recompute_media_all_paths()
-            self._load_media_page(self._media_page_index, include_bookmarks=False)
+            self._recompute_media_all_paths(then=lambda: (
+                self._load_media_page(self._media_page_index, include_bookmarks=False),
+                self._update_media_status_text()))
         else:
             self._load_media_page(self._media_page_index + 1, include_bookmarks=False)
         # The bookmark panel's own "User Media (N)" count excludes
@@ -3370,9 +3435,12 @@ class MediaViewerMixin:
             self._sync_selected_only_after_scope_change()
             self._refresh_file_checked_paths()
 
+        page = self._media_last_seen_batch_page
         if self._media_hide_seen:
-            self._recompute_media_all_paths()
-        self._load_media_page(self._media_last_seen_batch_page)
+            self._recompute_media_all_paths(then=lambda: (self._load_media_page(page),
+                                                          self._update_media_status_text()))
+        else:
+            self._load_media_page(page)
         # Same reasoning as _on_media_not_relevant's own identical call
         # — undoing a "seen" mark can restore files to the "not yet
         # viewed" user-media count too.

@@ -136,6 +136,7 @@ from PySide6.QtCore import QSettings as _QSettings
 from file_table import fields_of as _ft_fields_of, any_set as _ft_any_set, ZipPaths as _ft_ZipPaths
 from file_table import count_flag as _ft_count_flag
 import file_table
+import off_window
 startup_log.step('Qt and app modules loaded')
 
 FRAME_BUDGET_SECS = 0.016   # max seconds per UI batch — keeps the interface responsive at 60 fps while the tree builds
@@ -2584,7 +2585,11 @@ class ZipMetadataWorker(QThread):
         missing_plist_paths = _find_missing_plists(folder_map, ffs_adapter, guid_to_bundle)
         self._set_ui_extras(ui_metadata, folder_map, folder_counts, adapter=ffs_adapter)
         # worked out when the snapshot was packed (None in an older snapshot)
-        self._ui_extras['empty_folders'] = snap.get('empty_folders')
+        # (a set made here, in chunks: made on the window it took 57 ms of
+        # frozen window at case open on 2.5 million entries)
+        known = snap.get('empty_folders')
+        self._ui_extras['empty_folders'] = (None if known is None
+                                            else off_window.set_chunked(known))
         ldb = snap.get('leveldb_dirs')
         if ldb is None:
             # a snapshot from before they were kept (v0.50.47): worked out
@@ -2914,13 +2919,9 @@ _HEADER_TOOLTIPS: dict[str, str] = {
 
 
 def _sorted_chunked(items: list) -> list:
-    """sorted(items), for a background thread: sorted in chunks of 50,000
-    merged by heapq.merge, so Python's lock is never held for long (one
-    sort of 475,000 paths holds it, freezing the window)."""
-    chunks = [sorted(items[lo:lo + 50000]) for lo in range(0, len(items), 50000)]
-    if len(chunks) <= 1:
-        return chunks[0] if chunks else []
-    return list(heapq.merge(*chunks))
+    """sorted(items), for a background thread (off_window.sorted_chunked:
+    one sort of 475,000 paths held Python's lock, freezing the window)."""
+    return off_window.sorted_chunked(items)
 
 
 def _sorted_rows_and_lists(all_rows: list, rows: list, steps, flags: dict):
@@ -2937,19 +2938,15 @@ def _sorted_rows(all_rows: list, rows: list, steps) -> tuple[list, list]:
     """(all_rows, rows) sorted by *steps* [(key, descending)], least
     significant first, each stable: the same order list.sort gives. Run on
     a background thread (FileTableModel._start_sort): the keys are made in
-    Python, and the sort is done in chunks of 50,000 merged by
-    heapq.merge, so Python's lock is never held for long (one list.sort of
+    Python, and the sort is off_window.sorted_chunked, so Python's lock is
+    never held for long (one list.sort of
     1.56 million rows holds it the whole time). *rows* (the visible ones,
     a subsequence of *all_rows* in the same order) come out in the new
     order of all_rows."""
     order = list(range(len(all_rows)))
     for key, rev in steps:
         keys = [key(all_rows[i]) for i in order]
-        n = len(keys)
-        chunks = [sorted(range(lo, min(lo + 50000, n)), key=keys.__getitem__, reverse=rev)
-                  for lo in range(0, n, 50000)]
-        merged = (list(heapq.merge(*chunks, key=keys.__getitem__, reverse=rev))
-                  if len(chunks) > 1 else (chunks[0] if chunks else []))
+        merged = off_window.sorted_chunked(range(len(keys)), key=keys.__getitem__, reverse=rev)
         order = [order[j] for j in merged]
     new_all = [all_rows[i] for i in order]
     if len(rows) == len(all_rows):
@@ -11166,8 +11163,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         my_seq = self._empty_folder_seq
         known = (getattr(getattr(self, 'worker', None), '_ui_extras', None) or {}).get('empty_folders')
         if known is not None:
-            # from the load snapshot (ffs_metadata._empty_folder_entries): no scan
-            self._empty_folder_entries = frozenset(known)
+            # from the load snapshot (ffs_metadata._empty_folder_entries),
+            # made a set on the loading thread: no scan, no copy here
+            self._empty_folder_entries = known
             return
         adapter, names = self._adapter, self.zip_names
         # Copies taken here, before the GUI changes them; cheap for the file
@@ -16408,8 +16406,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._sync_selected_only_after_scope_change()
         self._refresh_file_checked_paths()
         if getattr(self, '_media_hide_seen', False):
-            self._recompute_media_all_paths()
-            self._load_media_page(self._media_page_index)
+            page = self._media_page_index
+            self._recompute_media_all_paths(then=lambda: (self._load_media_page(page),
+                                                          self._update_media_status_text()))
         self._refresh_bookmark_panel()
         self.status_bar.showMessage(
             f"Reset — {len(seen_paths):,} file(s) no longer marked \"Not "

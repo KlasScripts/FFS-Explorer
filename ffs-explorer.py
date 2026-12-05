@@ -137,6 +137,7 @@ from file_table import fields_of as _ft_fields_of, any_set as _ft_any_set, ZipPa
 from file_table import count_flag as _ft_count_flag
 import file_table
 import off_window
+import selection_state
 startup_log.step('Qt and app modules loaded')
 
 FRAME_BUDGET_SECS = 0.016   # max seconds per UI batch — keeps the interface responsive at 60 fps while the tree builds
@@ -1766,6 +1767,46 @@ def _read_embedded_media(case_dir: str):
 _NO_DATA_VALUES = frozenset(('', '---'))
 
 
+def _selected_only_plan(scope, folder_map, container_paths, media_only_paths):
+    """(top scope paths, chain, full_expand, past_landmark) for the "Selected
+    Only" branch, off the window (FastZipBrowser._rebuild_selected_only_
+    children): *chain* maps each synthetic ancestor to its chain children in
+    order; *full_expand* holds the scope folders that get a real lazy
+    placeholder (they have subfolders); *past_landmark* every path at or
+    below an app-id or media-folder landmark (left collapsed)."""
+    chain: dict = {}
+    full_expand: set = set()
+    past_landmark: set = set()
+    seen_paths: set = {''}
+    top = _top_scope_paths(scope)
+    if top == ['']:
+        return top, chain, full_expand, past_landmark
+    has_children = getattr(folder_map, 'has_children', None) or (
+        lambda p: bool(folder_map.get(p)))
+    for scope_path in sorted(top, key=lambda p: p.count('/')):
+        parts = [p for p in scope_path.split('/') if p]
+        cur_path = ''
+        skip_rest = False
+        for part in parts:
+            parent_path = cur_path
+            cur_path = f"{cur_path}/{part}" if cur_path else part
+            if parent_path in full_expand:
+                # An ancestor already has a real placeholder — this and
+                # everything below it is reachable by ordinary expansion.
+                skip_rest = True
+                break
+            if cur_path not in seen_paths:
+                seen_paths.add(cur_path)
+                chain.setdefault(parent_path, []).append(cur_path)
+            if (parent_path in past_landmark
+                    or cur_path in media_only_paths
+                    or parent_path in container_paths):
+                past_landmark.add(cur_path)
+        if not skip_rest and has_children(scope_path):
+            full_expand.add(scope_path)
+    return top, chain, full_expand, past_landmark
+
+
 def _top_scope_paths(scope) -> list:
     """The paths of *scope* with no other scope path above them. The
     "Selected Only" tree rebuild (_rebuild_selected_only_children) skips
@@ -2253,6 +2294,13 @@ def _collect_duplicate_candidates(ffs_adapter, ui_metadata: dict, z) -> list[tup
     return out
 
 
+# A parse child's errors that say the child could not work (a module missing
+# from the build, memory, the file system), not that the archive's data
+# could not be parsed: only these are retried in the window's process.
+_CHILD_ONLY_ERRORS = ('ImportError', 'ModuleNotFoundError', 'MemoryError', 'OSError',
+                      'PermissionError', 'EOFError', 'BrokenPipeError')
+
+
 class _OpenCancelled(Exception):
     """The open was cancelled: a newer open replaced it (_retire_worker) or
     the window is closing. ZipMetadataWorker.run ends without a tree and
@@ -2614,11 +2662,24 @@ class ZipMetadataWorker(QThread):
         False if parsing failed entirely (the error is on the status line;
         the open ends there).
         """
+        self._parse_child_error = None
         if self._parse_in_subprocess():
             if self._try_load_from_snapshot(first_load=True):
                 return True
             # Child reported done but the snapshot is unusable — fall through
             # to an in-thread parse rather than leaving the user with nothing.
+        elif self._parse_child_error:
+            last = self._parse_child_error.strip().splitlines()[-1]
+            if not last.startswith(_CHILD_ONLY_ERRORS):
+                # The parse itself failed on this archive: the same code on
+                # the same data here would fail the same way, after minutes
+                # of pure Python beside the window (8 s freezes on 2.9
+                # million entries, 2026-12-05). Retried here only when the
+                # child itself could not work (_CHILD_ONLY_ERRORS), could
+                # not start, or died without a word.
+                self.status_update.emit(f"Metadata parse error: {last}")
+                return False
+            self.status_update.emit("Parser process failed — retrying in-process.")
 
         self.status_update.emit("Parsing archive metadata…")
         try:
@@ -2720,8 +2781,7 @@ class ZipMetadataWorker(QThread):
                     done = True
                     break
                 elif tag == 'error':
-                    self.status_update.emit(
-                        "Parser process failed — retrying in-process.")
+                    self._parse_child_error = str(msg[1])
                     print(f"[ffs parse subprocess]\n{msg[1]}")
                     # also in the log file: the console is not there in a
                     # frozen build, and this was invisible (2026-11-17)
@@ -9483,6 +9543,23 @@ def _embedded_inject_plan(hits, cache_sources, meta_of, metadata=None) -> dict:
 
 
 class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearchMixin, ArtifactViewerMixin, TimelineViewerMixin, SqliteViewerMixin, SegbViewerMixin, LevelDbViewerMixin, TimestampDisplayMixin):  # type: ignore[reportIncompatibleMethodOverride]
+    # The files ticked on their own, always a selection_state.FileSelection
+    # (whatever is assigned): it keeps each folder's count of ticked files,
+    # so the tick state derived from it needs the folders, not every file
+    # (2026-12-05).
+    @property
+    def _checked_files(self) -> selection_state.FileSelection:
+        try:
+            return self.__dict__['_checked_files_sel']
+        except KeyError:
+            raise AttributeError('_checked_files') from None
+
+    @_checked_files.setter
+    def _checked_files(self, value) -> None:
+        self.__dict__['_checked_files_sel'] = (
+            value if isinstance(value, selection_state.FileSelection)
+            else selection_state.FileSelection(value))
+
     # _header_tier_counts' result for the open case, once the background
     # count finishes (an open Process Case dialog listens for it).
     header_tier_counts_ready = Signal(object)
@@ -13100,8 +13177,14 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         listed after the folders (a folder's half tick puts its own files
         in _checked_files); one whose folder is ticked is not listed twice."""
         checked = set(self._checked_folders)
-        extra_files = [f for f in self._checked_files
-                       if (f.rsplit('/', 1)[0] if '/' in f else '') not in checked]
+        files = self._checked_files
+        # by folder (FileSelection.parents): no ticked file's folder ticked
+        # (the usual case, e.g. User Media) means every one is extra
+        if checked.isdisjoint(files.parents):
+            extra_files = list(files)
+        else:
+            extra_files = [f for f in files
+                           if (f.rsplit('/', 1)[0] if '/' in f else '') not in checked]
         self._view_path = ""
         self._view_is_recursive = bool(checked or extra_files)
         self._view_folder_recursive = False
@@ -14364,6 +14447,19 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # whatever the examiner just asked that dialog to do.
         self._build_tree_when_case_ready(fmt_label, missing_plist_paths)
 
+    # The case-open jobs the folder tree waits for (2026-12-05, owner: "keep
+    # the wait only for what the tree needs"): the types and case results
+    # (the rows' Type and the File Browser's refresh), the empty folders
+    # (hide-empty in the tree), the folder file counts (the Files column,
+    # else counted on the window), the archive index (reading a file) and
+    # the folder list (else built on the window by the first big tick). The
+    # User Media list, saving the counts, the header-scan counts, the device
+    # label and the archive checks finish after the tree; Process Case and
+    # the iOS System Check notice still wait for all of them
+    # (_after_case_ready).
+    _TREE_NEEDS = frozenset({'file types and case results', 'empty folders',
+                             'folder file counts', 'archive index', 'folder list'})
+
     def _build_tree_when_case_ready(self, fmt_label, missing_plist_paths):
         """Show the folder tree only once the case-open jobs are done
         (_load_jobs_running), so the case visibly isn't ready until it is;
@@ -14373,24 +14469,22 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         contending for one Python lock. Dropped if another case is opened
         meanwhile.
 
-        Every job is waited for (2026-11-21, the examiner's choice: all
-        background work done before the tree): also the User Media list,
-        the folder list, the folder file counts and their save, and the
-        archive checks worker (the iOS system check), whose work beside the
-        new case's dialogs stuttered the window up to 1.9 s on 2.19
-        million entries. Then _after_case_ready shows what comes next."""
+        From 2026-11-21 every job was waited for (the examiner's choice);
+        since 2026-12-05 (owner) only _TREE_NEEDS: the rest no longer holds
+        Python's lock for long (off_window's rule), and the dialogs after
+        the tree (_after_case_ready) still wait for all of it, so a new
+        case's Process Case dialog never opens beside them (that stuttered
+        the window up to 1.9 s on 2.19 million entries)."""
         metadata = self.full_metadata
 
         def _poll():
             if self.full_metadata is not metadata:
                 return
-            # read on every poll: applying the case results
-            # (_start_case_meta_load) starts the User Media list
-            busy = self._load_jobs_running()
+            # only what the tree and the first File Browser view use
+            # (_TREE_NEEDS); the rest finishes after, named in the open bar
+            busy = [n for n in self._load_jobs_running() if n in self._TREE_NEEDS]
             if getattr(self, '_case_meta_applied', None) is not metadata and self._case_dir:
                 busy.append('case results')
-            if not getattr(self, '_worker_done', True):
-                busy.append('archive checks')
             if busy:
                 self.status_bar.showMessage(
                     "Preparing case: " + ", ".join(dict.fromkeys(busy)) + "…")
@@ -14411,6 +14505,12 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if self.full_metadata is not metadata:
             return
         if not getattr(self, '_tree_done', True) or QApplication.activeModalWidget() is not None:
+            QTimer.singleShot(100, lambda: self._after_case_ready(metadata))
+            return
+        # The dialogs that follow wait for every case-open job and the
+        # archive checks (the System Check's result decides the notice):
+        # work beside a new case's dialogs stuttered the window (2026-11-21).
+        if self._load_jobs_running() or not getattr(self, '_worker_done', True):
             QTimer.singleShot(100, lambda: self._after_case_ready(metadata))
             return
         timing = getattr(self, '_open_timing', None)
@@ -16524,14 +16624,23 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # not be left without a list).
         n_rows = 2
         if getattr(self, '_cache_media_children', None):
-            wc_all = list(self._cache_media_children)
-            wc_left = self._web_cache_media_paths()
-            wc_item = QListWidgetItem(
-                f"Web Cache Media  ({len(wc_all):,} · {len(wc_left):,} to review)")
+            n_wc = len(self._cache_media_children)
+            wc_item = QListWidgetItem(f"Web Cache Media  ({n_wc:,} · counting…)")
             wc_item.setData(Qt.ItemDataRole.UserRole, _WEB_CACHE_MEDIA_SENTINEL)
             wc_item.setToolTip(_WEB_CACHE_MEDIA_TOOLTIP)
             self._bookmark_list.addItem(wc_item)
             n_rows = 3
+            # "to review" reads the seen marks and checks the ignore list
+            # for every cache file: off the window (2026-12-05)
+
+            def wc_counted(left, item=wc_item, n=n_wc):
+                try:
+                    item.setText(f"Web Cache Media  ({n:,} · {left:,} to review)")
+                except RuntimeError:
+                    pass                    # the panel was rebuilt meanwhile
+            off_window.run('web cache media count',
+                           lambda: len(self._web_cache_media_paths()), done=wc_counted,
+                           still_valid=lambda c=self._case_dir: self._case_dir == c)
         for g in groups:
             item = QListWidgetItem(f"{g['name']}  ({g['count']:,})")
             item.setData(Qt.ItemDataRole.UserRole, g['id'])
@@ -16571,10 +16680,21 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # altered by the hide duplicates... that it show the two values."
         # N = files clicking this selects (matches "Selected Files");
         # M = thumbnails actually left to review once duplicates collapse
-        # (the same _collapse_duplicate_paths the grid itself uses).
-        n_to_review = (len(self._collapse_duplicate_paths(user_media))
-                       if getattr(self, '_media_hide_duplicates', False)
-                       else n_user_media)
+        # (the same collapse the grid uses), counted off the window: it
+        # walks every User Media file (2026-12-05).
+        dup_files = getattr(self, '_duplicate_files', {}) or {}
+        if getattr(self, '_media_hide_duplicates', False) and dup_files:
+            import media_viewer
+            off_window.run('user media count',
+                           lambda: len(media_viewer._collapse_duplicates(user_media, dup_files)),
+                           done=lambda m: self._show_user_media_count(n_user_media, m),
+                           still_valid=lambda c=self._case_dir: self._case_dir == c)
+            return
+        off_window.cancel('user media count')
+        self._show_user_media_count(n_user_media, n_user_media)
+
+    def _show_user_media_count(self, n_user_media: int, n_to_review: int) -> None:
+        """The bookmark panel's "User Media" row text (_apply_user_media_count)."""
         um_label = (f"User Media  ({n_user_media:,} · {n_to_review:,} to review)"
                     if n_to_review != n_user_media
                     else f"User Media  ({n_user_media:,})")
@@ -17008,7 +17128,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         those work. Cheaper than the original version too — no tree
         walk of any kind, where before there was at least an
         opportunistic _find_tree_item pass per folder."""
-        self._checked_files.update(files)
+        if not self._checked_files and isinstance(files, selection_state.FileSelection):
+            self._checked_files = files       # made off the window, folders counted
+        else:
+            self._checked_files.update(files)
         self.tree_view.viewport().update()
         self._rebuild_file_view_from_checked()
         self._refresh_file_checked_paths()
@@ -18226,6 +18349,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
     def _deselect_all_files(self):
         """Untick all folders in the tree and clear the file browser."""
+        self._user_media_tick_token = None     # User Media ticks on the way: dropped
         self._checked_folders.clear()
         self._checked_files.clear()
         self.tree_model.blockSignals(True)
@@ -18276,10 +18400,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         containing folder of every individually-ticked FILE (see
         _checked_files' own docstring) — added 2026-09-26 alongside the
         File Browser table's new far-left tickbox column."""
-        scope = set(self._checked_folders)
-        for path in self._checked_files:
-            scope.add(path.rsplit('/', 1)[0] if '/' in path else '')
-        return scope
+        # from the folders holding ticked files (FileSelection.parents), not
+        # file by file: this ran on every tick (2026-12-05)
+        return selection_state.scope_of(self._checked_folders, self._checked_files)
 
     def _refresh_file_checked_paths(self, mark_dirty: bool = True) -> None:
         """Push the current folder+file selection state into the File
@@ -18460,27 +18583,15 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         covered independently when the outer loop reaches IT as its own
         entry in _checked_folders. O(path depth) per leaf — cheap even
         for the "User Media" filter's own real 10,000+-file scale."""
-        partial: set = set()
+        # Only the top ticked folders (every ticked folder under one of them
+        # has the same folders above it: walking up from all 475,533 ticked
+        # folders under the root took 1 s, 2026-11-21), and the folders
+        # holding ticked files, not each file (12,893 User Media files each
+        # walked took 0.2 s; FileSelection.parents, 2026-12-05). Each folder
+        # is walked once.
         checked = self._checked_folders
-        # Only the top ticked folders: every ticked folder under one of them
-        # has the same folders above it, already checked or walked. Walking
-        # up from all 475,533 ticked folders under the root took 1 s
-        # (2026-11-21).
-        for p in chain(_top_scope_paths(checked), self._checked_files):
-            cur = p
-            while True:
-                cur = cur.rsplit('/', 1)[0] if '/' in cur else ''
-                if cur in checked:
-                    break
-                # Already reached by an earlier walk, which went on up from
-                # here exactly as this one would: stop. Same set, but each
-                # folder is walked once — 12,893 "User Media" files in a few
-                # folders each walked to the root (0.2 s of frozen window).
-                if cur in partial:
-                    break
-                partial.add(cur)
-                if cur == '':
-                    break
+        partial = selection_state.partial_folders_of(
+            checked, self._checked_files, _top_scope_paths(checked))
         self._partial_folders = partial
 
     def _tree_check_state_for(self, path: str) -> "Qt.CheckState":
@@ -18773,7 +18884,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             p.rstrip('/') for p in self._user_media_include_prefixes()} - container_paths
         return container_paths, media_only_paths
 
-    def _rebuild_selected_only_children(self) -> None:
+    def _rebuild_selected_only_children(self, then=None) -> None:
         """Rebuilds the 'Selected Only' root's own children directly from
         self._selected_only_scope's own path COMPONENTS — never
         enumerates folder_map's other children at ancestor levels (see
@@ -18852,9 +18963,41 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         takes over in that case."""
         self._selected_only_tree_stale = False
         root = self._selected_root_item
+        if then is not None:
+            self._sel_plan_then = getattr(self, '_sel_plan_then', []) + [then]
         if root is None:
+            self._selected_only_run_then()
             return
         container_paths, media_only_paths = self._selected_only_landmark_sets()
+        # The plan (which chain items exist, which scope folders get a real
+        # placeholder, what is past a landmark) is worked out off the window
+        # (_selected_only_plan): it covers every scope folder, ~100,000 on a
+        # phone with 300,000 pictures (1.07 s of frozen window, 2026-12-05).
+        # Items are made on the window when it lands, only where the branch
+        # is shown open; *then* runs after (e.g. carrying the selection
+        # over). Only the newest request lands.
+        self._sel_plan_pending = True
+
+        def failed(msg):
+            self._sel_plan_pending = False
+            startup_log.message('error', f"Selected Only tree could not be built: {msg}")
+            self._selected_only_run_then()
+        off_window.run('selected only tree', _selected_only_plan, self._selected_only_scope,
+                       self.folder_map, container_paths, media_only_paths,
+                       done=self._selected_only_apply, failed=failed,
+                       still_valid=lambda: self._selected_root_item is root)
+
+    def _selected_only_run_then(self) -> None:
+        thens, self._sel_plan_then = getattr(self, '_sel_plan_then', []), []
+        for fn in thens:
+            fn()
+
+    def _selected_only_apply(self, plan) -> None:
+        """Build the "Selected Only" branch from its plan (_selected_only_plan,
+        made off the window): see _rebuild_selected_only_children."""
+        self._sel_plan_pending = False
+        root = self._selected_root_item
+        top, chain, full_expand, past_landmark = plan
 
         # Capture "before" state — the old tree is about to be destroyed.
         previously_expanded: set[str] = set()
@@ -18878,43 +19021,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 if _data and _data != _TREE_PLACEHOLDER:
                     current_path = _data
 
-        # Worked out first, without creating anything: each synthetic
-        # ancestor's chain children (in order), the scope folders that get
-        # a real placeholder (full_expand), and which paths are at or below
-        # a landmark. Items are then created only where the branch is shown
-        # open (above a landmark, or opened by hand before); a collapsed
-        # chain item carries a placeholder and gets its chain children when
-        # opened (_selected_chain_expand). Creating every item at once
-        # froze the window: 2,295 items took 80-360 ms on IOS17's User
-        # Media (freeze check, 2026-12-05), and more on a bigger case.
-        chain: dict[str, list[str]] = {}
-        full_expand: set[str] = set()
-        past_landmark: set[str] = set()
-        seen_paths: set[str] = {''}
-        top = _top_scope_paths(self._selected_only_scope)
-        if top != ['']:
-            for scope_path in sorted(top, key=lambda p: p.count('/')):
-                parts = [p for p in scope_path.split('/') if p]
-                cur_path = ''
-                skip_rest = False
-                for part in parts:
-                    parent_path = cur_path
-                    cur_path = f"{cur_path}/{part}" if cur_path else part
-                    if parent_path in full_expand:
-                        # An ancestor already has a real placeholder —
-                        # this and everything below it is already
-                        # reachable by ordinary expansion.
-                        skip_rest = True
-                        break
-                    if cur_path not in seen_paths:
-                        seen_paths.add(cur_path)
-                        chain.setdefault(parent_path, []).append(cur_path)
-                    if (parent_path in past_landmark
-                            or cur_path in media_only_paths
-                            or parent_path in container_paths):
-                        past_landmark.add(cur_path)
-                if not skip_rest and self.folder_map.get(scope_path):
-                    full_expand.add(scope_path)
         self._sel_chain = chain
         self._sel_full_expand = full_expand
         self._sel_items = {'': root}
@@ -19011,6 +19117,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                         self.tree_view.setCurrentIndex(_idx)
                         self.on_folder_selected(_idx)
                         break
+        self._selected_only_run_then()
 
     def _selected_chain_make_children(self, item, path: str, opens=None) -> list:
         """Create *item*'s chain children in the "Selected Only" branch (from
@@ -19102,10 +19209,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         calls) skips this entirely, so a redundant call never disturbs
         whatever's already correctly selected."""
         transitioning = enabled != self._selected_only_mode
-        if enabled and getattr(self, '_selected_only_tree_stale', False):
-            # Deferred by _sync_selected_only_after_scope_change while hidden;
-            # built before it's shown and before the selection carry-over.
-            self._rebuild_selected_only_children()
         if transitioning:
             self._save_tree_selection_for_carryover()
         self._selected_only_mode = enabled
@@ -19113,8 +19216,17 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._selected_only_chk.setChecked(enabled)
         self._selected_only_chk.blockSignals(False)
         self._apply_selected_only_visibility()
-        if transitioning:
-            self._carry_over_tree_selection(enabled)
+        carry = (lambda: self._carry_over_tree_selection(enabled)) if transitioning else None
+        if enabled and getattr(self, '_selected_only_tree_stale', False):
+            # Deferred by _sync_selected_only_after_scope_change while hidden;
+            # built now (off the window), the selection carried over once
+            # it is in.
+            self._rebuild_selected_only_children(then=carry)
+        elif carry is not None:
+            if enabled and getattr(self, '_sel_plan_pending', False):
+                self._sel_plan_then = getattr(self, '_sel_plan_then', []) + [carry]
+            else:
+                carry()
 
     def _save_tree_selection_for_carryover(self) -> None:
         """Records whichever real folder path is currently selected (if
@@ -19754,6 +19866,10 @@ if __name__ == "__main__":
     try:
         import artifact_runner
         artifact_runner.preload_in_background()
+        # every pool thread started now, not on a case-open submit
+        import media_viewer as _mv
+        off_window.warm_pools(_BG_POOL, _CASE_OPEN_POOL, _mv._USER_MEDIA_POOL)
+        off_window._ensure_started()
     except Exception:
         pass
     # Scripted freeze check (release gate, scripts/freeze_check.py): only

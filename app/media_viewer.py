@@ -1561,6 +1561,23 @@ def _kind_of(ui_path: str, overrides, kind_types: dict) -> str:
     return 'picture'
 
 
+def _collapse_duplicates(paths, dup_files) -> list:
+    """*paths* with each confirmed duplicate group (same md5 in *dup_files*)
+    reduced to its first copy in *paths*' order: the one definition of
+    "Hide Duplicates" (grid, "User Media (N · M to review)")."""
+    if not dup_files:
+        return list(paths)
+    kept, out = set(), []
+    for p in paths:
+        info = dup_files.get(p)
+        if info is not None:
+            if info['md5'] in kept:
+                continue
+            kept.add(info['md5'])
+        out.append(p)
+    return out
+
+
 def _media_list_compute(spec: dict) -> dict:
     """The Media Browser's active list from the folder's full one (run off
     the window by MediaViewerMixin._recompute_media_all_paths): duplicates
@@ -1569,17 +1586,8 @@ def _media_list_compute(spec: dict) -> dict:
     window on IOS17's User Media, 2026-12-05); every step works in pieces
     or in Python, never one call over the whole list (off_window)."""
     all_paths = spec['paths']
-    if spec['hide_dups'] and spec['dup_files']:
-        dup_files, kept, deduped = spec['dup_files'], set(), []
-        for p in all_paths:
-            info = dup_files.get(p)
-            if info is not None:
-                if info['md5'] in kept:
-                    continue
-                kept.add(info['md5'])
-            deduped.append(p)
-    else:
-        deduped = list(all_paths)
+    deduped = (_collapse_duplicates(all_paths, spec['dup_files']) if spec['hide_dups']
+               else list(all_paths))
     out = {'hidden_by_dup': len(all_paths) - len(deduped)}
     if spec['hide_seen']:
         seen = spec['seen']
@@ -2349,7 +2357,22 @@ class MediaViewerMixin:
         self._media_type_all_btn.setChecked(True)
         self._start_thumbnail_load(media_paths, len(media_paths), sort_desc)
         self._deselect_all_files()
-        self._select_user_media_files_and_folders(set(media_paths))
+        # The ticks: the selection set (with its folders counted) is made
+        # off the window and swapped in when it lands; made here it was
+        # ~0.12 s of frozen window for 312,783 files (2026-12-05).
+        # dropped if the selection is reset meanwhile (_deselect_all_files
+        # clears the token) or another case is open
+        token = self._user_media_tick_token = object()
+        case_dir = self._case_dir
+
+        def ticked(selection):
+            self._select_user_media_files_and_folders(selection)
+            self._selection_dirty = False
+        import selection_state
+        off_window.run('user media ticks', selection_state.FileSelection, media_paths,
+                       done=ticked,
+                       still_valid=lambda: (getattr(self, '_user_media_tick_token', None) is token
+                                            and self._case_dir == case_dir))
         self._selection_dirty = False
 
     def _show_user_media_seen_files(self) -> None:
@@ -2835,19 +2858,7 @@ class MediaViewerMixin:
         _recompute_media_all_paths for the grid and by ffs-explorer.py's
         bookmark panel for "User Media (N · M to review)", so the two
         numbers can never disagree."""
-        dup_files = getattr(self, '_duplicate_files', {})
-        if not dup_files:
-            return list(paths)
-        kept_md5: set = set()
-        result = []
-        for p in paths:
-            info = dup_files.get(p)
-            if info is not None:
-                if info['md5'] in kept_md5:
-                    continue
-                kept_md5.add(info['md5'])
-            result.append(p)
-        return result
+        return _collapse_duplicates(paths, getattr(self, '_duplicate_files', {}))
 
     def _update_media_status_text(self) -> None:
         """The Media Browser status line ("N media file(s) of M file(s),

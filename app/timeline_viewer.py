@@ -46,6 +46,10 @@ class TimelineBuildWorker(QThread):
         try:
             with closing(_open_results_db(self._case_dir)) as res, \
                     closing(_open_cache_db(self._case_dir)) as cache:
+                if self._files and 'prepare' in self._files:
+                    # the file list's key, worked out here, not on the window
+                    self._files = {'key': self._files['prepare'](),
+                                   'collect': self._files['collect']}
                 fp = timeline.fingerprint(res, self._modules,
                                           self._files['key'] if self._files else None)
                 if not self._force and timeline.stored_fingerprint(cache) == fp:
@@ -385,15 +389,25 @@ class TimelineViewerMixin:
         time_cols = list(getattr(self, '_time_cols', ()))
         entries = user_media_ignore_list.load()
 
-        cache_paths = sorted(getattr(self, '_cache_media_children', ()) or ())
-        archives = {}
+        # Copies of the small lists only; sorting the cache media and
+        # counting every unpacked archive's files is done by prepare() on
+        # the build worker (77-114 ms of window per Timeline show before,
+        # 2026-12-05).
+        cache_children = list(getattr(self, '_cache_media_children', ()) or ())
+        archive_names = list(getattr(self, '_nested_archive_map', {}) or {})
+        folder_map = self.folder_map
         is_media = getattr(self, '_is_media_file', None)
-        for a in getattr(self, '_nested_archive_map', {}) or {}:
-            inside = self.folder_map.get(a) or []
-            files = [p for p in inside if p not in self.folder_map]
-            archives[a] = (len(files), sum(1 for p in files if is_media and is_media(p)))
-
         detailed = self._timeline_detailed_on()
+        cache_paths, archives = [], {}
+
+        def prepare():
+            cache_paths[:] = sorted(cache_children)
+            for a in archive_names:
+                inside = folder_map.get(a) or []
+                files = [p for p in inside if p not in folder_map]
+                archives[a] = (len(files), sum(1 for p in files if is_media and is_media(p)))
+            return repr((len(keys), time_cols, sorted(map(repr, entries)), len(cache_paths),
+                         sorted(archives.items()), detailed))
 
         def collect():
             cands = self._user_media_candidate_paths(keys)
@@ -409,9 +423,7 @@ class TimelineViewerMixin:
                     keys, set(cands) | set(cache_paths) | set(archives))
             return got
 
-        key = repr((len(keys), time_cols, sorted(map(repr, entries)), len(cache_paths),
-                    sorted(archives.items()), detailed))
-        return {'key': key, 'collect': collect}
+        return {'prepare': prepare, 'collect': collect}
 
     def _timeline_sync_detailed_box(self) -> None:
         box = getattr(self, '_tl_detailed', None)

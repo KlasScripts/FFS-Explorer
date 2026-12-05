@@ -1419,6 +1419,23 @@ def load_folder_data(conn: 'sqlite3.Connection') -> tuple[dict, dict]:
     return counts, sizes
 
 
+def _pack_folder_data(paths: list, value_of) -> bytes:
+    """msgpack.packb({path: value_of(path) for path in paths}), the same
+    bytes, packed entry by entry with a pause every 20,000: one packb (and
+    one sort or set over every folder) held Python's lock on the saving
+    thread and froze the window 1.1-1.3 s at the first open of 2.5 million
+    entries (freeze check, 2026-12-05)."""
+    packer = msgpack.Packer(use_bin_type=True)
+    parts = [packer.pack_map_header(len(paths))]
+    pack = packer.pack
+    for i, path in enumerate(paths):
+        parts.append(pack(path))
+        parts.append(pack(value_of(path)))
+        if i % 20_000 == 19_999:
+            time.sleep(0)
+    return b''.join(parts)
+
+
 def save_folder_sizes(conn: 'sqlite3.Connection', sizes: dict) -> None:
     """Merge {folder_path: total_bytes} into the blob, preserving existing counts.
 
@@ -1426,19 +1443,27 @@ def save_folder_sizes(conn: 'sqlite3.Connection', sizes: dict) -> None:
     load_folder_data knows the count has not been computed yet (0 would be
     ambiguous with a legitimately empty folder).
     """
+    import off_window
     existing_counts, _ = load_folder_data(conn)
     # sorted, so the same case is saved the same way whatever order the
     # sizes were worked out in (2026-11-28)
-    combined = {path: [existing_counts.get(path, -1), sizes[path]] for path in sorted(sizes)}
-    save_blob(conn, 'folder_data', _FOLDER_DATA_VERSION, msgpack.packb(combined, use_bin_type=True))
+    paths = off_window.sorted_chunked(list(sizes))
+    save_blob(conn, 'folder_data', _FOLDER_DATA_VERSION, _pack_folder_data(
+        paths, lambda p: [existing_counts.get(p, -1), sizes[p]]))
 
 
 def save_folder_counts(conn: 'sqlite3.Connection', counts: dict) -> None:
     """Merge {folder_path: count} into the blob, preserving existing sizes."""
+    import off_window
     _, existing_sizes = load_folder_data(conn)
-    paths    = sorted(set(existing_sizes) | set(counts))     # a set's order changes per run
-    combined = {path: [counts.get(path, 0), existing_sizes.get(path, 0)] for path in paths}
-    save_blob(conn, 'folder_data', _FOLDER_DATA_VERSION, msgpack.packb(combined, use_bin_type=True))
+    both = off_window.set_chunked(list(existing_sizes))
+    keys = list(counts)
+    for lo in range(0, len(keys), off_window.CHUNK):
+        both.update(keys[lo:lo + off_window.CHUNK])
+        off_window.yield_lock()
+    paths = off_window.sorted_chunked(list(both))     # a set's order changes per run
+    save_blob(conn, 'folder_data', _FOLDER_DATA_VERSION, _pack_folder_data(
+        paths, lambda p: [counts.get(p, 0), existing_sizes.get(p, 0)]))
 
 
 # ── Device info ───────────────────────────────────────────────────────────────

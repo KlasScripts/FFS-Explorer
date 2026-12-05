@@ -122,29 +122,36 @@ def _cd_location(fh) -> tuple:
             cd_size, cd_offset)
 
 
-def _extract_cd_payload(zip_path: str, progress_cb=None) -> bytes:
-    """Read the raw central directory and return .zcd payload bytes.
-
-    The payload is: CD bytes + rebuilt end records (ZIP64 EOCD + locator +
-    EOCD) with all offsets adjusted so the CD starts at byte 0.
-    Raises zipfile.BadZipFile on truncated or non-seekable archives.
-    """
+def _write_cd_payload(zip_path: str, out, progress_cb=None) -> None:
+    """Write the .zcd payload to the open binary file *out*: the raw central
+    directory, copied 8 MiB at a time, then rebuilt end records (ZIP64 EOCD
+    + locator + EOCD) with all offsets adjusted so the CD starts at byte 0.
+    Streamed, never held whole: building it in memory (a growing buffer,
+    then two copies of ~300 MB for 2.9 million entries) held Python's lock
+    on the loading thread and froze the window up to 1.5 s (2026-12-05).
+    Raises zipfile.BadZipFile on truncated or non-seekable archives."""
     with open(zip_path, 'rb') as fh:
         (is_zip64, version_made, version_needed, entries_this64, entries_total64,
          cd_size, cd_offset) = _cd_location(fh)
         entries_total = entries_total64
-
-        # ── Read CD in chunks ─────────────────────────────────────────────────
         fh.seek(cd_offset)
-        cd_bytes = _read_chunks(fh, cd_size, progress_cb)
-        if len(cd_bytes) != cd_size:
-            raise zipfile.BadZipFile(
-                f"Short read: expected {cd_size} CD bytes, got {len(cd_bytes)}")
+        chunk = 1 << 23   # 8 MiB per read — larger requests amortise network latency
+        done = 0
+        while done < cd_size:
+            data = fh.read(min(chunk, cd_size - done))
+            if not data:
+                break
+            out.write(data)
+            done += len(data)
+            if progress_cb:
+                progress_cb(done, cd_size)
+        if done != cd_size:
+            raise zipfile.BadZipFile(f"Short read: expected {cd_size} CD bytes, got {done}")
 
     # ── Rebuild end records with cd_offset=0 ─────────────────────────────────
     if is_zip64:
-        zip64_eocd_at = len(cd_bytes)
-        new_zip64_eocd = struct.pack(
+        zip64_eocd_at = cd_size
+        out.write(struct.pack(
             '<4sQHHIIQQQQ',
             _EOCD64_SIG,
             44,               # remaining record size
@@ -153,25 +160,24 @@ def _extract_cd_payload(zip_path: str, progress_cb=None) -> bytes:
             entries_this64, entries_total64,
             cd_size,
             0,                # cd_offset = 0 in our payload
-        )
-        new_loc64 = struct.pack(
+        ))
+        out.write(struct.pack(
             '<4sIQI',
             _EOCD64_LOC,
             0,              # disk with ZIP64 EOCD
             zip64_eocd_at,  # offset of ZIP64 EOCD in payload
             1,              # total disks
-        )
-        new_eocd = struct.pack(
+        ))
+        out.write(struct.pack(
             '<4sHHHHIIH',
             _EOCD_SIG,
             0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
             0xFFFFFFFF, 0xFFFFFFFF,
             0,
-        )
-        return cd_bytes + new_zip64_eocd + new_loc64 + new_eocd
+        ))
     else:
         count = min(entries_total, 0xFFFF)
-        new_eocd = struct.pack(
+        out.write(struct.pack(
             '<4sHHHHIIH',
             _EOCD_SIG,
             0, 0,           # disk number, disk where CD starts
@@ -179,8 +185,15 @@ def _extract_cd_payload(zip_path: str, progress_cb=None) -> bytes:
             cd_size,
             0,              # cd_offset = 0 in our payload
             0,              # comment length
-        )
-        return cd_bytes + new_eocd
+        ))
+
+
+def _extract_cd_payload(zip_path: str, progress_cb=None) -> bytes:
+    """The .zcd payload as bytes (_write_cd_payload into memory): for small
+    archives and tests; save() streams it to the file instead."""
+    buf = io.BytesIO()
+    _write_cd_payload(zip_path, buf, progress_cb)
+    return buf.getvalue()
 
 
 # ── Save ──────────────────────────────────────────────────────────────────────
@@ -191,20 +204,21 @@ def save(zip_path: str, case_dir: str, progress_cb=None) -> bool:
     progress_cb(done_bytes, total_bytes) is called during the CD read.
     Returns True on success, False if the archive has no seekable CD.
     """
-    try:
-        payload = _extract_cd_payload(zip_path, progress_cb=progress_cb)
-    except (zipfile.BadZipFile, OSError):
-        return False
-
     # Written beside it and moved into place: a .zcd cut short (a crash, a
     # full disk) would still pass is_valid, and every later open would skip
-    # the save and fail to build the index from it.
+    # the save and fail to build the index from it. Streamed from the
+    # archive (_write_cd_payload).
     final = cache_path(zip_path, case_dir)
     tmp = final + '.tmp'
     try:
         with open(tmp, 'wb') as fh:
             fh.write(_MAGIC)
-            fh.write(payload)
+            try:
+                _write_cd_payload(zip_path, fh, progress_cb=progress_cb)
+            except (zipfile.BadZipFile, OSError):
+                fh.close()
+                os.remove(tmp)
+                return False
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, final)

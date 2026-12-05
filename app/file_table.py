@@ -696,6 +696,16 @@ class FolderMap(_Layered):
         j = self._locate(path)
         return self.table.iter_children(j) if j >= 0 else iter(())
 
+    def has_children(self, path) -> bool:
+        """bool(self.get(path)) without building the child list (the
+        "Selected Only" plan asks this for every scope folder)."""
+        if path in self.top:
+            return bool(self.top[path])
+        if path in self.gone:
+            return False
+        j = self._locate(path)
+        return j >= 0 and self.table._child_len[j] > 0
+
     def _stored(self):
         name = self.table.name
         for j, r in enumerate(self.table.folder_rows):

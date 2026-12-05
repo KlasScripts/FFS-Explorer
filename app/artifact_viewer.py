@@ -39,6 +39,7 @@ from dialog_helpers import (note_label, error_label, show_item_checkboxes,
 import validation_store
 import parser_validation
 import parser_versions
+import off_window
 
 
 def _local_date(iso_str: str) -> str:
@@ -2243,6 +2244,63 @@ class _VerticalTab(QAbstractButton):
         super().leaveEvent(event)
 
 
+def _art_version_banner_text(case_dir, script_name, platform, device_wide):
+    """(banner text, button text or None) for a report's version banner, or
+    None for no banner (ArtifactViewerMixin._update_art_version_banner): the
+    last run ended badly or found no rows; a newer parser version; or, for a
+    device_wide parser, parsers added or updated since. Off the window."""
+    try:
+        with closing(_open_results_db(case_dir)) as db:
+            last_run = load_last_run(db, f'artifact_{script_name}')
+    except Exception:
+        return None
+    if not last_run:
+        return None
+    # The rows on screen are from an EARLIER run when the last run ended
+    # with an error (it writes nothing), or found no rows before
+    # write_artifact_results removed the table in that case. Said first and
+    # plainly: the examiner must not take them as current.
+    if not last_run.get('complete') or last_run.get('output_rows') == 0:
+        # Tool provenance: local time with its offset (CLAUDE.md).
+        when = last_run.get('completed_at') or last_run.get('run_at') or ''
+        try:
+            from datetime import datetime, timezone
+            when = (datetime.fromisoformat(when).replace(tzinfo=timezone.utc)
+                    .astimezone().isoformat(sep=' ', timespec='seconds'))
+        except ValueError:
+            when = when or 'time not recorded'
+        if not last_run.get('complete'):
+            why = last_run.get('notes') or "no error was recorded (it may have been stopped)"
+            what = f"The last run of this report ({when}) ended with an error: {why}."
+        else:
+            what = f"The last run of this report ({when}) found no rows."
+        return (f"{what} The rows below are from an earlier run, not from the last one.",
+                "Run again")
+    current_version = parser_versions.get_current_version(platform, script_name)
+    used_version = last_run.get('parser_version')
+    # used_version is None for a report run before this feature existed, or
+    # if recording it failed at run time (start_run_log is best-effort) —
+    # nothing to honestly compare against, so stay quiet rather than claim
+    # an update is available when we can't say from what.
+    if current_version is not None and used_version is not None and current_version > used_version:
+        changelog = parser_versions.get_changelog_entry(platform, script_name, current_version)
+        note = changelog or "No changelog has been recorded for this update."
+        return (f"A newer version of this parser is available "
+                f"(v{used_version} → v{current_version}). {note}", None)
+    # device_wide coverage-staleness check — only meaningful for a parser
+    # that declares device_wide (app_report.py).
+    if not device_wide:
+        return None
+    used_fingerprint = last_run.get('coverage_fingerprint')
+    if used_fingerprint is None:
+        return None
+    if parser_versions.get_coverage_fingerprint(platform) == used_fingerprint:
+        return None
+    return ("A parser script has been added or updated since this report "
+            "last ran — has_parser/score/category may be out of date. "
+            "Re-run to refresh against the current parser coverage.", None)
+
+
 class ArtifactViewerMixin:
     """Mixin providing the Artifact Viewer tab and runner dialog for FastZipBrowser."""
 
@@ -4282,73 +4340,27 @@ class ArtifactViewerMixin:
         (parser_versions.get_coverage_fingerprint). Never blocks viewing
         the existing (older) results — the examiner decides whether/when
         to update via the banner's own button."""
+        # Worked out off the window (_art_version_banner_text: the run log
+        # and the parser versions, 28 ms a click, 2026-12-05); shown if the
+        # same report is still open when it lands.
         self._art_version_banner.setVisible(False)
         self._art_version_update_btn.setText("Update")
-        try:
-            with closing(_open_results_db(self._case_dir)) as db:
-                last_run = load_last_run(db, f'artifact_{script_name}')
-        except Exception:
-            return
-        if not last_run:
-            return
-
-        # The rows on screen are from an EARLIER run when the last run
-        # ended with an error (it writes nothing), or found no rows before
-        # write_artifact_results removed the table in that case. Said
-        # first and plainly: the examiner must not take them as current.
-        if not last_run.get('complete') or last_run.get('output_rows') == 0:
-            # Tool provenance: local time with its offset (CLAUDE.md).
-            when = last_run.get('completed_at') or last_run.get('run_at') or ''
-            try:
-                from datetime import datetime, timezone
-                when = (datetime.fromisoformat(when).replace(tzinfo=timezone.utc)
-                        .astimezone().isoformat(sep=' ', timespec='seconds'))
-            except ValueError:
-                when = when or 'time not recorded'
-            if not last_run.get('complete'):
-                why = last_run.get('notes') or "no error was recorded (it may have been stopped)"
-                what = f"The last run of this report ({when}) ended with an error: {why}."
-            else:
-                what = f"The last run of this report ({when}) found no rows."
-            self._art_version_banner_label.setText(
-                f"{what} The rows below are from an earlier run, not from the last one.")
-            self._art_version_update_btn.setText("Run again")
-            self._art_version_banner.setVisible(True)
-            return
-
-        current_version = parser_versions.get_current_version(platform, script_name)
-        used_version = last_run.get('parser_version')
-        # used_version is None for a report run before this feature existed,
-        # or if recording it failed at run time (start_run_log is
-        # best-effort) — nothing to honestly compare against, so stay quiet
-        # rather than claim an update is available when we can't say from what.
-        if current_version is not None and used_version is not None and current_version > used_version:
-            changelog = parser_versions.get_changelog_entry(platform, script_name, current_version)
-            note = changelog or "No changelog has been recorded for this update."
-            self._art_version_banner_label.setText(
-                f"A newer version of this parser is available "
-                f"(v{used_version} → v{current_version}). {note}")
-            self._art_version_banner.setVisible(True)
-            return
-
-        # device_wide coverage-staleness check — only meaningful for a
-        # parser that actually declares device_wide (app_report.py); every
-        # other parser's used_fingerprint is always None and this is a
-        # silent no-op for them.
         mod = self._art_current_mod
-        if not getattr(mod, 'device_wide', False):
-            return
-        used_fingerprint = last_run.get('coverage_fingerprint')
-        if used_fingerprint is None:
-            return
-        current_fingerprint = parser_versions.get_coverage_fingerprint(platform)
-        if current_fingerprint == used_fingerprint:
-            return
-        self._art_version_banner_label.setText(
-            "A parser script has been added or updated since this report "
-            "last ran — has_parser/score/category may be out of date. "
-            "Re-run to refresh against the current parser coverage.")
-        self._art_version_banner.setVisible(True)
+        case_dir = self._case_dir
+        device_wide = bool(getattr(mod, 'device_wide', False))
+
+        def show(got):
+            if got is None:
+                return
+            text, button = got
+            self._art_version_banner_label.setText(text)
+            if button:
+                self._art_version_update_btn.setText(button)
+            self._art_version_banner.setVisible(True)
+        off_window.run('report version banner', _art_version_banner_text,
+                       case_dir, script_name, platform, device_wide, done=show,
+                       still_valid=lambda: (self._case_dir == case_dir
+                                            and self._art_current_script == script_name))
 
     def _on_art_update_parser_version(self) -> None:
         """The version banner's Update button: re-runs just this report's

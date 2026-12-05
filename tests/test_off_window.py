@@ -82,3 +82,12 @@ def test_chunked_helpers_match_the_single_call(monkeypatch):
     assert ow.dedupe_chunked(vals) == list(dict.fromkeys(vals))
     assert ow.set_chunked(vals) == set(vals) and ow.set_chunked([]) == set()
     assert ow.sorted_chunked([]) == [] and ow.dedupe_chunked([]) == []
+
+
+def test_warm_pools_starts_every_thread():
+    from concurrent.futures import ThreadPoolExecutor
+    pools = [ThreadPoolExecutor(max_workers=n) for n in (1, 4)]
+    ow.warm_pools(*pools)
+    for p in pools:
+        assert len(p._threads) == p._max_workers
+        p.shutdown(wait=True)

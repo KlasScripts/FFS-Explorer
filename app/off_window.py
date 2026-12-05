@@ -38,8 +38,6 @@ import threading
 import time
 import traceback
 
-from PySide6.QtCore import QObject, Signal, Slot
-
 CHUNK = 50_000          # items per single C call in the chunked helpers
 WORKERS = 4
 
@@ -51,30 +49,41 @@ _bridge = None
 _lock = threading.Lock()
 
 
-class _Bridge(QObject):
-    """Lives on the window thread; a worker emits, the window receives."""
-    deliver = Signal(object)
+def _on_deliver(out) -> None:
+    """On the window thread: hand a finished result to its *done*."""
+    key, seq, ok, result, done, failed, still_valid = out
+    if _latest.get(key) != seq:
+        return                              # a newer run, or cancelled
+    try:
+        if still_valid is not None and not still_valid():
+            return
+        if ok:
+            done(result)
+        elif failed is not None:
+            failed(result)
+        else:
+            _log.error('off-window job %r failed: %s', key, result)
+    except Exception:
+        _log.exception('off-window result handler for %r failed', key)
 
-    def __init__(self):
-        super().__init__()
-        self.deliver.connect(self._on_deliver)
 
-    @Slot(object)
-    def _on_deliver(self, out) -> None:
-        key, seq, ok, result, done, failed, still_valid = out
-        if _latest.get(key) != seq:
-            return                              # a newer run, or cancelled
-        try:
-            if still_valid is not None and not still_valid():
-                return
-            if ok:
-                done(result)
-            elif failed is not None:
-                failed(result)
-            else:
-                _log.error('off-window job %r failed: %s', key, result)
-        except Exception:
-            _log.exception('off-window result handler for %r failed', key)
+def _make_bridge():
+    """A QObject on the window thread that a worker signals. Qt is loaded
+    only here, so the chunked helpers below are usable Qt-free (db_utils,
+    worker processes)."""
+    from PySide6.QtCore import QObject, Signal, Slot
+
+    class _Bridge(QObject):
+        deliver = Signal(object)
+
+        def __init__(self):
+            super().__init__()
+            self.deliver.connect(self._receive)
+
+        @Slot(object)
+        def _receive(self, out) -> None:
+            _on_deliver(out)
+    return _Bridge()
 
 
 def _worker() -> None:
@@ -97,7 +106,7 @@ def _worker() -> None:
 def _ensure_started() -> None:
     global _bridge
     if _bridge is None:
-        _bridge = _Bridge()                     # made on the window thread
+        _bridge = _make_bridge()                # made on the window thread
     with _lock:
         while len(_threads) < WORKERS:
             t = threading.Thread(target=_worker, name=f'ffs-off-window-{len(_threads)}',
@@ -166,3 +175,23 @@ def set_chunked(items) -> set:
         out.update(items[lo:lo + CHUNK])
         yield_lock()
     return out
+
+
+def warm_pools(*pools) -> None:
+    """Start every thread of each ThreadPoolExecutor now, at app start,
+    while nothing is busy. A pool starts a thread on a job's submit, and
+    Thread.start waits for the new thread to get Python's lock: beside a
+    busy loading thread that froze the window 0.44 s at case open
+    (2026-12-05). Each pool gets as many jobs as threads, all waiting for
+    one another, so each job has a thread of its own."""
+    for pool in pools:
+        n = getattr(pool, '_max_workers', 1)
+        gate = threading.Barrier(n)
+
+        def meet(gate=gate):
+            try:
+                gate.wait(timeout=10)
+            except threading.BrokenBarrierError:
+                pass
+        for _ in range(n):
+            pool.submit(meet)

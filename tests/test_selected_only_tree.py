@@ -33,6 +33,18 @@ FOLDERS = {
 SCOPE = {'C/app1/x/y', 'C/app1/z', 'C/app2/w', 'M/dcim', 'X/a'}
 
 
+def _rebuild(b):
+    """Rebuild the branch and wait until it has landed (planned off the window)."""
+    import time
+    from PySide6.QtWidgets import QApplication
+    b._rebuild_selected_only_children()
+    end = time.monotonic() + 10
+    while getattr(b, '_sel_plan_pending', False) and time.monotonic() < end:
+        QApplication.processEvents()
+        time.sleep(0.005)
+    assert not b._sel_plan_pending
+
+
 def _browser(scope):
     from PySide6.QtWidgets import QApplication
     QApplication.instance() or QApplication([])
@@ -46,7 +58,7 @@ def _browser(scope):
     b._selected_only_scope = set(scope)
     b._selected_only_mode = True
     b._apply_selected_only_visibility()
-    b._rebuild_selected_only_children()
+    _rebuild(b)
     return m, b
 
 
@@ -111,14 +123,14 @@ def test_rebuild_keeps_what_was_opened_and_the_selection():
     try:
         b.navigate_tree_to_path('C/app1/x/y')
         b._selected_only_scope = SCOPE | {'C/app3'}
-        b._rebuild_selected_only_children()
+        _rebuild(b)
         tv, tm = b.tree_view, b.tree_model
         for p in ('C/app1', 'C/app1/x'):
             assert tv.isExpanded(tm.indexFromItem(b._sel_items[p])), p
         assert tm.itemFromIndex(tv.currentIndex()).data(0x0100) == 'C/app1/x/y'
         # the path selected is gone from the scope: lands on what is left above it
         b._selected_only_scope = {'C/app2/w', 'M/dcim', 'X/a', 'C/app1/z'}
-        b._rebuild_selected_only_children()
+        _rebuild(b)
         assert tm.itemFromIndex(tv.currentIndex()).data(0x0100) == 'C/app1'
     finally:
         b.close()

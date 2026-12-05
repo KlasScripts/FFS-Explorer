@@ -346,3 +346,16 @@ def test_folder_positions_stored_and_built_for_an_older_table(table):
     FM = ft.FolderMap(o)
     assert all(FM[k] == v for k, v in fm.items())
     o.close()
+
+
+def test_has_children_without_building_the_list(table):
+    ui, fm, path = table
+    FM = ft.FolderMap(ft.FileTable(path))
+    for k, v in fm.items():
+        assert FM.has_children(k) == bool(v), k
+    assert not FM.has_children('not/a/folder')
+    FM['added'] = ['added/x']
+    FM['private/var/mobile/Empty'] = ['private/var/mobile/Empty/x']
+    assert FM.has_children('added') and FM.has_children('private/var/mobile/Empty')
+    del FM['private/var/mobile/F1']
+    assert not FM.has_children('private/var/mobile/F1')

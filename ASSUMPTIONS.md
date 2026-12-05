@@ -1346,7 +1346,10 @@ item is labelled with the reason. Several features were redesigned to stop
 silently truncating once this was pointed out.
 
 **A-52. AI Summary may only describe a row using words that appear in it.**
-*Decision; three real hallucinations led to it.*
+*Retired 2026-12-05 (owner): AI Summary and the meaning check were removed,
+no local AI being used. Kept as history; it applies again if a model ever
+writes about evidence in this app.* *Decision; three real hallucinations
+led to it.*
 - The three: an inferred (wrong) sports team, an invented category grouping
   unlike items, and two similar-titled rows merged into one claim.
 - Grounding a fact and characterising what it means are different claims.

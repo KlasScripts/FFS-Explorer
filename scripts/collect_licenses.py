@@ -9,7 +9,9 @@ so the release zip has a `licenses` folder next to ffs-explorer.exe:
   FFS-Explorer-LICENSE.txt this program's own licence (GPL-3.0)
   python/<package>/        the licence files of every runtime Python package:
                            requirements.txt and everything it depends on
-                           (build tools such as PyInstaller are not shipped)
+                           (build tools such as PyInstaller are not shipped);
+                           a package installed without one gets the text kept
+                           in licenses_extra/<package>-LICENSE.txt
   vendored/<file>.txt      the licence notice of each file copied into app/
                            from another project (CCL Forensics, JJTech, ...),
                            taken from the file itself: a frozen build keeps
@@ -131,6 +133,13 @@ def collect_python(out: Path, notes: list) -> list[tuple]:
                     dest = target / f"{Path(str(f)).parent.name}-{Path(str(f)).name}"
                 shutil.copyfile(src, dest)
                 copied.append(dest.name)
+        extra = ROOT / 'licenses_extra' / f'{_norm(name)}-LICENSE.txt'
+        if not copied and extra.is_file():
+            # a package installed without its licence file: the text kept in
+            # the repo, taken from the project's own source at that version
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(extra, target / 'LICENSE.txt')
+            copied.append('LICENSE.txt')
         if not copied:
             text = (dist.metadata.get('License') or '').strip()
             if len(text) > 200:          # the full text is in the metadata

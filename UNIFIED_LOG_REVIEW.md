@@ -10,3 +10,15 @@ Review the AirDrop Unified Logs change in FFS Explorer. Check source and run the
 - Use the Josh Hickman iOS 17 sysdiagnose, iOS 16.5 Cellebrite capture and iOS 27.2 simulator logs if available. Treat older Photos and Safari SQLite/Biome-only snapshots as separate sources from the simulator's Unified Log capture. Record any unavailable source and distinguish decoder agreement from ground truth for a known AirDrop transfer.
 
 Report findings by severity with file and line references, then list independently verified results and remaining gaps. Keep raw messages, workstation paths and case data out of the review text.
+
+## Initial verification
+
+| Capture | FFS Explorer | iLEAPP | Comparison |
+| --- | ---: | ---: | --- |
+| Josh Hickman iOS 17 sysdiagnose | 89 | 89 | Exact match |
+| iOS 16.5 Cellebrite FFS | 265 | 265 | Exact match |
+| iOS 27.2 simulator snapshot | 12 | 12 | One PID differs. The other fields and row multiplicities match. |
+
+The reference used iLEAPP v2026.3.0 with Mandiant's v0.7.0 iterator. The FFS Explorer helper uses the pinned library revision in its Cargo manifest. The iOS 17 FFS ZIP, iOS 18 Magnet FFS ZIP, and synthetic iPhone FFS ZIP had no Unified Log inputs going through this report. The iOS 17 comparison used the separate sysdiagnose.
+
+The x86_64 Windows MSVC target passed `cargo check`. The Mac source GUI freeze check passed at 250 ms on a processed iOS case. Its report step was skipped because that case had no saved report. Check the packaged EXE and the simulator PID discrepancy independently.

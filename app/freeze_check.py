@@ -115,11 +115,18 @@ class FreezeCheck:
             self._finish()
             return
         self._begin(name)
-        try:
-            action()
-        except Exception as exc:
-            self.notes.append(f'{name}: {type(exc).__name__}: {exc}')
         self._wait = (cond, time.monotonic() + timeout)
+
+        def run():
+            try:
+                action()
+            except Exception as exc:
+                self.notes.append(f'{name}: {type(exc).__name__}: {exc}')
+        # Not inside this tick: Qt does not deliver a timer again while its
+        # own handler runs, so a modal dialog an action opens (its exec)
+        # could never be closed by the next tick (the AI Summary dialog
+        # stayed open 586 s, 2026-12-05).
+        QTimer.singleShot(0, run)
 
     def _settled(self):
         t = time.monotonic() + self.settle

@@ -8,6 +8,13 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::thread;
 
+const AIRDROP_PATTERN: &str = r"(?i-u:AirDrop ID|SharingDaemon State|Scanning mode|startSending|New incoming transfer|alertLog: idx:|Activating com\.apple\.sharing\.sharesheet)";
+
+fn matches_airdrop(pattern: &Regex, message: &str) -> bool {
+    // SQLite LIKE stops matching at the first embedded NUL.
+    pattern.is_match(message.split_once('\0').map_or(message, |(head, _)| head).as_bytes())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() != 3 {
@@ -20,9 +27,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if workers == 0 {
         return Err("at least one trace file and worker are required".into());
     }
-    let pattern = Regex::new(
-        r"(?i-u:AirDrop ID|SharingDaemon State|Scanning mode|startSending|New incoming transfer|alertLog: idx:|Activating com\.apple\.sharing\.sharesheet)",
-    )?;
+    let pattern = Regex::new(AIRDROP_PATTERN)?;
     let mut files_by_size = files;
     files_by_size.sort_by_cached_key(|file| {
         std::cmp::Reverse(file.metadata().map(|metadata| metadata.len()).unwrap_or(0))
@@ -42,8 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 // Each worker can resolve oversize payloads anywhere in the archive.
                 visit_logarchive_tracev3_files(archive, files, |_, entry| {
                     let message = entry.message();
-                    let text = message.split('\0').next().unwrap_or_default();
-                    if pattern.is_match(text.as_bytes()) {
+                    if matches_airdrop(pattern, &message) {
                         matches.push(json!({
                             "timestamp": timesync.contains_key(&entry.boot_uuid)
                                 .then(|| entry.timestamp().to_rfc3339_opts(SecondsFormat::Nanos, true)),
@@ -68,4 +72,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         stdout.flush()
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_legacy_like_before_nul_and_preserves_case_rules() {
+        let pattern = Regex::new(AIRDROP_PATTERN).unwrap();
+        assert!(matches_airdrop(&pattern, "aIrDrOp Id\0tail"));
+        assert!(!matches_airdrop(&pattern, "prefix\0AirDrop ID"));
+        assert!(!matches_airdrop(&pattern, "\0startSending"));
+        assert!(!matches_airdrop(&pattern, "ſtartSending"));
+    }
 }

@@ -74,6 +74,18 @@ class ZipEntry:
 
     # ── Reading ───────────────────────────────────────────────────────────────
 
+    def open(self):
+        """Open a bounded, CRC-checked stream at this entry's indexed offset."""
+        if self._flags & 0x1:
+            raise NotImplementedError("encrypted zip entry")
+        source = open(self.zip_path, 'rb')
+        try:
+            source.seek(self._resolve_data_offset(source))
+            return zipfile.ZipExtFile(source, 'r', self._zinfo, close_fileobj=True)
+        except BaseException:
+            source.close()
+            raise
+
     def read(self, limit: int | None = None) -> bytes:
         """Return up to *limit* bytes from the start of the entry.
 

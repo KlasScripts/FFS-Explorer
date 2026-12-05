@@ -3,7 +3,6 @@
 from contextlib import closing
 from datetime import datetime
 from hashlib import sha256
-from io import BytesIO
 import os
 from pathlib import Path
 import shutil
@@ -65,10 +64,10 @@ def _captures(names):
     return {**{root: files for root, files in groups.items() if any(map(_trace, files))}, **nested}
 
 
-def _stage_sysdiagnose(data, folder):
+def _stage_sysdiagnose(source, folder):
     seen = set()
     capture_root = None
-    with tarfile.open(fileobj=BytesIO(data), mode="r|*") as archive:
+    with tarfile.open(fileobj=source, mode="r|*") as archive:
         for member in archive:
             root, separator, relative = member.name.partition(".logarchive/")
             if not (separator and member.isfile() and _member(relative)):
@@ -80,8 +79,12 @@ def _stage_sysdiagnose(data, folder):
             seen.add(relative)
             target = folder / relative
             target.parent.mkdir(parents=True, exist_ok=True)
-            with archive.extractfile(member) as source, target.open("wb") as output:
-                shutil.copyfileobj(source, output)
+            with archive.extractfile(member) as contents, target.open("wb") as output:
+                shutil.copyfileobj(contents, output)
+    # Read through the ZIP member trailer so its CRC is checked even if TAR
+    # parsing stopped at the end-of-archive marker.
+    while source.read(1024 * 1024):
+        pass
     return any(map(_trace, seen))
 
 
@@ -95,19 +98,13 @@ def _helper():
     return Path(__file__).resolve().parents[1] / "native/unified_log/target/release" / executable
 
 
-def _read(read, name):
-    data = read(name)
-    if data is None:
-        raise OSError("Could not read Unified Log evidence from the acquisition")
-    return data
-
-
-def _scan(db, binary, capture, source, entries, read):
+def _scan(db, binary, capture, source, entries, open_entry):
     with TemporaryDirectory(prefix="ffs-unified-") as temporary:
         folder = Path(temporary)
         if entries is None:
-            if not _stage_sysdiagnose(_read(read, source), folder):
-                return False
+            with open_entry(source) as member:
+                if not _stage_sysdiagnose(member, folder):
+                    return False
         else:
             for relative, name in entries.items():
                 target = folder / relative
@@ -139,7 +136,7 @@ def report_rows(paths, rule):
                 "SELECT 1 FROM unified_log_scans WHERE capture = ?", (capture,)
             ).fetchone()
             if not completed:
-                if not _scan(db, binary, capture, source, entries, paths["_read_zip_bytes"]):
+                if not _scan(db, binary, capture, source, entries, paths["_open_zip_entry"]):
                     continue
             found = True
             for timestamp, process, pid, subsystem, category, message, evidence in db.execute("""

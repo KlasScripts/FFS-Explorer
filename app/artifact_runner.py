@@ -1420,6 +1420,15 @@ def _save_entry(zip_entry: ZipEntry, dest_path: str) -> None:
         f.write(data)
 
 
+def _make_zip_entry_opener(zip_path: str, zip_obj: zipfile.ZipFile | None):
+    """Provide a context-managed stream for large evidence files."""
+    def _open(physical_path: str):
+        if zip_obj is None:
+            raise OSError("Acquisition is unavailable")
+        return ZipEntry(zip_path, physical_path, zip_obj.getinfo(physical_path)).open()
+    return _open
+
+
 def _make_zip_byte_reader(zip_path: str, zip_obj: zipfile.ZipFile | None):
     """Returns a callable(physical_path) -> bytes | None that reads one
     archive entry's bytes directly, no disk write — same ZipEntry path
@@ -2503,6 +2512,7 @@ def run_artifact(
         paths: dict[str, object] = {}
         paths['_zip_names']       = zip_names
         paths['_read_zip_bytes']  = _make_zip_byte_reader(zip_path, zip_obj)
+        paths['_open_zip_entry'] = _make_zip_entry_opener(zip_path, zip_obj)
         paths['_adapter']         = adapter
         paths['_parser_files_dir'] = dest_dir
         ctx = _build_case_context(zip_path, case_dir, adapter, guid_to_bundle,
@@ -2566,6 +2576,7 @@ def run_artifact(
         # as _app_base_ui_path's own convention.
         paths['_zip_names'] = zip_names
         paths['_read_zip_bytes'] = _make_zip_byte_reader(zip_path, zip_obj)
+        paths['_open_zip_entry'] = _make_zip_entry_opener(zip_path, zip_obj)
         # zip_names above is the ARCHIVE'S OWN PHYSICAL namelist (whatever
         # zip_obj.namelist() returns — e.g. a "Dump/" root-folder prefix
         # for a zip_extras-format archive), never the ui_path convention

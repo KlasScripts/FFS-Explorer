@@ -22,3 +22,9 @@ Report findings by severity with file and line references, then list independent
 The reference used iLEAPP v2026.3.0 with Mandiant's v0.7.0 iterator. The FFS Explorer helper uses the pinned library revision in its Cargo manifest. The iOS 17 FFS ZIP, iOS 18 Magnet FFS ZIP, and synthetic iPhone FFS ZIP had no Unified Log inputs going through this report. The iOS 17 comparison used the separate sysdiagnose.
 
 The x86_64 Windows MSVC target passed `cargo check`. The Mac source GUI freeze check passed at 250 ms on a processed iOS case. Its report step was skipped because that case had no saved report. Check the packaged EXE and the simulator PID discrepancy independently.
+
+## Follow-up on the review
+
+The simulator state dump gives a process catalog key whose catalog entry stores PID 67,161. The older decoder reported the first component of that key, 3,149,197. The newer decoder resolves the catalog entry.
+
+The seven original patterns were validated against iLEAPP v2026.3.0. Current iLEAPP main uses a different AirDrop predicate with subsystem, category, process, and message conditions. Treat migration to the current rule set as an evidence-selection change and verify it separately against the original captures. The report in this change retains the validated rule set.

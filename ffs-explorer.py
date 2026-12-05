@@ -19752,6 +19752,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             _stop(w)
 
     def closeEvent(self, event):
+        # Gone from the screen first: stopping the workers waits for them
+        # (a Timeline build up to 1.8 s on 2.9 million entries, 2026-12-05),
+        # which on a shown window is a frozen window.
+        self.hide()
         self._stop_all_workers()
         self._clear_sqlite_preview()
         self._clear_segb_preview()

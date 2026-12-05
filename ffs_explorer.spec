@@ -51,6 +51,7 @@ a = Analysis(
         ('native/unified_log/target/release/ffs-unified-log.exe', 'unified_log'),
     ] if sys.platform == 'win32' else [],
     datas=[
+        ('native/unified_log/MANDIANT-LICENSE.txt', 'unified_log'),
         # Bundle config JSON files under config/ next to the exe
         ('config/hardware_models.json', 'config'),
         ('config/photo_flags.json', 'config'),

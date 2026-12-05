@@ -321,6 +321,14 @@ File order, top to bottom:
   added to `hiddenimports` from the source (`scripts/frozen_imports.py`):
   report scripts load at run time, so PyInstaller can't see their imports.
   Tests: `tests/test_frozen_imports.py`.
+- Third-party licences ship in a `licenses` folder next to the exe
+  (`scripts/collect_licenses.py --strict`, run by the workflow; the zip
+  check requires it): runtime Python packages from `requirements.txt` and
+  their dependencies, the Rust helper's crates (`cargo metadata`), the
+  GPL/LGPL native libraries the wheels bundle, and every vendored file's
+  notice, read from the file itself. Vendored code must keep its full
+  licence notice in the file (and be listed in `VENDORED_GLOBS`); a credit
+  for borrowed rules goes in `CREDITS`. Tests: `tests/test_collect_licenses.py`.
 - New dependency or config file: read `ASSUMPTIONS.md` §16 (A-63) first
   (PyAV from source, the `excludes=` trap, `datas=` destinations).
 

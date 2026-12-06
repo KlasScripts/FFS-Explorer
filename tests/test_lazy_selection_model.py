@@ -187,15 +187,19 @@ def test_processing_refresh_keeps_lazy_selection_sort_and_type_filter(monkeypatc
 
         types = dict.fromkeys(ordinary, 'Text')
         types.update(dict.fromkeys((small, large, discovered), 'Picture'))
+        # The types are merged in slices across event-loop turns, then the
+        # view is refreshed (A-101): wait for the refreshed model.
         window._on_header_scan_done(types)
+        _drain(app, lambda: (window.file_model.complete and window.file_model.rowCount() == 3
+                             and _visible(window.file_model) == [large, discovered, small]))
         model = window.file_model
-        _drain(app, lambda: model.complete and model.rowCount() == 3)
-        assert _visible(model) == [large, discovered, small]
 
         media = dict.fromkeys(files, {'camera': 'Test Camera'})
+        # Merged off the window, then refreshed.
         window._on_media_metadata_scan_done(media)
+        _drain(app, lambda: (window._media_exif is not None and len(window._media_exif) == n
+                             and window.file_model.complete and window.file_model.rowCount() == 3))
         model = window.file_model
-        _drain(app, lambda: model.complete and model.rowCount() == 3)
         assert _visible(model) == [large, discovered, small]
         row = model._rows[1]
         assert 'Test Camera' in row[0]

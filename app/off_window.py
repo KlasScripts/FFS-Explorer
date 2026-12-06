@@ -28,6 +28,13 @@ case-sized collection (``sorted``, ``list.sort``, ``set()``, ``dict.fromkeys``,
 the window with it. Use the chunked helpers here (``sorted_chunked``,
 ``dedupe_chunked``), or a worker process for long pure-Python work
 (ASSUMPTIONS.md A-81).
+
+A worker's signals to the window are work for the window too: Qt handles
+queued signals before its timers, so a signal per item (a progress update
+per file over 80,000 files) keeps the window busy for minutes. Pace
+progress with ``Pace``; send a case-sized result as ``Signal(object)``,
+never ``Signal(dict)`` / ``Signal(list)`` (those are copied through a Qt
+map on the window thread, about 2 s per 300,000 entries).
 """
 from __future__ import annotations
 
@@ -136,6 +143,42 @@ def pending(key: str, seq: int) -> bool:
 
 
 # ── chunked helpers for worker threads ────────────────────────────────────
+class Pace:
+    """A worker's progress signal at most once per *interval* seconds, and
+    always for the last item:
+
+        pace = off_window.Pace()
+        for i, item in enumerate(items, 1):
+            ...
+            if pace.due(i, total):
+                self.progress.emit(i, total)
+    """
+
+    def __init__(self, interval: float = 0.1):
+        self.interval = interval
+        self._last = float('-inf')
+
+    def due(self, done: int | None = None, total: int | None = None) -> bool:
+        now = time.monotonic()
+        if (done is not None and total is not None and done >= total)                 or now - self._last >= self.interval:
+            self._last = now
+            return True
+        return False
+
+
+def merged_chunked(base: dict, extra: dict) -> dict:
+    """A new dict of *base* then *extra*, built a CHUNK at a time (never one
+    C call over a case-sized dict). Neither input is changed."""
+    from itertools import islice
+    out: dict = {}
+    for src in (base, extra):
+        items = iter(src.items())
+        while chunk := list(islice(items, CHUNK)):
+            out.update(chunk)
+            yield_lock()
+    return out
+
+
 def yield_lock() -> None:
     """Let the window thread have Python's lock between two big steps."""
     time.sleep(0)

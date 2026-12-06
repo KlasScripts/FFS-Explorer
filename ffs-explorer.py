@@ -973,6 +973,7 @@ class ExtractorWorker(QThread):
             # returned otherwise), so this is never None either -- no
             # raw-zipfile fallback object needed or created.
             cached_view = CachedZipView(self.zip_path, infos)
+            pace = off_window.Pace()
 
             try:
                 with open(self.zip_path, 'rb') as raw_f:
@@ -1013,7 +1014,8 @@ class ExtractorWorker(QThread):
                         except KeyError:
                             continue
 
-                        self.progress.emit(i + 1, total)
+                        if pace.due(i + 1, total):
+                            self.progress.emit(i + 1, total)
             finally:
                 pass   # CachedZipView holds no real handle of its own to close
 
@@ -1625,6 +1627,17 @@ def _duplicate_groups_for(duplicate_files: dict) -> dict:
     for ui_path, info in duplicate_files.items():
         groups.setdefault(info['md5'], []).append(ui_path)
     return {m: sorted(ps) for m, ps in groups.items()}
+
+
+def _split_duplicate_results(results: dict) -> tuple[dict, dict, dict]:
+    """(confirmed, possible, groups) from a duplicate run's whole table:
+    confirmed duplicates for every feature, possible ones (same size + CRC32,
+    not read) only for the File Browser's columns. Qt-free, off the window."""
+    confirmed: dict = {}
+    possible: dict = {}
+    for p, v in results.items():
+        (possible if duplicate_scan.is_possible(v['md5']) else confirmed)[p] = v
+    return confirmed, possible, _duplicate_groups_for(confirmed)
 
 
 def _recover_nested_records(case_dir: str, ui_metadata: dict,
@@ -4290,6 +4303,7 @@ class ImportBookmarksWorker(QThread):
         total = len(self._rows)
         groups: dict[str, list[tuple[str, str]]] = {}
         n_matched = n_hash_mismatch = n_not_found = n_missing_data = n_group_excluded = 0
+        pace = off_window.Pace()
 
         for i, row in enumerate(self._rows):
             if self.isInterruptionRequested():
@@ -4299,13 +4313,15 @@ class ImportBookmarksWorker(QThread):
             expected_hash = si.normalize_hash(raw_hash)
             if not expected_hash or not raw_path.strip():
                 n_missing_data += 1
-                self.progress.emit(i, total, '')
+                if pace.due():
+                    self.progress.emit(i, total, '')
                 continue
             if self._filename_col is not None and self._filename_col < len(row):
                 raw_path = si.combine_filepath_and_filename(raw_path, row[self._filename_col])
             ui_path = si.normalize_ffs_path(raw_path, self._archive_basename,
                                             strip_parent_folder=self._strip_parent_folder)
-            self.progress.emit(i, total, ui_path)
+            if pace.due():
+                self.progress.emit(i, total, ui_path)
             if not ui_path:
                 n_missing_data += 1
                 continue
@@ -5364,10 +5380,38 @@ class PreferencesDialog(QDialog):
         self.accept()
 
 
-class HeaderScanWorker(QThread):
+class _PacedRemaining:
+    """progress_cb(remaining) for a worker whose progress signal carries the
+    files left: at most one signal per off_window.Pace interval, and always
+    the last (0 left)."""
+
+    def _paced_remaining(self, remaining: int) -> None:
+        pace = self.__dict__.get('_remaining_pace')
+        if pace is None:
+            pace = self._remaining_pace = off_window.Pace()
+        if pace.due() or remaining <= 0:
+            self.progress.emit(remaining)
+
+
+def _save_header_types_now(case_dir, types: dict, what: str) -> None:
+    """Header types saved by the thread that found them, never by the
+    window (A-101: a save grows with the case). Every path that sets
+    header types (the header scan, a single-file rescan, gzip types of
+    unpacked archives) saves here before telling the window, which only
+    merges them into _header_type_overrides (_apply_header_types)."""
+    if not types or not case_dir:
+        return
+    try:
+        with closing(_open_cache_db(case_dir)) as db:
+            save_header_types(db, types)
+    except Exception as exc:
+        startup_log.message('WARNING', f'{what}: header types not saved ({exc})')
+
+
+class HeaderScanWorker(_PacedRemaining, QThread):
     """Standalone worker for re-running a header scan after initial load."""
     progress = Signal(int)   # remaining count
-    done     = Signal(dict)  # {ui_path: detected_type}
+    done     = Signal(object)  # {ui_path: detected_type} (object: off_window, no Qt copy)
 
     def __init__(self, zip_path, ui_metadata, ffs_adapter, delta=None, case_dir=None, tier: int = 1):
         super().__init__()
@@ -5410,15 +5454,16 @@ class HeaderScanWorker(QThread):
         self.progress.emit(len(candidates) - len(copies))
         results = _scan_headers_once_per_copy(
             self._zip_path, candidates, copies,
-            progress_cb=self.progress.emit,
+            progress_cb=self._paced_remaining,
             cancel_check=self.isInterruptionRequested,
         )
+        _save_header_types_now(self._case_dir, results, 'header scan')
         self.done.emit(results)
 
 
 class SingleFileScanWorker(QThread):
     """Scan file headers for a specific list of ui_paths (not just 'Other' files)."""
-    done = Signal(dict)   # {ui_path: detected_type}
+    done = Signal(object)   # {ui_path: detected_type}
 
     def __init__(self, zip_path, ui_paths, ffs_adapter, delta=None, case_dir=None):
         super().__init__()
@@ -5446,6 +5491,7 @@ class SingleFileScanWorker(QThread):
             self.done.emit({})
             return
         results = header_scan.scan_entries(self._zip_path, candidates)
+        _save_header_types_now(self._case_dir, results, 'header rescan')
         self.done.emit(results)
 
 
@@ -5456,7 +5502,7 @@ class NestedArchiveWorker(QThread):
     progress      = Signal(int, int, str) # (done, total, ui_path currently being processed)
     item_done     = Signal(str, bool)    # (ui_path, success)
     item_error    = Signal(str, str)     # (ui_path, error_message)
-    types_updated = Signal(dict)         # {ui_path: "JSON — gzip", ...}
+    types_updated = Signal(object)       # {ui_path: "JSON — gzip", ...}
     finished      = Signal(int, int, int)  # (success_count incl. already done, error_count, newly extracted)
 
     _MEM_LIMIT = 100 * 1024 * 1024   # 100 MB — larger files written to temp first
@@ -5516,6 +5562,7 @@ class NestedArchiveWorker(QThread):
         # A cancel stops the archives not started; those already unpacked
         # are still recorded.
         done = skipped
+        pace = off_window.Pace()
         from concurrent.futures import ThreadPoolExecutor, as_completed, CancelledError
         with closing(_open_cache_db(self._case_dir)) as db, \
                 ThreadPoolExecutor(max_workers=self._THREADS, thread_name_prefix='ffs-unpack') as pool:
@@ -5539,7 +5586,8 @@ class NestedArchiveWorker(QThread):
                     except Exception as exc:
                         res, msg = None, str(exc) or type(exc).__name__
                 done += 1
-                self.progress.emit(done, total, ui_path)
+                if pace.due(done, total):
+                    self.progress.emit(done, total, ui_path)
                 if res is not None:
                     ok += 1
                     if res['compound_type']:
@@ -5555,6 +5603,7 @@ class NestedArchiveWorker(QThread):
                     self.item_done.emit(ui_path, False)
         self.progress.emit(total, total, '')
         if gzip_types:
+            _save_header_types_now(self._case_dir, gzip_types, 'nested archives')
             self.types_updated.emit(gzip_types)
         self.finished.emit(ok, err, ok - skipped)
 
@@ -5812,7 +5861,7 @@ class EmbeddedMediaScanWorker(QThread):
     this one never double-count the same file.
     """
     discovery_done = Signal(int, int, int, int, int)   # (n_databases, n_plists, n_already_scanned, n_skip_listed, n_cache_records)
-    progress       = Signal(int, int, str, int, dict)  # (index, total, ui_path, file_size, counts)
+    progress       = Signal(int, int, str, int, object)  # (index, total, ui_path, file_size, counts)
     finished_scan  = Signal(dict)               # summary dict, see run()'s own tail
 
     def __init__(self, zip_path, case_dir, ui_metadata, header_type_overrides,
@@ -6037,6 +6086,7 @@ class EmbeddedMediaScanWorker(QThread):
             pending_carved.clear()
 
         done = 0
+        pace = off_window.Pace()
         for ui_path, new_rows, kept in self._run_jobs(jobs):
             done += 1
             if kept:
@@ -6054,8 +6104,9 @@ class EmbeddedMediaScanWorker(QThread):
             # The size tells the examiner "this one's just big" (direct
             # request, 2026-09-23). With several processes this names the
             # file just finished, not one still running.
-            self.progress.emit(done, total, ui_path,
-                               self._ui_metadata.get(ui_path, {}).get('size', 0), dict(counts))
+            if pace.due(done, total):
+                self.progress.emit(done, total, ui_path,
+                                   self._ui_metadata.get(ui_path, {}).get('size', 0), dict(counts))
             # Saved as it goes, so a crash or kill keeps what is done.
             if len(pending_registry) >= 200 or time.monotonic() - last_save > 15:
                 _save()
@@ -6071,7 +6122,7 @@ class EmbeddedMediaScanWorker(QThread):
         })
 
 
-class MediaMetadataScanWorker(QThread):
+class MediaMetadataScanWorker(_PacedRemaining, QThread):
     """Drives app/media_metadata_scan.py's EXIF/video-container metadata
     pass — added 2026-10-11, direct request: "i kind of think i should
     just do a media pass after the header check via type i.e.
@@ -6092,7 +6143,7 @@ class MediaMetadataScanWorker(QThread):
     FastZipBrowser._collect_local_media_metadata_candidates) — "for the
     zips and embe[d]ded," direct request, same session."""
     progress = Signal(int)   # remaining count (combined, both sources)
-    done     = Signal(dict)  # {ui_path: {field: value, ...}}, already saved
+    done     = Signal(object)  # {ui_path: {field: value, ...}}, already saved
 
     def __init__(self, zip_path, case_dir, ui_metadata, ffs_adapter,
                  header_type_overrides, local_candidates, delta=None, run_type=None):
@@ -6139,7 +6190,7 @@ class MediaMetadataScanWorker(QThread):
         # On worker processes (media_metadata_scan.scan_all says why).
         results = media_metadata_scan.scan_all(
             self._zip_path, zip_candidates, self._local_candidates,
-            progress_cb=self.progress.emit,
+            progress_cb=self._paced_remaining,
             cancel_check=self.isInterruptionRequested)
         if results and self._case_dir:
             try:
@@ -6173,7 +6224,7 @@ class DuplicateDetectionWorker(QThread):
     progress = Signal(int, int)    # done, total (total = real candidates only, after the free size+CRC32 filter AND the inode shortcut)
     collected = Signal(int)        # number of files considered, once found
     skipped  = Signal(str)         # reason the stage could not run at all
-    done     = Signal(dict, bool)  # {ui_path: {'md5':, 'size':, 'group_size':}} (already saved), complete
+    done     = Signal(object, bool)  # {ui_path: {'md5':, 'size':, 'group_size':}} (already saved), complete
 
     def __init__(self, zip_path, case_dir, ui_metadata, ffs_adapter, run_type,
                  confirm_group=None):
@@ -6208,12 +6259,14 @@ class DuplicateDetectionWorker(QThread):
         candidates = _collect_duplicate_candidates(self._adapter, _copy_metadata(self._ui_metadata), z)
         # Files unpacked from nested archives join the same grouping (A-74).
         candidates += nested_archive.unpacked_duplicate_candidates(self._case_dir)
+        pace = off_window.Pace()
         self.collected.emit(len(candidates))
         results = {}
         if not self.isInterruptionRequested():      # not cancelled while listing
             results = duplicate_scan.find_duplicate_groups(
                 self._zip_path, candidates, inode_trusted=self._adapter.inode_trusted,
-                progress_cb=lambda done, total: self.progress.emit(done, total),
+                progress_cb=lambda done, total: (pace.due(done, total)
+                                                 and self.progress.emit(done, total)),
                 cancel_check=self.isInterruptionRequested,
                 processes=_DISK_PROCESSES,
                 confirm_group=self._confirm_group)
@@ -6249,6 +6302,8 @@ class DuplicateDetectionWorker(QThread):
                     results_db.commit()
         except Exception:
             pass
+        # counted here, not by the window (A-101)
+        self.n_groups = len({v['md5'] for v in results.values()})
         self.done.emit(results, complete)
 
 
@@ -6313,6 +6368,7 @@ class LevelDbIndexWorker(QThread):
             if pool is not None:
                 cancelled = self._run_on_pool(pool, db, failed)
             else:
+                pace = off_window.Pace()
                 for i, job in enumerate(self._jobs):
                     if self._stopping():
                         cancelled = True
@@ -6324,7 +6380,8 @@ class LevelDbIndexWorker(QThread):
                         reason = (str(exc) if isinstance(exc, LevelDbIndexError)
                                   else f"{type(exc).__name__}: {exc}")
                         self._fail(failed, job, reason)
-                    self.progress.emit(i + 1, total)
+                    if pace.due(i + 1, total):
+                        self.progress.emit(i + 1, total)
         self.finished_index.emit(failed, cancelled)
 
     # Fewer folders than this: decode on this thread (starting the worker
@@ -6368,6 +6425,7 @@ class LevelDbIndexWorker(QThread):
         import leveldb_index_job
         total = len(self._jobs)
         done = 0
+        pace = off_window.Pace()
         pending: dict = {}
         cancelled = False
 
@@ -6382,7 +6440,8 @@ class LevelDbIndexWorker(QThread):
             else:
                 self._fail(failed, job, value)
             done += 1
-            self.progress.emit(done, total)
+            if pace.due(done, total):
+                self.progress.emit(done, total)
 
         def collect(timeout):
             if not pending:
@@ -7209,7 +7268,8 @@ class FilterSortPresetDialog(QDialog):
 def _gzip_archive_types(case_dir: str) -> dict[str, str]:
     """{archive ui_path: '<type> — gzip'} for every single-entry archive
     unpacked from gzip (not a stored ZIP), from casecache.db and the
-    unpacked files' first bytes. Qt-free, for the background pool."""
+    unpacked files' first bytes, saved as header types. Qt-free, for the
+    background pool."""
     out_dir = os.path.join(case_dir, 'nested_archives')
     gzip_types: dict[str, str] = {}
     with closing(_open_cache_db(case_dir)) as db:
@@ -7229,20 +7289,21 @@ def _gzip_archive_types(case_dir: str) -> dict[str, str]:
                 ft = entries[0].get('file_type') or 'Other'
                 if ft != 'Other':
                     gzip_types[rec['ui_path']] = f"{ft} — gzip"
+    _save_header_types_now(case_dir, gzip_types, 'gzip types')
     return gzip_types
 
 
 class ProcessDialog(QDialog):
     """Lets the user view header-scan history and re-run the file header scan."""
-    header_scan_done       = Signal(dict)
+    header_scan_done       = Signal(object)
     header_scan_tier_done  = Signal(int)   # emitted ONLY for an actual tier upgrade run — see _on_header_done
     header_types_cleared   = Signal()   # emitted before a rescan so the main window can reset
     nested_extraction_done = Signal()   # emitted after NestedArchiveWorker finishes
     embedded_media_scan_done = Signal()   # emitted after EmbeddedMediaScanWorker finishes
-    media_metadata_scan_done = Signal(dict)   # MediaMetadataScanWorker's saved results
+    media_metadata_scan_done = Signal(object)   # MediaMetadataScanWorker's saved results
     leveldb_indexing_started = Signal()   # emitted right before the LevelDB indexing stage starts
     leveldb_indexing_done    = Signal()   # emitted once it finishes (or is skipped as "nothing to do")
-    duplicate_detection_done = Signal(dict)   # DuplicateDetectionWorker's saved results
+    duplicate_detection_done = Signal(object)   # DuplicateDetectionWorker's saved results
 
     _RUN_TYPE           = 'header_scan'
     _RUN_TYPE_INTEGRITY = 'integrity_check'
@@ -8559,9 +8620,7 @@ class ProcessDialog(QDialog):
 
         if self._case_dir:
             try:
-                with closing(_open_cache_db(self._case_dir)) as cache_db:
-                    if results:
-                        save_header_types(cache_db, results)
+                # the types were saved by the worker (_save_header_types_now)
                 if self._run_id is not None and not cancelled:
                     with closing(_open_results_db(self._case_dir)) as results_db:
                         copies = getattr(self._scan_worker, 'copies_read_once', 0)
@@ -9268,8 +9327,8 @@ class ProcessDialog(QDialog):
                 "candidate file(s)…")
 
     def _on_dedup_done(self, results: dict, complete: bool):
-        # Saved and logged by the worker.
-        n_groups = len({v['md5'] for v in results.values()})
+        # Saved, logged and counted by the worker.
+        n_groups = getattr(getattr(self, '_dedup_worker', None), 'n_groups', 0)
         if not complete:
             # not saved (DuplicateDetectionWorker.run): earlier results stay
             self._dedup_text(
@@ -15043,15 +15102,43 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._refresh_header_scan_indicator()
         if not results:
             return
-        self._header_type_overrides.update(results)
-        if self._case_dir:
-            try:
-                with closing(_open_cache_db(self._case_dir)) as db:
-                    save_header_types(db, results)
-            except Exception:
-                pass
+        # saved already by the thread that found them (_save_header_types_now)
+        self._apply_header_types(results, then=self._after_header_types_applied)
+
+    def _after_header_types_applied(self):
         self._refresh_current_file_view(preserve_filter=True)
         self._refresh_bookmark_panel()   # "User Media (N)" depends on these types
+
+    _HEADER_TYPES_SLICE = 20_000
+
+    def _apply_header_types(self, results: dict, then=None) -> None:
+        """Merge *results* into _header_type_overrides in place, in slices
+        across turns of the event loop (A-101: one update over a whole
+        Tier 3 scan's results held the window), in arrival order; *then*
+        runs after this batch's last slice. In place, on the window thread,
+        as before: every holder of the dict sees the new types."""
+        from collections import deque
+        queue_ = getattr(self, '_header_types_queue', None)
+        if queue_ is None:
+            queue_ = self._header_types_queue = deque()
+        queue_.append([iter(results.items()), then])   # the worker's dict, not changed after
+        if len(queue_) == 1:
+            QTimer.singleShot(0, self._apply_header_types_slice)
+
+    def _apply_header_types_slice(self) -> None:
+        from itertools import islice
+        queue_ = self._header_types_queue
+        if not queue_:
+            return
+        items, then = queue_[0]
+        chunk = list(islice(items, self._HEADER_TYPES_SLICE))
+        self._header_type_overrides.update(chunk)
+        if len(chunk) < self._HEADER_TYPES_SLICE:
+            queue_.popleft()
+            if then is not None:
+                then()
+        if queue_:
+            QTimer.singleShot(0, self._apply_header_types_slice)
 
     _HEADER_SCAN_TIER_TEXT = {
         0: "Header scan: Off (extension-based typing only)",
@@ -15399,8 +15486,18 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         not re-read from casecache.db on the GUI thread. Same as a re-read:
         the save is INSERT OR REPLACE per file, so the table holds the old
         rows with exactly these files' rows replaced."""
-        self._media_exif = {**self._media_exif, **results}
-        self._refresh_current_file_view(preserve_filter=True)
+        # Merged off the window (A-101: 300k files); a key per call, so a
+        # second scan's merge never drops this one.
+        base, case_dir = self._media_exif, self._case_dir
+
+        def apply(merged):
+            if self._media_exif is not base:     # replaced meanwhile: merge onto that
+                self._on_media_metadata_scan_done(results)
+                return
+            self._media_exif = merged
+            self._refresh_current_file_view(preserve_filter=True)
+        off_window.run(f'media exif {id(results)}', off_window.merged_chunked, base, results,
+                       done=apply, still_valid=lambda: self._case_dir == case_dir)
 
     def _on_attachment_links_changed(self) -> None:
         """Runs when ArtifactRunnerDialog's parsers_completed fires (see
@@ -15428,15 +15525,15 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         saved — the whole table, since save_duplicate_files replaces it —
         so nothing is re-read from casecache.db on the GUI thread; then
         refreshes the File Browser's "Duplicate Count"/"MD5" columns."""
-        # confirmed duplicates for every feature; possible ones (same size
-        # + CRC32, not read) only for the File Browser's columns
-        self._duplicate_files = {p: v for p, v in results.items()
-                                 if not duplicate_scan.is_possible(v['md5'])}
-        self._possible_duplicates = {p: v for p, v in results.items()
-                                     if duplicate_scan.is_possible(v['md5'])}
-        self._recompute_duplicate_groups()
-        self._refresh_current_file_view(preserve_filter=True)
-        self._refresh_bookmark_panel()   # "User Media (N · M to review)"
+        # Split and grouped off the window (A-101: 300k files).
+        case_dir = self._case_dir
+
+        def apply(split):
+            self._duplicate_files, self._possible_duplicates, self._duplicate_groups = split
+            self._refresh_current_file_view(preserve_filter=True)
+            self._refresh_bookmark_panel()   # "User Media (N · M to review)"
+        off_window.run('duplicate results', _split_duplicate_results, results, done=apply,
+                       still_valid=lambda: self._case_dir == case_dir)
 
     def _recompute_duplicate_groups(self) -> None:
         """Rebuild self._duplicate_groups (md5 -> every member ui_path,
@@ -15783,14 +15880,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
     def _on_single_scan_done(self, results: dict):
         n_total   = len(self._single_scan_paths)
         n_updated = len(results)
-        if results:
-            self._header_type_overrides.update(results)
-            if self._case_dir:
-                try:
-                    with closing(_open_cache_db(self._case_dir)) as db:
-                        save_header_types(db, results)
-                except Exception:
-                    pass
         if self._case_dir and self._single_scan_run_id is not None:
             try:
                 with closing(_open_results_db(self._case_dir)) as db:
@@ -15799,12 +15888,16 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             except Exception:
                 pass
         primary = getattr(self, '_single_scan_primary_path', None)
-        self._refresh_current_file_view(preserve_filter=True, select_path=primary)
-        if results:
-            self._refresh_bookmark_panel()   # "User Media (N)" depends on these types
-        self.status_bar.showMessage(
-            f"Header scan: {n_updated} of {n_total} file(s) identified"
-        )
+
+        def refresh():
+            self._refresh_current_file_view(preserve_filter=True, select_path=primary)
+            if results:
+                self._refresh_bookmark_panel()   # "User Media (N)" depends on these types
+            self.status_bar.showMessage(
+                f"Header scan: {n_updated} of {n_total} file(s) identified"
+            )
+        # saved by the worker (_save_header_types_now); merged, then shown
+        self._apply_header_types(results, then=refresh)
 
     def _refresh_folder_view(self, preserve_filter: bool = False, select_path: str | None = None):
         """Rebuild the file model for the currently displayed folder.

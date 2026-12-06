@@ -23,6 +23,7 @@ ALLOWED = {
                                 'copy of a hot journal, the checkpoint view'),
     'app/db_utils.py': (5, 'the case databases caseresults.db / casecache.db'),
     'app/chat_messages.py': (1, 'caseresults.db report rows, read-only (the messages of a chat report)'),
+    'app/freeze_check.py': (1, 'caseresults.db, read-only: row counts to pick the biggest report'),
     'app/unified_log_case.py': (1, 'unified_log_events.sqlite in the case folder: the decoded '
                                   'Unified Log events the report writes and reads (not evidence)'),
     'app/unified_log_events.py': (1, 'the output database of its command-line mode (not evidence)'),

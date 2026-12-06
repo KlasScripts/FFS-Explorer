@@ -11,7 +11,18 @@ freeze_log's text (the window thread's stack: the code to fix).
 Plan (JSON): ``zip``, ``case_dir`` (an existing case of that zip: the case
 is not asked for), ``out`` (result JSON), optional ``limit_s`` (default
 0.25), ``processing_limit_s`` (default 1.0), ``settle_s`` (time given to
-each step's background work, default 6).
+each step's background work, default 6), ``search_term`` (Keyword Search,
+default "password"), ``run_parsers`` (script names run as the Run Artifact
+Parsers dialog runs them, then their report opened, e.g.
+["safari_cache_pages"]), ``process_case`` (true: on a new case, Process
+Case's Run is pressed with its default stages and the run waited for,
+instead of the dialog being closed).
+
+Steps: open the case; the folder tree; the File Browser on the whole file
+system; the Media Browser (User Media, pages, every kind); the report with
+the most rows, opened and scrolled through; the Timeline, a filter typed
+and applied, then cleared; a Keyword Search and its results; the parsers
+asked for and their reports; back to the File Browser.
 
 Two limits (owner, 2026-12-06): using the window must not stutter at all
 (``limit_s``, every step where the examiner clicks and browses); a short
@@ -38,8 +49,13 @@ import freeze_log
 
 TICK_MS = 100
 CASE_OPEN_TIMEOUT_S = 900
+PROCESS_CASE_TIMEOUT_S = 4 * 3600
+LONG_TIMEOUT_S = 3600
 # the steps where a processing stage runs and the examiner is waiting
-PROCESSING_STEPS = frozenset({'startup', 'open case (to the tree in)', 'after case open'})
+PROCESSING_STEPS = frozenset({'startup', 'open case (to the tree in)', 'after case open',
+                              'Process Case: run', 'after Process Case',
+                              'Keyword Search: run', 'Parsers: run'})
+SCROLL_STEPS = 8          # report scrolled to this many positions, top to bottom
 
 
 class FreezeCheck:
@@ -72,12 +88,20 @@ class FreezeCheck:
 
     def _shown(self) -> str:
         """What the window shows after a step (counts only, no names): the
-        Media Browser's list and page, the File Browser's rows."""
+        Media Browser's list and page, the search results, the report or
+        Timeline rows, the File Browser's rows."""
         w = self.w
         try:
-            if w.center_tabs.currentIndex() == 1:
+            tab = w.center_tabs.currentIndex()
+            if tab == 1:
                 return (f"media list {len(w._media_all_paths):,}, "
                         f"page {w._media_model.rowCount():,}")
+            if tab == 2:
+                return f"result files {w.search_results_model.rowCount():,}"
+            if tab == 3:
+                return f"report rows {w._art_table_model.rowCount():,}"
+            if tab == 4:
+                return f"timeline rows {w._tl_model.rowCount():,}"
             return f"file rows {w.file_model.rowCount():,}"
         except Exception as exc:
             return f'? ({type(exc).__name__})'
@@ -98,6 +122,8 @@ class FreezeCheck:
 
     def _tick(self) -> None:
         modal = QApplication.activeModalWidget()
+        if modal is not None and self._drive_process_case(modal):
+            return
         if modal is not None:
             self.dialogs.append(f'{self.step}: {modal.windowTitle()}')
             try:
@@ -139,6 +165,35 @@ class FreezeCheck:
         # could never be closed by the next tick (a dialog
         # stayed open 586 s, 2026-12-05).
         QTimer.singleShot(0, run)
+
+    def _drive_process_case(self, modal) -> bool:
+        """With plan process_case: press Process Case's Run (its default
+        stages, as on a new case) instead of closing it, wait while it runs,
+        then close it. True while this handles the dialog."""
+        if not self.plan.get('process_case') or modal.windowTitle() != 'Process Case':
+            return False
+        state = getattr(self, '_pc_state', None)
+        if state is None:
+            self._begin('Process Case: run')
+            self._pc_state = 'running'
+            self._pc_t0 = time.monotonic()
+            QTimer.singleShot(0, modal._run_operations)
+            return True
+        if state == 'running':
+            if modal._run_btn.isEnabled() and modal._close_btn.isEnabled():
+                self._pc_state = 'done'
+                self.notes.append(f'Process Case ran {round(time.monotonic() - self._pc_t0)} s; '
+                                  f'status: {modal._status_label.text()[:120]}')
+                self._begin('after Process Case')
+                if self._wait is not None:   # the step it interrupted: let it settle again
+                    self._wait = (self._settled(), time.monotonic() + self.settle * 3)
+                modal.reject()
+            elif time.monotonic() - self._pc_t0 > PROCESS_CASE_TIMEOUT_S:
+                self.notes.append('Process Case: gave up waiting')
+                self._pc_state = 'done'
+                modal.reject()
+            return True
+        return False
 
     def _settled(self):
         t = time.monotonic() + self.settle
@@ -183,36 +238,122 @@ class FreezeCheck:
             yield (f'Media Browser: {label}', getattr(w, btn).click, self._settled(),
                    self.settle + 1)
 
+        report = {}
+
         def open_report():
             w.center_tabs.setCurrentIndex(3)
-            idx = self._first_report(w._art_tree_model)
+            idx = self._biggest_report(w._art_tree_model)
             if idx is None:
-                self.notes.append('no report in this case: report step skipped')
+                self.notes.append('no report in this case: report steps skipped')
                 return
+            report['idx'] = idx
             w._art_tree_view.setCurrentIndex(idx)
             w._on_art_tree_clicked(idx)
-        yield 'Artifact Viewer: first report', open_report, self._settled(), self.settle * 2
+        yield 'Artifact Viewer: biggest report', open_report, self._settled(), self.settle * 2
+
+        def scroll_report():
+            if 'idx' not in report:
+                return
+            bar = w._art_report_view.verticalScrollBar()
+            for k in range(1, SCROLL_STEPS + 1):
+                QTimer.singleShot(k * 400, lambda k=k: bar.setValue(bar.maximum() * k // SCROLL_STEPS))
+        yield ('Artifact Viewer: scroll the report', scroll_report, self._settled(),
+               self.settle * 2)
 
         yield 'Timeline', lambda: w.center_tabs.setCurrentIndex(4), self._settled(), self.settle * 3
+
+        def type_filter():
+            text = w._tl_text
+            for k, _ch in enumerate('call', start=1):
+                QTimer.singleShot(k * 150, lambda k=k: text.setText('call'[:k]))
+            QTimer.singleShot(5 * 150, text.returnPressed.emit)
+        yield 'Timeline: type a filter', type_filter, self._settled(), self.settle * 2
+        yield 'Timeline: clear the filter', lambda: w._tl_text.setText(''), self._settled(), \
+            self.settle * 2
+
+        def search():
+            w.center_tabs.setCurrentIndex(2)
+            w.search_field.setText(self.plan.get('search_term', 'password'))
+            w._start_keyword_search()
+
+        def search_done():
+            return time.monotonic() - self._t_step > 2 and w.search_btn.isEnabled()
+        yield 'Keyword Search: run', search, search_done, LONG_TIMEOUT_S
+        yield 'Keyword Search: results', lambda: w.center_tabs.setCurrentIndex(2), \
+            self._settled(), self.settle + 1
+
+        parsers = list(self.plan.get('run_parsers') or ())
+        if parsers:
+            ran = {}
+
+            def run_parsers():
+                from artifact_runner import list_artifacts
+                from artifact_viewer import ArtifactRunnerWorker
+                platform = 'android' if w._is_android_archive() else 'ios'
+                mods = dict(list_artifacts(platform))
+                selected = [(sn, mods[sn]) for sn in parsers if sn in mods]
+                missing = [sn for sn in parsers if sn not in mods]
+                if missing:
+                    self.notes.append(f'parsers not found: {", ".join(missing)}')
+                worker = ArtifactRunnerWorker(selected, w.zip_path, w._adapter, w._case_dir,
+                                              platform, guid_to_bundle=w.guid_to_bundle)
+                worker.done.connect(lambda: ran.setdefault('done', True))
+                ran['worker'] = worker            # kept alive while it runs
+                worker.start()
+            yield 'Parsers: run', run_parsers, lambda: ran.get('done', False), LONG_TIMEOUT_S
+
+            def open_parser_report():
+                w._refresh_artifact_tab()
+                w.center_tabs.setCurrentIndex(3)
+                w._art_show_report(parsers[0])
+            yield 'Parsers: open the report', open_parser_report, self._settled(), self.settle * 3
+
         yield 'File Browser tab', lambda: w.center_tabs.setCurrentIndex(0), self._settled(), self.settle + 1
 
-    @staticmethod
-    def _first_report(model):
+    def _biggest_report(self, model):
+        """The report node whose table has the most rows (by its last rowid)."""
+        import os
+        import sqlite3
         from artifact_viewer import _ART_GROUP
-        def walk(parent):
+        sizes = {}
+        try:
+            db = sqlite3.connect(f"file:{os.path.join(self.w._case_dir, 'caseresults.db')}?mode=ro",
+                                 uri=True)
+            try:
+                for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                                       "AND name LIKE 'artifact_%'"):
+                    try:
+                        sizes[t[len('artifact_'):]] = db.execute(
+                            f'SELECT max(rowid) FROM "{t}"').fetchone()[0] or 0
+                    except sqlite3.Error:
+                        pass
+            finally:
+                db.close()
+        except sqlite3.Error:
+            pass
+        best = None
+        for idx in self._report_nodes(model):
+            name = idx.data(Qt.ItemDataRole.UserRole)[len(_ART_GROUP):]
+            if best is None or sizes.get(name, 0) > best[0]:
+                best = (sizes.get(name, 0), idx)
+        if best is not None:
+            self.notes.append(f'biggest report: {best[0]:,} rows')
+        return best[1] if best else None
+
+    @staticmethod
+    def _report_nodes(model):
+        from artifact_viewer import _ART_GROUP
+        from PySide6.QtCore import QModelIndex
+        out, stack = [], [QModelIndex()]
+        while stack:
+            parent = stack.pop()
             for r in range(model.rowCount(parent)):
                 idx = model.index(r, 0, parent)
                 val = idx.data(Qt.ItemDataRole.UserRole)
-                # a report itself (its app node shows it), never a tool node,
-                # which opens a dialog instead
                 if isinstance(val, str) and val.startswith(_ART_GROUP):
-                    return idx
-                found = walk(idx)
-                if found is not None:
-                    return found
-            return None
-        from PySide6.QtCore import QModelIndex
-        return walk(QModelIndex())
+                    out.append(idx)
+                stack.append(idx)
+        return out
 
     def limit_for(self, step: str) -> float:
         return self.processing_limit if step in PROCESSING_STEPS else self.limit

@@ -3433,7 +3433,6 @@ class KeywordSearchMixin:
         return complete_tier, requested_tier
 
     def _start_keyword_search(self):
-        from PySide6.QtWidgets import QMessageBox, QCheckBox
         term = self.search_field.text().strip()
         if not term or not self.zip_path or not self.search_btn.isEnabled():
             return
@@ -3441,8 +3440,36 @@ class KeywordSearchMixin:
             return self._start_keyword_search_run(term)
         skip_once = getattr(self, '_skip_search_reminder_once', False)
         self._skip_search_reminder_once = False
-        unextracted_archives = self._unextracted_archive_count()
-        complete_tier, requested_tier = self._current_header_scan_tier()
+        # What Process Case has not done yet. Counting the archives not
+        # unpacked walks every file (A-101: never on the window thread), so
+        # it and the case-DB reads run off the window; the reminder and the
+        # search follow when the answer is back.
+        import off_window
+        gen = self._search_generation
+        self.search_status.setText("Checking what Process Case has done…")
+
+        def coverage():
+            return (self._unextracted_archive_count(),
+                    self._current_header_scan_tier()[0],
+                    self._media_metadata_done())
+        off_window.run('search coverage', coverage,
+                       done=lambda r: self._start_keyword_search_checked(term, skip_once, *r),
+                       failed=lambda msg: self._start_keyword_search_unchecked(term, msg),
+                       still_valid=lambda: gen == self._search_generation)
+
+    def _start_keyword_search_unchecked(self, term, message):
+        """The coverage check failed: search anyway, and say it was not checked."""
+        self._start_keyword_search_checked(term, True, 0, 3, True)
+        self.status_bar.showMessage(
+            f"Could not check what Process Case has done ({message}); "
+            "searched without the reminder", 10000)
+
+    def _start_keyword_search_checked(self, term, skip_once, unextracted_archives,
+                                      complete_tier, media_metadata_done):
+        from PySide6.QtWidgets import QMessageBox, QCheckBox
+        self.search_status.setText("")
+        if not self.search_btn.isEnabled():   # a search started meanwhile
+            return
         # LevelDB/IndexedDB indexing is DELIBERATELY NOT asked about here
         # at all — indexing itself is no longer even a search-time concern
         # (see FastZipBrowser._start_leveldb_auto_indexing, ffs-explorer.py,
@@ -3507,7 +3534,7 @@ class KeywordSearchMixin:
         if unextracted_archives > 0:
             missing.append(f"{unextracted_archives:,} archive(s) not unpacked: the files "
                            "inside them are not searched")
-        if not self._media_metadata_done():
+        if not media_metadata_done:
             missing.append("Media metadata not extracted: pictures and videos are searched "
                            "only at their start and end, not by their metadata")
         if complete_tier < 1:

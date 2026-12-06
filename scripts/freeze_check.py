@@ -2,7 +2,8 @@
 
     venv/Scripts/python scripts/freeze_check.py --zip <FFS zip> --case <case dir>
         [--exe <ffs-explorer.exe>] [--limit 0.25] [--processing-limit 1.0]
-        [--settle 6] [--out result.json]
+        [--settle 6] [--out result.json] [--search-term password]
+        [--run-parsers safari_cache_pages,...] [--process-case]
 
 Without --exe the source app (ffs-explorer.py) is run with this Python.
 The app is started with --freeze-check (app/freeze_check.py): it opens the
@@ -17,7 +18,8 @@ no freeze over its step's limit, 1 = freezes (listed), 2 = the run did not
 finish.
 
 Use an existing, processed case of a public test image, or a new folder for
-a first open (it opens Process Case, which the check closes). The run adds
+a first open (it opens Process Case, which the check closes, or with
+--process-case runs with its default stages and waits for). The run adds
 the zip to the app's recent archives, as opening it by hand would.
 """
 import argparse
@@ -41,13 +43,18 @@ def main() -> int:
     ap.add_argument('--settle', type=float, default=6)
     ap.add_argument('--out')
     ap.add_argument('--timeout', type=float, default=1800)
+    ap.add_argument('--search-term', default='password')
+    ap.add_argument('--run-parsers', default='', help='comma-separated script names')
+    ap.add_argument('--process-case', action='store_true')
     a = ap.parse_args()
     out = a.out or os.path.join(tempfile.mkdtemp(prefix='freeze_check_'), 'result.json')
     plan_path = out + '.plan.json'
     with open(plan_path, 'w', encoding='utf-8') as f:
         json.dump({'zip': a.zip, 'case_dir': a.case, 'out': out,
                    'limit_s': a.limit, 'processing_limit_s': a.processing_limit,
-                   'settle_s': a.settle}, f)
+                   'settle_s': a.settle, 'search_term': a.search_term,
+                   'run_parsers': [p for p in a.run_parsers.split(',') if p],
+                   'process_case': a.process_case}, f)
     if os.path.exists(out):
         os.remove(out)
     cmd = ([a.exe] if a.exe else [sys.executable, os.path.join(ROOT, 'ffs-explorer.py')])

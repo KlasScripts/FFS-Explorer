@@ -689,7 +689,7 @@ def _layout_key(zip_path: str) -> str:
     return os.path.normcase(os.path.abspath(zip_path))
 
 
-def _strictly_increasing(offs, chunk: int = 50_000) -> bool:
+def _strictly_increasing(offs, chunk: int = 10_000) -> bool:
     """offs[k] < offs[k + 1] for every k, compared in C a chunk at a time
     (map(operator.lt) over two slices) with a pause between chunks. The
     plain Python loop over 2.9 million offsets kept the case-open worker

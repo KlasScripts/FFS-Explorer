@@ -19574,12 +19574,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.archive_dropdown.clear()
         # Header item — always index 0, not selectable
         self.archive_dropdown.addItem("Cases")
-        from PySide6.QtGui import QStandardItemModel as _QStdModel
+        # module-level names, not imports here: in the built exe every import
+        # statement runs PySide's import hook, which waited for Python's lock
+        # beside a busy case-open worker (0.44 s of frozen window, 2026-12-06)
         model = self.archive_dropdown.model()
-        assert isinstance(model, _QStdModel)
+        assert isinstance(model, QStandardItemModel)
         item = model.item(0)
-        from PySide6.QtCore import Qt as _Qt
-        item.setFlags(item.flags() & ~(_Qt.ItemFlag.ItemIsSelectable | _Qt.ItemFlag.ItemIsEnabled))
+        item.setFlags(item.flags() & ~(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled))
         for entry in self._ffs_archives:
             p  = entry.get('path', '')
             cd = entry.get('case_dir', '')

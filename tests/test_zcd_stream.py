@@ -36,3 +36,23 @@ def test_not_a_zip_leaves_no_file(tmp_path):
     case.mkdir()
     assert zc.save(str(bad), str(case)) is False
     assert not list(case.iterdir())
+
+
+def test_offset_order_check_matches_the_loop():
+    """_strictly_increasing gives the plain loop's answer at chunk edges."""
+    from array import array
+    import random
+    rnd = random.Random(4)
+    for n in (0, 1, 2, 5, 9, 10, 11, 30):
+        base = sorted(rnd.sample(range(1000), n))
+        cases = [base]
+        if n > 1:
+            for k in range(n - 1):
+                bad = list(base)
+                bad[k + 1] = bad[k]                     # equal neighbours
+                cases.append(bad)
+        for c in cases:
+            offs = array('Q', c)
+            want = not any(offs[k] >= offs[k + 1] for k in range(len(offs) - 1))
+            for chunk in (1, 3, 10, 50_000):
+                assert zc._strictly_increasing(offs, chunk) == want, (c, chunk)

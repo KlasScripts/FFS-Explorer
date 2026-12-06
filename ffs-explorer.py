@@ -12839,7 +12839,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 with closing(_open_cache_db(case_dir)) as db:
                     raw = load_blob(db, 'folder_names', saved_as)
                 if raw is not None:
-                    names = msgpack.unpackb(raw, raw=False)
+                    # in pieces on a worker: one unpackb of every folder
+                    # name held Python's lock beside the window (off_window)
+                    names = (off_window.unpackb_list_chunked(raw)
+                             if threading.current_thread() is not threading.main_thread()
+                             else msgpack.unpackb(raw, raw=False))
             except Exception:
                 names = None
         if names is None:
@@ -12858,7 +12862,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                     import msgpack
                     with closing(_open_cache_db(case_dir)) as db:
                         save_blob(db, 'folder_names', saved_as,
-                                  msgpack.packb(names, use_bin_type=True))
+                                  off_window.packb_list_chunked(names))
                 except Exception:
                     pass
         self._folder_names_cache = (fm, len(fm), names)

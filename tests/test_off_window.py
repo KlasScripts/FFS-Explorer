@@ -91,3 +91,16 @@ def test_warm_pools_starts_every_thread():
     for p in pools:
         assert len(p._threads) == p._max_workers
         p.shutdown(wait=True)
+
+
+def test_list_pack_in_pieces_is_the_same_bytes(monkeypatch):
+    """packb_list_chunked gives packb's bytes (fixarray, array16 and array32
+    lists); unpackb_list_chunked reads them back."""
+    import msgpack
+    for n in (0, 1, 15, 16, 70, 65535, 65536, 70000):
+        items = [f'folder/{k}/x' * (k % 3 + 1) for k in range(n)]
+        for chunk in (7, 50_000):
+            monkeypatch.setattr(ow, 'CHUNK', chunk)
+            raw = ow.packb_list_chunked(items)
+            assert raw == msgpack.packb(items, use_bin_type=True), (n, chunk)
+            assert ow.unpackb_list_chunked(raw) == items

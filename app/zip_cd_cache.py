@@ -689,6 +689,22 @@ def _layout_key(zip_path: str) -> str:
     return os.path.normcase(os.path.abspath(zip_path))
 
 
+def _strictly_increasing(offs, chunk: int = 50_000) -> bool:
+    """offs[k] < offs[k + 1] for every k, compared in C a chunk at a time
+    (map(operator.lt) over two slices) with a pause between chunks. The
+    plain Python loop over 2.9 million offsets kept the case-open worker
+    busy about a second beside the window at a first open (2026-12-06)."""
+    import operator
+    import time
+    n = len(offs)
+    for lo in range(0, max(0, n - 1), chunk):
+        hi = min(n - 1, lo + chunk)
+        if not all(map(operator.lt, offs[lo:hi], offs[lo + 1:hi + 1])):
+            return False
+        time.sleep(0)
+    return True
+
+
 def _register_layout(zip_path: str, infos: list[zipfile.ZipInfo]) -> None:
     """Record the header-offset layout of a FULL infolist (load() only —
     a subset would make neighbouring entries look adjacent)."""
@@ -701,7 +717,7 @@ def _register_layout(zip_path: str, infos: list[zipfile.ZipInfo]) -> None:
     # normally already sorted and distinct: checked in a plain loop, which
     # lets other threads run. One sorted() of IOS17's 830k offsets held the
     # GIL 0.26 s (2026-11-03); it is still used when the check fails.
-    if any(offs[k] >= offs[k + 1] for k in range(len(offs) - 1)):
+    if not _strictly_increasing(offs):
         offs = array('Q', sorted(set(offs)))
     _layouts[_layout_key(zip_path)] = _Layout(offs, infos)
 

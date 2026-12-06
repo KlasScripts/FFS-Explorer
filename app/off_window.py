@@ -195,3 +195,36 @@ def warm_pools(*pools) -> None:
                 pass
         for _ in range(n):
             pool.submit(meet)
+
+
+def packb_list_chunked(items: list) -> bytes:
+    """``msgpack.packb(items, use_bin_type=True)``, the same bytes, packed a
+    chunk at a time (each chunk packed as an array, its own header dropped
+    under one header for the whole list): one packb of every folder name of
+    a case held Python's lock on a worker thread and froze the window
+    0.33 s at a first open (2026-12-06)."""
+    import msgpack
+    packer = msgpack.Packer(use_bin_type=True)
+    parts = [packer.pack_array_header(len(items))]
+    for lo in range(0, len(items), CHUNK):
+        part = msgpack.packb(items[lo:lo + CHUNK], use_bin_type=True)
+        first = part[0]
+        skip = 1 if 0x90 <= first <= 0x9F else 3 if first == 0xDC else 5
+        parts.append(part[skip:])
+        yield_lock()
+    return b''.join(parts)
+
+
+def unpackb_list_chunked(raw: bytes) -> list:
+    """``msgpack.unpackb(raw)`` for a packed list, an item at a time with a
+    pause every CHUNK items, so a worker never unpacks it in one call."""
+    import msgpack
+    unp = msgpack.Unpacker(raw=False, max_buffer_size=0)
+    unp.feed(raw)
+    n = unp.read_array_header()
+    out = []
+    for i in range(n):
+        out.append(unp.unpack())
+        if i % CHUNK == CHUNK - 1:
+            yield_lock()
+    return out

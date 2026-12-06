@@ -10,7 +10,16 @@ freeze_log's text (the window thread's stack: the code to fix).
 
 Plan (JSON): ``zip``, ``case_dir`` (an existing case of that zip: the case
 is not asked for), ``out`` (result JSON), optional ``limit_s`` (default
-0.25), ``settle_s`` (time given to each step's background work, default 6).
+0.25), ``processing_limit_s`` (default 1.0), ``settle_s`` (time given to
+each step's background work, default 6).
+
+Two limits (owner, 2026-12-06): using the window must not stutter at all
+(``limit_s``, every step where the examiner clicks and browses); a short
+stall while a processing stage runs that the examiner is waiting on
+(PROCESSING_STEPS: starting, opening the case and its background jobs) is
+acceptable up to ``processing_limit_s``, well short of a busy cursor or
+"Not Responding". Every freeze over ``limit_s`` is still recorded, with the
+limit of its step and whether it went over it.
 Dialogs that open on their own (Process Case on a new case, the iOS
 System Check) are closed and listed in the result.
 
@@ -29,6 +38,8 @@ import freeze_log
 
 TICK_MS = 100
 CASE_OPEN_TIMEOUT_S = 900
+# the steps where a processing stage runs and the examiner is waiting
+PROCESSING_STEPS = frozenset({'startup', 'open case (to the tree in)', 'after case open'})
 
 
 class FreezeCheck:
@@ -36,6 +47,7 @@ class FreezeCheck:
         self.w = window
         self.plan = plan
         self.limit = float(plan.get('limit_s', 0.25))
+        self.processing_limit = float(plan.get('processing_limit_s', 1.0))
         self.settle = float(plan.get('settle_s', 6))
         self.step = 'startup'
         self.steps: list[dict] = []
@@ -202,6 +214,9 @@ class FreezeCheck:
         from PySide6.QtCore import QModelIndex
         return walk(QModelIndex())
 
+    def limit_for(self, step: str) -> float:
+        return self.processing_limit if step in PROCESSING_STEPS else self.limit
+
     def _finish(self) -> None:
         self._timer.stop()
         self._begin('quit')
@@ -209,9 +224,14 @@ class FreezeCheck:
         time.sleep(freeze_log.SAMPLE_S * 3)
         with self._lock:
             freezes = list(self.freezes)
-        over = [f for f in freezes if f['seconds'] >= self.limit]
+        for f in freezes:
+            f['limit_s'] = self.limit_for(f['step'])
+            f['over_limit'] = f['seconds'] >= f['limit_s']
+        over = [f for f in freezes if f['over_limit']]
         result = {
             'limit_s': self.limit,
+            'processing_limit_s': self.processing_limit,
+            'processing_steps': sorted(PROCESSING_STEPS),
             'passed': not over and not any('gave up' in n for n in self.notes),
             'freezes': freezes,
             'longest_s': max((f['seconds'] for f in freezes), default=0.0),

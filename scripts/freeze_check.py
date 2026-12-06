@@ -1,17 +1,24 @@
 """Release gate: open a test case in the app and fail on any window freeze.
 
     venv/Scripts/python scripts/freeze_check.py --zip <FFS zip> --case <case dir>
-        [--exe <ffs-explorer.exe>] [--limit 0.25] [--settle 6] [--out result.json]
+        [--exe <ffs-explorer.exe>] [--limit 0.25] [--processing-limit 1.0]
+        [--settle 6] [--out result.json]
 
 Without --exe the source app (ffs-explorer.py) is run with this Python.
 The app is started with --freeze-check (app/freeze_check.py): it opens the
-case, walks the main views, and writes every freeze over the limit with the
-step and the window thread's stack. Exit code 0 = no freeze over the limit,
-1 = freezes (listed), 2 = the run did not finish.
+case, walks the main views, and writes every freeze over --limit with the
+step and the window thread's stack.
 
-Use an existing, processed case of a public test image (a new case opens
-Process Case, which the check closes). The run adds the zip to the app's
-recent archives, as opening it by hand would.
+Two limits (owner, 2026-12-06): --limit for every step where the examiner
+uses the window (no stutter at all), --processing-limit for the processing
+steps they wait on (starting, opening the case and its background jobs): a
+short stall there is acceptable, well short of a busy cursor. Exit code 0 =
+no freeze over its step's limit, 1 = freezes (listed), 2 = the run did not
+finish.
+
+Use an existing, processed case of a public test image, or a new folder for
+a first open (it opens Process Case, which the check closes). The run adds
+the zip to the app's recent archives, as opening it by hand would.
 """
 import argparse
 import json
@@ -30,6 +37,7 @@ def main() -> int:
     ap.add_argument('--case', required=True)
     ap.add_argument('--exe')
     ap.add_argument('--limit', type=float, default=0.25)
+    ap.add_argument('--processing-limit', type=float, default=1.0)
     ap.add_argument('--settle', type=float, default=6)
     ap.add_argument('--out')
     ap.add_argument('--timeout', type=float, default=1800)
@@ -38,7 +46,8 @@ def main() -> int:
     plan_path = out + '.plan.json'
     with open(plan_path, 'w', encoding='utf-8') as f:
         json.dump({'zip': a.zip, 'case_dir': a.case, 'out': out,
-                   'limit_s': a.limit, 'settle_s': a.settle}, f)
+                   'limit_s': a.limit, 'processing_limit_s': a.processing_limit,
+                   'settle_s': a.settle}, f)
     if os.path.exists(out):
         os.remove(out)
     cmd = ([a.exe] if a.exe else [sys.executable, os.path.join(ROOT, 'ffs-explorer.py')])
@@ -54,20 +63,33 @@ def main() -> int:
         return 2
     with open(out, encoding='utf-8') as f:
         r = json.load(f)
-    print(f"version {r.get('version', '?')}, limit {r['limit_s']} s, "
-          f"{round(time.monotonic() - t0)} s in all")
+    limit = r['limit_s']
+    plimit = r.get('processing_limit_s', limit)
+    processing = set(r.get('processing_steps', ()))
+    print(f"version {r.get('version', '?')}, limit {limit} s using the window, "
+          f"{plimit} s in processing steps, {round(time.monotonic() - t0)} s in all")
     for s in r['steps']:
-        n = [f for f in r['freezes'] if f['step'] == s['step']]
-        mark = f"  {len(n)} freeze(s), longest {max(f['seconds'] for f in n):.2f} s" if n else ''
-        print(f"  {s['seconds']:7.1f} s  {s['step']}{mark}  [{s.get('shown', '')}]")
+        stalls = [f for f in r['freezes'] if f['step'] == s['step']]
+        lim = plimit if s['step'] in processing else limit
+        over = [f for f in stalls if f.get('over_limit', f['seconds'] >= lim)]
+        mark = ''
+        if stalls:
+            mark = (f"  {len(over)} over {lim} s" if over else f"  within {lim} s")
+            mark += (f" ({len(stalls)} stall(s) over {limit} s, longest "
+                     f"{max(f['seconds'] for f in stalls):.2f} s)")
+        kind = 'processing' if s['step'] in processing else 'using'
+        print(f"  {s['seconds']:7.1f} s  {kind:10}  {s['step']}{mark}  [{s.get('shown', '')}]")
     for d in r['dialogs_closed']:
         print(f'  dialog closed: {d}')
     for n in r['notes']:
         print(f'  note: {n}')
     for f in sorted(r['freezes'], key=lambda f: -f['seconds']):
-        print(f"\n[{f['step']}] {f['where']}")
-    print(f"\n{'PASSED' if r['passed'] else 'FAILED'}: {len(r['freezes'])} freeze(s) "
-          f"over {r['limit_s']} s, longest {r['longest_s']:.2f} s  (result: {out})")
+        tag = 'OVER LIMIT' if f.get('over_limit', True) else 'within its step limit'
+        print(f"\n[{f['step']}] ({tag}) {f['where']}")
+    n_over = sum(1 for f in r['freezes'] if f.get('over_limit', True))
+    print(f"\n{'PASSED' if r['passed'] else 'FAILED'}: {n_over} freeze(s) over their step's "
+          f"limit ({len(r['freezes'])} stall(s) over {limit} s in all, longest "
+          f"{r['longest_s']:.2f} s)  (result: {out})")
     return 0 if r['passed'] else 1
 
 

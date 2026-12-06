@@ -1738,7 +1738,10 @@ buffer holds Python's lock and freezes the window); it works in pieces
 300k-picture iPhone (`scripts/make_synthetic_media_case.py`) before a
 release. Evidence: every freeze found 2026-12-05 had this cause (case open
 up to 1.67 s, User Media 1.07 s, Timeline 0.45 s, a failed first-open
-parse 8 s).
+parse 8 s). Using the window must not stutter at all (freeze check:
+0.25 s); a short stall during a processing stage the examiner is waiting
+on (starting, opening a case, Process Case) is acceptable up to 1 s, never
+near a busy cursor or "Not Responding" (owner, 2026-12-06).
 
 ## 17. Corrections needed elsewhere
 

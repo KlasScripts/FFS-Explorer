@@ -91,3 +91,37 @@ def test_warm_pools_starts_every_thread():
     for p in pools:
         assert len(p._threads) == p._max_workers
         p.shutdown(wait=True)
+
+
+def test_list_pack_in_pieces_is_the_same_bytes(monkeypatch):
+    """packb_list_chunked gives packb's bytes (fixarray, array16 and array32
+    lists); unpackb_list_chunked reads them back."""
+    import msgpack
+    for n in (0, 1, 15, 16, 70, 65535, 65536, 70000):
+        items = [f'folder/{k}/x' * (k % 3 + 1) for k in range(n)]
+        for chunk in (7, 50_000):
+            monkeypatch.setattr(ow, 'CHUNK', chunk)
+            raw = ow.packb_list_chunked(items)
+            assert raw == msgpack.packb(items, use_bin_type=True), (n, chunk)
+            assert ow.unpackb_list_chunked(raw) == items
+
+
+def test_pace_limits_updates_and_always_gives_the_last():
+    pace = ow.Pace(interval=0.05)
+    total = 200_000
+    t0 = time.monotonic()
+    sent = [i for i in range(1, total + 1) if pace.due(i, total)]
+    took = time.monotonic() - t0
+    assert sent[0] == 1 and sent[-1] == total        # first and last always
+    assert len(sent) <= 2 + took / 0.05 + 1           # at most one per interval otherwise
+    bare = ow.Pace(interval=10)
+    assert bare.due() and not bare.due()             # without done/total: time only
+
+
+def test_merged_chunked_is_base_then_extra(monkeypatch):
+    monkeypatch.setattr(ow, 'CHUNK', 7)
+    base = {f'a{i}': i for i in range(100)}
+    extra = {f'a{i}': -i for i in range(50, 130)}
+    before = (dict(base), dict(extra))
+    assert ow.merged_chunked(base, extra) == {**base, **extra}
+    assert (base, extra) == before                    # inputs unchanged

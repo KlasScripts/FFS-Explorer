@@ -162,16 +162,10 @@ _BG_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix='ffs-bg')
 # for up to 1.3 s at a time, all of them contending for the GIL (2026-11-03).
 _CASE_OPEN_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix='ffs-caseopen')
 
-# Worker processes for the embedded-media sweep (EmbeddedMediaScanWorker):
-# one CPU left for the GUI. Measured on IOS17's six largest databases
-# (4 CPUs): 16.0 s on one thread, 8.8 s on 4 processes.
+# CPU-heavy worker processes (the zip index build here; the stages read
+# process_stages.CPU_PROCESSES / DISK_PROCESSES): one CPU left for the GUI.
+# Set with the others by _apply_worker_processes (worker_counts.py).
 _EMBEDDED_MEDIA_PROCESSES = max(1, min(8, (os.cpu_count() or 2) - 1))
-# Worker processes for the LevelDB/IndexedDB search index (LevelDbIndexWorker,
-# F-167); set with the others by _apply_worker_processes.
-_LEVELDB_INDEX_PROCESSES = max(1, min(8, os.cpu_count() or 1))
-# Worker processes for duplicate hashing (disk-heavy); set with the others by
-# _apply_worker_processes (worker_counts.py).
-_DISK_PROCESSES = 4
 
 
 # Parse children still finishing after reporting done (they count the
@@ -191,17 +185,6 @@ def wait_for_parse_tail(case_dir, timeout: float = 300) -> None:
             proc.terminate()
     except Exception:
         pass
-
-
-def _build_cached_zip_view(zip_path: str, case_dir: str) -> "CachedZipView | None":
-    """Build self._zip_handle's value off the GUI thread — see
-    on_metadata_ready's own comment for why this is submitted to
-    _BG_POOL rather than called directly. A plain module-level function
-    (not a bound method) so nothing here can accidentally touch GUI
-    state from a background thread; _get_zip_handle() is the only place
-    that ever reads the resulting Future."""
-    infos = _cd_cache_load(zip_path, case_dir)
-    return CachedZipView(zip_path, infos) if infos is not None else None
 
 
 # Load-snapshot cache: the complete result of a first archive load, stored in
@@ -340,7 +323,7 @@ def _apply_worker_processes(n: int | None = None, disk: int | None = None) -> in
     Disk-heavy: Keyword Search, duplicate hashing and the header scan's
     readers (threads). 0 = automatic. Read when a stage starts, so a change applies
     to the next one. Returns the CPU count."""
-    global _EMBEDDED_MEDIA_PROCESSES, _LEVELDB_INDEX_PROCESSES, _DISK_PROCESSES
+    global _EMBEDDED_MEDIA_PROCESSES
     import keyword_search
     import worker_counts
     import zip_reader
@@ -362,8 +345,8 @@ def _apply_worker_processes(n: int | None = None, disk: int | None = None) -> in
     import thumb_decode
     thumb_decode.PROCESSES = cpu                   # all thumbnails (F-177): CPU-heavy
     _EMBEDDED_MEDIA_PROCESSES = cpu
-    _LEVELDB_INDEX_PROCESSES = cpu
-    _DISK_PROCESSES = dsk
+    process_stages.CPU_PROCESSES = cpu    # sweep, LevelDB indexing
+    process_stages.DISK_PROCESSES = dsk   # duplicate hashing
     zip_reader.THREAD_WORKERS = dsk
     return cpu
 
@@ -457,6 +440,18 @@ from file_types import (  # noqa: E402
     _EXT_TO_TYPE,
     _WEB_CACHE_NAME,
     _get_file_type, _ext,
+)
+
+import process_stages
+from process_stages import (  # noqa: E402  (moved there in phase 1, 2026-12-07)
+    _build_cached_zip_view, _copy_metadata, _save_header_types_now,
+    _EXTRACTABLE_TYPES, _is_extractable, _classify_archive,
+    _discover_all_archives, _collect_nested_archive_candidates,
+    _resolve_file_candidates, _collect_header_candidates, _header_copy_map,
+    _scan_headers_once_per_copy,
+    _collect_media_metadata_candidates, _collect_duplicate_candidates,
+    _gzip_archive_types, _read_nested_archives, _read_embedded_media,
+    _disambiguated_names, _leveldb_index_rows_version, _LEVELDB_ROWS_VERSION_KEY,
 )
 
 
@@ -973,6 +968,7 @@ class ExtractorWorker(QThread):
             # returned otherwise), so this is never None either -- no
             # raw-zipfile fallback object needed or created.
             cached_view = CachedZipView(self.zip_path, infos)
+            pace = off_window.Pace()
 
             try:
                 with open(self.zip_path, 'rb') as raw_f:
@@ -1013,7 +1009,8 @@ class ExtractorWorker(QThread):
                         except KeyError:
                             continue
 
-                        self.progress.emit(i + 1, total)
+                        if pace.due(i + 1, total):
+                            self.progress.emit(i + 1, total)
             finally:
                 pass   # CachedZipView holds no real handle of its own to close
 
@@ -1292,19 +1289,6 @@ def _count_header_candidates(ui_metadata: dict, ffs_adapter, tier: int = 1) -> i
     )
 
 
-def _copy_metadata(ui_metadata: dict) -> dict:
-    """A copy of ui_metadata made off the GUI thread, which may add
-    unpacked files to it meanwhile: retried if it changed mid-copy."""
-    if hasattr(ui_metadata, 'table'):    # a file_table.FileList: shares the mapped file
-        return ui_metadata.copy()
-    for _ in range(5):
-        try:
-            return dict(ui_metadata)
-        except RuntimeError:     # "dictionary changed size during iteration"
-            time.sleep(0.01)
-    return dict(ui_metadata)
-
-
 # Header-scan tier counts live in app/header_counts.py (the first-open parse
 # process counts and saves them).
 from header_counts import (  # noqa: E402
@@ -1446,21 +1430,6 @@ def _classify_header_scan_results(results: dict) -> tuple[int, int]:
         elif detected != ext_type and not {detected, ext_type} <= _EXTRACTABLE_TYPES:
             mismatch += 1
     return new, mismatch
-
-
-_EXTRACTABLE_TYPES = {'Archive', 'Compressed'}
-
-# Modern Office/iWork documents are ZIP containers, so they can be extracted
-# like nested archives — that is what makes their inner XML keyword-searchable.
-# Legacy .doc/.xls/.ppt are OLE2, not zip, and stay out.
-_ZIP_DOCUMENT_EXTENSIONS = {'.docx', '.xlsx', '.pptx',
-                            '.pages', '.numbers', '.key'}
-
-
-def _is_extractable(name: str, ft: str) -> bool:
-    """True if the file can go through nested-archive extraction."""
-    return (ft in _EXTRACTABLE_TYPES or
-            os.path.splitext(name)[1].lower() in _ZIP_DOCUMENT_EXTENSIONS)
 
 
 # File-browser columns appended for images matched in the Photos Metadata
@@ -1627,6 +1596,17 @@ def _duplicate_groups_for(duplicate_files: dict) -> dict:
     return {m: sorted(ps) for m, ps in groups.items()}
 
 
+def _split_duplicate_results(results: dict) -> tuple[dict, dict, dict]:
+    """(confirmed, possible, groups) from a duplicate run's whole table:
+    confirmed duplicates for every feature, possible ones (same size + CRC32,
+    not read) only for the File Browser's columns. Qt-free, off the window."""
+    confirmed: dict = {}
+    possible: dict = {}
+    for p, v in results.items():
+        (possible if duplicate_scan.is_possible(v['md5']) else confirmed)[p] = v
+    return confirmed, possible, _duplicate_groups_for(confirmed)
+
+
 def _recover_nested_records(case_dir: str, ui_metadata: dict,
                             zip_path: str | None = None, adapter=None) -> None:
     """Re-record unpacked nested archives whose casecache.db rows were lost
@@ -1650,92 +1630,6 @@ def _recover_nested_records(case_dir: str, ui_metadata: dict,
                              output_rows=res.get('recovered', 0), notes=note)
     except Exception:
         pass
-
-
-def _read_nested_archives(case_dir: str):
-    """The case's unpacked nested archives, read and shaped for
-    FastZipBrowser._inject_nested_archives: [(ui_path, stored_path,
-    entries, [(vpath, metadata, file_type), ...])], or None if the case DB
-    can't be read. Qt-free, so the case-open worker runs it before
-    metadata_ready (_set_ui_extras): on the GUI thread it froze the window
-    0.27 s at every IOS17 open (2026-11-03)."""
-    try:
-        db = _open_cache_db(case_dir)
-    except Exception:
-        return None
-    out_dir = os.path.join(case_dir, 'nested_archives')
-    out = []
-    with closing(db):
-        try:
-            records = load_nested_archives(db)
-        except Exception:
-            return None
-        for rec in records:
-            ui_path = rec['ui_path']
-            stored_path = os.path.join(out_dir, rec['stored_filename'])
-            if not os.path.isfile(stored_path):
-                continue
-            try:
-                entries = load_nested_archive_entries(db, ui_path)
-            except Exception:
-                entries = []
-            rows = []
-            # Whether the extract is a gzip's (its unlabelled times were
-            # UTC) or a zip's: read from its first 2 bytes, and only for a
-            # time saved before 2026-11-15 with no UTC/local label. Opening
-            # every unpacked file for it froze the window 12.6 s when
-            # unpacking finished on Windows (~1,435 files, 2026-11-28; an
-            # on-access virus scan per open is the likely cost); a case
-            # made since has no unlabelled time, so no file is opened.
-            legacy = []
-
-            def legacy_is_utc():
-                if not legacy:
-                    try:
-                        with open(stored_path, 'rb') as fh:
-                            legacy.append(fh.read(2) != b'PK')     # a gzip extract
-                    except OSError:
-                        legacy.append(False)
-                return legacy[0]
-            for e in entries:
-                ep = e['entry_path']
-                if not ep or ep.endswith('/'):
-                    continue   # skip directory entries
-                # A DOS-only time is local, zone unknown: shown as text,
-                # never a UTC mtime (A-10), so never on the Timeline.
-                md = e.get('mdate')
-                mtime, mtime_local = nested_archive.parse_mdate(
-                    md, legacy_is_utc() if nested_archive.mdate_unlabelled(md) else False)
-                meta = {
-                    'size':          e['size'] or 0,
-                    '_display_name': ep,
-                    '_archive_path': ui_path,
-                    'mtime':         mtime,
-                }
-                if mtime_local:
-                    meta['mtime_local'] = mtime_local
-                rows.append((f"{ui_path}/{ep}", meta, e.get('file_type') or 'Other'))
-            out.append((ui_path, stored_path, entries, rows))
-    return out
-
-
-def _read_embedded_media(case_dir: str):
-    """(hits, cache record sources) for FastZipBrowser._inject_embedded_media,
-    or None if the case DB can't be read. Qt-free; read by the case-open
-    worker before metadata_ready, like _read_nested_archives."""
-    try:
-        with closing(_open_results_db(case_dir)) as db:
-            hits = load_embedded_media_hits(db)
-    except Exception:
-        return None
-    if not hits:
-        return hits, {}
-    try:
-        with closing(_open_results_db(case_dir)) as db:
-            sources = load_cache_record_sources(db)
-    except Exception:
-        sources = {}
-    return hits, sources
 
 
 # A File Browser cell counts as "no data" when blank, or '---' (a timestamp
@@ -1963,31 +1857,6 @@ def _load_photo_flag_rules() -> dict:
     return {k: frozenset(v) for k, v in rules.items()}
 
 
-def _classify_archive(ui_path: str, ffs_adapter) -> str:
-    """Return the top-level category for an archive ui_path.
-
-    Android returns: 'AndroidApp', 'AndroidMedia'
-    iOS returns:     'SMS', 'Mail', 'Files', 'App'
-    """
-    if ffs_adapter.format == ffs_adapter.FORMAT_ZIP_EXTRAS:
-        return 'AndroidMedia' if ui_path.startswith('data/media/') else 'AndroidApp'
-    # GrayKey can hold an Android device — check Android paths before iOS paths
-    if ffs_adapter.format == ffs_adapter.FORMAT_GRAYKEY:
-        if ui_path.startswith('data/data/'):
-            return 'AndroidApp'
-        if ui_path.startswith('data/media/'):
-            return 'AndroidMedia'
-    pv = 'private/var/' if ffs_adapter.format == ffs_adapter.FORMAT_GRAYKEY else ''
-    lib = pv + 'mobile/Library/'
-    if ui_path.startswith(lib + 'SMS/Attachments/'):
-        return 'SMS'
-    if ui_path.startswith(lib + 'Mail/'):
-        return 'Mail'
-    if ui_path.startswith(lib + 'Mobile Documents/'):
-        return 'Files'
-    return 'App'
-
-
 def _android_package(ui_path: str) -> str:
     """Return the package name from a data/data/<package>/... path."""
     parts = ui_path.split('/')
@@ -2005,269 +1874,6 @@ def _android_media_parts(ui_path: str) -> tuple[str, str]:
     volume_label = 'Internal Storage' if volume == '0' else f'SD Card ({volume})'
     subfolder = parts[3] if len(parts) > 3 else '(root)'
     return volume_label, subfolder
-
-
-def _discover_all_archives(
-    ui_metadata: dict,
-    ffs_adapter,
-    header_type_overrides: dict,
-    unscoped: bool = False,
-) -> list[dict]:
-    """Return all archives across container + Library paths — or, when
-    *unscoped* is True, across the ENTIRE archive regardless of folder.
-
-    *unscoped* is only meaningful once a Tier 3 header scan has already
-    classified every file's real type (see TODO.md item 21): the normal
-    `archive_discovery_folders()` restriction exists purely to bound
-    COST for the folder-scoped tiers, but once Tier 3 has already paid
-    that cost for the whole archive, re-applying the same folder filter
-    here would silently hide an embedded archive Tier 3 already found
-    outside the normal app/user-accessible areas — a real, previously-
-    unnoticed mismatch between what the scan knows and what this
-    discovery step surfaced. No extra I/O either way — this only changes
-    which cached `header_type_overrides` entries are considered.
-
-    Each entry: {'ui_path', 'category', 'file_type', 'mtime'}
-    mtime is nanoseconds since epoch (0 if unknown).
-    """
-    scan_roots = None if unscoped else tuple(ffs_adapter.archive_discovery_folders())
-    excludes = () if unscoped else tuple(ffs_adapter.scan_excludes())
-    results = []
-    for ui_path in ui_metadata:          # paths first: the entry only for a match
-        if scan_roots is not None and not ui_path.startswith(scan_roots):
-            continue
-        if excludes and ui_path.startswith(excludes):
-            continue
-        name = ui_path.rsplit('/', 1)[-1]
-        ft = _get_file_type(name)
-        if ft == 'Other':
-            ft = header_type_overrides.get(ui_path, 'Other')
-        if not _is_extractable(name, ft):
-            continue
-        category = _classify_archive(ui_path, ffs_adapter)
-        meta = ui_metadata.get(ui_path)
-        mtime = meta.get('mtime', 0) if isinstance(meta, dict) else 0
-        results.append({'ui_path': ui_path, 'category': category,
-                        'file_type': ft, 'mtime': mtime})
-    return results
-
-
-def _collect_nested_archive_candidates(
-    ui_metadata: dict,
-    ffs_adapter,
-    header_type_overrides: dict,
-) -> list[str]:
-    """Return ui_paths of Archive- or Compressed-type files in app data scan folders.
-
-    Covers iOS (mobile/Containers/) and Android (data/data/) paths via
-    scan_folders(). Type is determined by extension (_get_file_type) or,
-    for extensionless files, by the header scan result in header_type_overrides.
-    'Archive' = ZIP containers; 'Compressed' = gzip/bzip2/xz streams.
-    """
-    scan_roots = tuple(ffs_adapter.scan_folders())
-    excludes = tuple(ffs_adapter.scan_excludes())
-    results = []
-    for ui_path in ui_metadata:
-        if not ui_path.startswith(scan_roots):
-            continue
-        if excludes and ui_path.startswith(excludes):
-            continue
-        name = ui_path.rsplit('/', 1)[-1]
-        ft   = _get_file_type(name)
-        if ft == 'Other':
-            ft = header_type_overrides.get(ui_path, 'Other')
-        if not _is_extractable(name, ft):
-            continue
-        results.append(ui_path)
-    return results
-
-
-def _resolve_file_candidates(
-    zip_path: str,
-    ui_paths: list,
-    ffs_adapter,
-    z=None,
-    delta: int | None = None,
-) -> list[tuple[str, int, int]]:
-    """Return [(ui_path, data_offset, file_size)] for the given ui_paths.
-
-    *z* must be supplied (a CachedZipView, backed by the local .zcd
-    cache) — deliberately no raw-zipfile fallback on the main archive
-    when it isn't, per this project's own standing Convention. Returns
-    [] honestly rather than opening the main archive directly; every
-    real caller either already has a case_dir-backed CachedZipView to
-    pass, or has been fixed to build one rather than relying on this
-    function's own former fallback.
-    """
-    if not ui_paths or z is None:
-        return []
-    candidates: list[tuple[str, int, int]] = []
-    resolve = ffs_adapter.resolve
-    target_infos = []
-    target_meta: dict[str, tuple[str, int]] = {}  # filename → (ui_path, file_size)
-    for ui_path in ui_paths:
-        try:
-            info = z.getinfo(resolve(ui_path))
-            target_infos.append(info)
-            target_meta[info.filename] = (ui_path, info.file_size)
-        except KeyError:
-            pass
-    offsets = _compute_data_offsets(zip_path, target_infos, delta=delta)
-    for filename, data_offset in offsets.items():
-        ui_path, file_size = target_meta[filename]
-        candidates.append((ui_path, data_offset, file_size))
-    return candidates
-
-
-def _collect_header_candidates(
-    zip_path: str,
-    ui_metadata: dict,
-    ffs_adapter,
-    z=None,
-    delta: int | None = None,
-    tier: int = 1,
-) -> list[tuple[str, int, int]]:
-    """Return [(ui_path, data_offset, file_size)] that qualify for a header
-    read under *tier* — see _header_candidate_matches for the three tiers."""
-    scan_folders = tuple(ffs_adapter.scan_folders())
-    excludes = tuple(ffs_adapter.scan_excludes())
-    targets = [
-        ui_path for ui_path in ui_metadata
-        if _header_candidate_matches(ui_path, scan_folders, tier, excludes)
-    ]
-    return _resolve_file_candidates(zip_path, targets, ffs_adapter, z=z, delta=delta)
-
-
-def _header_copy_map(candidates, ui_metadata: dict, ffs_adapter, z) -> dict:
-    """{copy: representative} among header-scan *candidates* proven
-    byte-identical without reading them (duplicate_scan.proven_copies:
-    same size and CRC-32, plus the same GrayKey SHA-256 or the same
-    trusted inode). Metadata only (z.getinfo, the .zcd index). {} when *z*
-    is None."""
-    if z is None or not candidates:
-        return {}
-    resolve = ffs_adapter.resolve
-    members = []
-    for ui_path, _off, _size in candidates:
-        try:
-            info = z.getinfo(resolve(ui_path))
-        except KeyError:
-            continue
-        if info.is_dir():
-            continue
-        meta = ui_metadata.get(ui_path) or {}
-        members.append((ui_path, info.file_size, info.CRC,
-                        meta.get('inode') or 0, meta.get('devid') or 0,
-                        meta.get('sha256', '') or ''))
-    return duplicate_scan.proven_copies(members, inode_trusted=ffs_adapter.inode_trusted)
-
-
-def _scan_headers_once_per_copy(zip_path, candidates, copy_of: dict,
-                                progress_cb=None, cancel_check=None) -> dict:
-    """header_scan.scan_entries, reading each set of proven-identical
-    copies once (*copy_of* from _header_copy_map): every copy gets its
-    representative's result under its own path. A copy that is not proven
-    identical is not in *copy_of* and is read itself."""
-    wanted = {c[0] for c in candidates}
-    copy_of = {c: r for c, r in copy_of.items() if c in wanted and r in wanted}
-    reps = [c for c in candidates if c[0] not in copy_of]
-    results = header_scan.scan_entries(zip_path, reps, progress_cb=progress_cb,
-                                       cancel_check=cancel_check)
-    for copy, rep in copy_of.items():
-        if rep in results:
-            results[copy] = results[rep]
-    return results
-
-
-_MEDIA_METADATA_TYPES = ('Picture', 'Graphic', 'Video')
-
-
-def _collect_media_metadata_candidates(
-    zip_path: str,
-    ui_metadata: dict,
-    ffs_adapter,
-    header_type_overrides: dict,
-    z=None,
-    delta: int | None = None,
-) -> list[tuple[str, int, int, str]]:
-    """Return [(ui_path, data_offset, file_size, ext)] for every file in
-    *ui_metadata* typed Picture/Graphic/Video (by extension via
-    _get_file_type, or the header-scan override for an 'Other' one) —
-    for app/media_metadata_scan.py's EXIF/video-metadata pass (added
-    2026-10-11). Scoped to scan_folders()/scan_excludes() — the SAME
-    in-scope-for-processing folders header-scan tiers and the embedded-
-    media sweep already use, direct correction when this was scoped:
-    "we are only doing this in the [folders] that are marked as place
-    to include and not the one exscluded for the header proceesing" —
-    deliberately NOT unscoped the way the Media Browser's own
-    Picture/Video/Graphics classification is."""
-    scan_folders = tuple(ffs_adapter.scan_folders())
-    excludes = tuple(ffs_adapter.scan_excludes())
-    targets = []
-    for ui_path in ui_metadata:
-        if not ui_path.startswith(scan_folders):
-            continue
-        if excludes and ui_path.startswith(excludes):
-            continue
-        name = ui_path.rsplit('/', 1)[-1]
-        if name.lower().endswith('.gif'):
-            continue        # GIFs left out (owner, 2026-11-22): small, and no metadata worth it
-        ft = _get_file_type(name)
-        if ft == 'Other':
-            ft = header_type_overrides.get(ui_path, 'Other')
-        if ft in _MEDIA_METADATA_TYPES:
-            targets.append(ui_path)
-    triples = _resolve_file_candidates(zip_path, targets, ffs_adapter, z=z, delta=delta)
-    return [(p, off, sz, os.path.splitext(p)[1].lower()) for p, off, sz in triples]
-
-
-def _collect_duplicate_candidates(ffs_adapter, ui_metadata: dict, z) -> list[tuple[str, str, zipfile.ZipInfo, int, int, str]]:
-    """Return [(ui_path, physical_path, zinfo, inode, devid, sha256)] for every
-    real file in *ui_metadata*, for app/duplicate_scan.py's
-    size+CRC32+MD5 duplicate detection (added 2026-10-16, direct
-    request). inode/devid come straight from the already-loaded
-    ui_metadata dict (0 when absent) — see duplicate_scan.py's own
-    docstring for how they shortcut the MD5 step when
-    FfsAdapter.inode_trusted is True for this archive.
-
-    Resolves the SAME way _resolve_file_candidates already does for every
-    other candidate-collection pass (resolve() then z.getinfo()) —
-    deliberately NOT FfsAdapter.build_zip_entries(), which the comment on
-    its own only call site (ffs_metadata.py's "Only Cellebrite iOS uses
-    the Pass-1 zip-entry precompute") already flags as Cellebrite-only,
-    and which was confirmed empirically here to silently return an EMPTY
-    dict for a real GrayKey archive: its prefix-matching assumes no
-    leading slash, but GrayKey physical paths always have one
-    ('/private/var/...', '/data/data/...') — not a hypothetical, a real
-    zero-candidates bug caught before this shipped.
-
-    Deliberately NOT scoped to scan_folders()/scan_excludes() the way
-    _collect_media_metadata_candidates above is — unlike a header-byte
-    read or an EXIF parse, grouping by size+CRC32 costs no extra I/O no
-    matter how many candidates there are (both already sit on every
-    zinfo, parsed once from the central directory), so there is no real
-    cost to considering the WHOLE archive. Finding every place a file's
-    content recurs needs that whole-archive view: the original real-world
-    case this was built for (an app-cache copy of a user's own photo) can
-    sit well outside whatever folders are marked for header-scan
-    processing."""
-    resolve = ffs_adapter.resolve
-    out = []
-    # three fields of every file, read from the file table's columns
-    for ui_path, (inode, devid, sha256) in _ft_fields_of(ui_metadata, ('inode', 'devid', 'sha256')):
-        try:
-            info = z.getinfo(resolve(ui_path))
-        except KeyError:
-            continue
-        if info.is_dir():
-            # A folder entry (GrayKey's root '/' resolves to one) is never a
-            # duplicate: it has no content, and it would join — and force
-            # the MD5 path on — the size-0 group of empty files.
-            continue
-        out.append((ui_path, info.filename, info,
-                   inode or 0, devid or 0,
-                   '' if sha256 is None else sha256))
-    return out
 
 
 # A parse child's errors that say the child could not work (a module missing
@@ -4290,6 +3896,7 @@ class ImportBookmarksWorker(QThread):
         total = len(self._rows)
         groups: dict[str, list[tuple[str, str]]] = {}
         n_matched = n_hash_mismatch = n_not_found = n_missing_data = n_group_excluded = 0
+        pace = off_window.Pace()
 
         for i, row in enumerate(self._rows):
             if self.isInterruptionRequested():
@@ -4299,13 +3906,15 @@ class ImportBookmarksWorker(QThread):
             expected_hash = si.normalize_hash(raw_hash)
             if not expected_hash or not raw_path.strip():
                 n_missing_data += 1
-                self.progress.emit(i, total, '')
+                if pace.due():
+                    self.progress.emit(i, total, '')
                 continue
             if self._filename_col is not None and self._filename_col < len(row):
                 raw_path = si.combine_filepath_and_filename(raw_path, row[self._filename_col])
             ui_path = si.normalize_ffs_path(raw_path, self._archive_basename,
                                             strip_parent_folder=self._strip_parent_folder)
-            self.progress.emit(i, total, ui_path)
+            if pace.due():
+                self.progress.emit(i, total, ui_path)
             if not ui_path:
                 n_missing_data += 1
                 continue
@@ -5365,9 +4974,10 @@ class PreferencesDialog(QDialog):
 
 
 class HeaderScanWorker(QThread):
-    """Standalone worker for re-running a header scan after initial load."""
+    """The header scan (process_stages.header_scan) on a thread: re-running
+    a header scan after the case is loaded."""
     progress = Signal(int)   # remaining count
-    done     = Signal(dict)  # {ui_path: detected_type}
+    done     = Signal(object)  # {ui_path: detected_type}, saved (object: off_window, no Qt copy)
 
     def __init__(self, zip_path, ui_metadata, ffs_adapter, delta=None, case_dir=None, tier: int = 1):
         super().__init__()
@@ -5377,48 +4987,19 @@ class HeaderScanWorker(QThread):
         self._delta           = delta
         self._case_dir        = case_dir
         self.tier              = tier
+        self.copies_read_once = 0
 
     def run(self):
-        # Metadata only here (z.getinfo(), never a data read) -- the local
-        # .zcd central-directory cache covers this without opening the
-        # main archive raw at all. Deliberately NO raw-zipfile fallback
-        # when the cache isn't built yet — this project's own standing
-        # Convention has no exception for that, even metadata-only; this
-        # is also the ORIGINAL worker the same fallback pattern was once
-        # copied from into other workers, all since fixed the same way.
-        # _collect_header_candidates/_resolve_file_candidates already
-        # return no candidates (never raise) when z is None, so a missing
-        # .zcd here just means "nothing to scan yet," not a crash — and
-        # in practice never actually happens, since a header scan only
-        # ever runs on an already-loaded case, where .zcd is already
-        # guaranteed present.
-        infos = _cd_cache_load(self._zip_path, self._case_dir) if self._case_dir else None
-        z = CachedZipView(self._zip_path, infos) if infos is not None else None
-        candidates = _collect_header_candidates(
-            self._zip_path, self._ui_metadata, self._adapter,
-            z=z, delta=self._delta, tier=self.tier,
-        )
-
-        if not candidates:
-            self.done.emit({})
-            return
-
-        # Files proven identical (same GrayKey SHA-256 or trusted inode,
-        # plus size and CRC-32) are read once; each copy gets the result.
-        copies = _header_copy_map(candidates, self._ui_metadata, self._adapter, z)
-        self.copies_read_once = len(copies)
-        self.progress.emit(len(candidates) - len(copies))
-        results = _scan_headers_once_per_copy(
-            self._zip_path, candidates, copies,
-            progress_cb=self.progress.emit,
-            cancel_check=self.isInterruptionRequested,
-        )
+        results, self.copies_read_once = process_stages.header_scan(
+            self._zip_path, self._case_dir, self._ui_metadata, self._adapter,
+            delta=self._delta, tier=self.tier, progress=self.progress.emit,
+            cancel_check=self.isInterruptionRequested)
         self.done.emit(results)
 
 
 class SingleFileScanWorker(QThread):
     """Scan file headers for a specific list of ui_paths (not just 'Other' files)."""
-    done = Signal(dict)   # {ui_path: detected_type}
+    done = Signal(object)   # {ui_path: detected_type}
 
     def __init__(self, zip_path, ui_paths, ffs_adapter, delta=None, case_dir=None):
         super().__init__()
@@ -5446,20 +5027,20 @@ class SingleFileScanWorker(QThread):
             self.done.emit({})
             return
         results = header_scan.scan_entries(self._zip_path, candidates)
+        _save_header_types_now(self._case_dir, results, 'header rescan')
         self.done.emit(results)
 
 
 class NestedArchiveWorker(QThread):
-    """Extracts Archive-type files from the FFS zip, repacks as ZIP_STORED,
-    saves to case_dir/nested_archives/, and records each in casecache.db."""
+    """Unpacks Archive-type files from the FFS zip into
+    case_dir/nested_archives/ and records each in casecache.db
+    (process_stages.unpack_archives) on a thread."""
 
     progress      = Signal(int, int, str) # (done, total, ui_path currently being processed)
     item_done     = Signal(str, bool)    # (ui_path, success)
     item_error    = Signal(str, str)     # (ui_path, error_message)
-    types_updated = Signal(dict)         # {ui_path: "JSON — gzip", ...}
+    types_updated = Signal(object)       # {ui_path: "JSON — gzip", ...}, saved
     finished      = Signal(int, int, int)  # (success_count incl. already done, error_count, newly extracted)
-
-    _MEM_LIMIT = 100 * 1024 * 1024   # 100 MB — larger files written to temp first
 
     def __init__(self, zip_path, case_dir, candidates, ui_metadata,
                  ffs_adapter, delta=None, parent=None):
@@ -5471,152 +5052,14 @@ class NestedArchiveWorker(QThread):
         self._adapter         = ffs_adapter
         self._delta           = delta
 
-    def _load_completed(self, out_dir: str) -> set[str]:
-        """Return ui_paths already fully extracted: DB entry + file on disk + entry count match."""
-        try:
-            completed: set[str] = set()
-            with closing(_open_cache_db(self._case_dir)) as db:
-                for row in load_nested_archives(db):
-                    ui_path        = row['ui_path']
-                    stored_filename = row['stored_filename']
-                    expected_count  = row['entry_count']
-                    disk_path       = os.path.join(out_dir, stored_filename)
-                    if not os.path.isfile(disk_path):
-                        continue
-                    actual_count = len(load_nested_archive_entries(db, ui_path))
-                    if actual_count == expected_count:
-                        completed.add(ui_path)
-            return completed
-        except Exception:
-            return set()
-
     def run(self):
-        out_dir  = os.path.join(self._case_dir, 'nested_archives')
-        os.makedirs(out_dir, exist_ok=True)
-        log_path = os.path.join(self._case_dir, 'nested_archive_errors.log')
-        try:
-            os.remove(log_path)
-        except OSError:
-            pass
-        completed  = self._load_completed(out_dir)
-        ok = err = skipped = 0
-        total       = len(self._candidates)
-        gzip_types: dict[str, str] = {}
-        todo = []
-        for ui_path in self._candidates:
-            if ui_path in completed:
-                skipped += 1
-                ok += 1
-                self.item_done.emit(ui_path, True)
-            else:
-                todo.append(ui_path)
-        # Unpacked on threads, recorded over one connection here
-        # (2026-11-18): one archive at a time with a casecache.db open and
-        # close each, IOS17's 1,458 archives took 4.7 s on one core.
-        # A cancel stops the archives not started; those already unpacked
-        # are still recorded.
-        done = skipped
-        from concurrent.futures import ThreadPoolExecutor, as_completed, CancelledError
-        with closing(_open_cache_db(self._case_dir)) as db, \
-                ThreadPoolExecutor(max_workers=self._THREADS, thread_name_prefix='ffs-unpack') as pool:
-            futures = {pool.submit(self._unpack, p): p for p in todo}
-            cancelled = False
-            for fut in as_completed(futures):
-                if not cancelled and self.isInterruptionRequested():
-                    cancelled = True
-                    for f in futures:
-                        f.cancel()
-                ui_path = futures[fut]
-                try:
-                    res, file_size = fut.result()
-                except CancelledError:
-                    continue
-                except Exception as exc:
-                    res, file_size, msg = None, 0, str(exc) or type(exc).__name__
-                if res is not None:
-                    try:
-                        nested_archive.record_extraction(db, ui_path, file_size, res)
-                    except Exception as exc:
-                        res, msg = None, str(exc) or type(exc).__name__
-                done += 1
-                self.progress.emit(done, total, ui_path)
-                if res is not None:
-                    ok += 1
-                    if res['compound_type']:
-                        gzip_types[ui_path] = res['compound_type']
-                    self.item_done.emit(ui_path, True)
-                else:
-                    err += 1
-                    try:
-                        nested_archive.record_failure(db, ui_path, msg)
-                    except Exception:
-                        pass
-                    self._report_error(ui_path, msg)
-                    self.item_done.emit(ui_path, False)
-        self.progress.emit(total, total, '')
-        if gzip_types:
-            self.types_updated.emit(gzip_types)
-        self.finished.emit(ok, err, ok - skipped)
-
-    _THREADS = 4
-
-    def _unpack(self, ui_path: str):
-        """(nested_archive.unpack_to_disk result, file size) for one
-        candidate; raises on failure. Runs on the unpack threads."""
-        meta = self._ui_metadata.get(ui_path, {}) or {}
-        file_size = meta.get('size', 0)
-        return nested_archive.unpack_to_disk(
-            self._zip_path, self._case_dir, ui_path, self._adapter.resolve(ui_path),
-            file_size, _get_file_type), file_size
-
-    def _report_error(self, ui_path: str, err: str) -> None:
-        """item_error and the examiner-facing nested_archive_errors.log line,
-        as _process_one does."""
-        self.item_error.emit(ui_path, err or 'unknown error')
-        try:
-            log_path = os.path.join(self._case_dir, 'nested_archive_errors.log')
-            ts = datetime.now(tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
-            with open(log_path, 'a', encoding='utf-8') as lf:
-                lf.write(f"[{ts}] FAILED: {ui_path}\n  {err}\n")
-        except OSError:
-            pass
-
-    def _process_one(self, ui_path: str, out_dir: str) -> tuple[bool, str | None]:
-        """Process one candidate.  Returns (success, compound_type_or_None).
-
-        compound_type is set for gzip files where the decompressed content
-        type is known, e.g. 'JSON — gzip'.  None for zip files or unknown.
-
-        Thin wrapper (since 2026-08-30) around nested_archive.extract_one —
-        the actual extraction/decompression/DB-recording logic now lives
-        there, shared with artifact_runner.py's own requires_nested_
-        extraction (a parser declaring it needs a specific embedded
-        archive extracted first — see WRITING_ARTIFACT_PARSERS.md), so
-        there's exactly one implementation of "how to extract a nested
-        archive." This wrapper keeps the two things that ARE genuinely
-        GUI-specific: emitting item_error for progress reporting, and the
-        examiner-facing nested_archive_errors.log file (a parser-
-        triggered extraction doesn't write to that log — its own failure
-        just means the declared path stays absent from paths, handled by
-        whatever the parser's own run() does when a key it expected is
-        missing, same as any other optional_files miss).
-        """
-        physical  = self._adapter.resolve(ui_path)
-        meta      = self._ui_metadata.get(ui_path, {})
-        file_size = meta.get('size', 0)
-        success, compound_type, err = nested_archive.extract_one(
-            self._zip_path, self._case_dir, ui_path, physical, file_size,
-            _get_file_type)
-        if not success:
-            self.item_error.emit(ui_path, err or 'unknown error')
-            try:
-                log_path = os.path.join(self._case_dir, 'nested_archive_errors.log')
-                ts = datetime.now(tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
-                with open(log_path, 'a', encoding='utf-8') as lf:
-                    lf.write(f"[{ts}] FAILED: {ui_path}\n  {err}\n")
-            except OSError:
-                pass
-        return success, compound_type
+        res = process_stages.unpack_archives(
+            self._zip_path, self._case_dir, self._candidates, self._ui_metadata,
+            self._adapter, progress=self.progress.emit, item_done=self.item_done.emit,
+            item_error=self.item_error.emit, cancel_check=self.isInterruptionRequested)
+        if res['gzip_types']:
+            self.types_updated.emit(res['gzip_types'])
+        self.finished.emit(res['ok'], res['err'], res['new'])
 
 
 _SHA256_HEX_RE = re.compile(rb'[0-9a-fA-F]{64}')
@@ -5731,7 +5174,8 @@ def _extract_sidecar_hashes(path: str) -> set:
 
 
 class IntegrityCheckWorker(QThread):
-    """Computes the SHA256 of the FFS zip in a background thread."""
+    """Computes the SHA256 of the FFS zip in a background thread
+    (process_stages.integrity_hash)."""
     # 'qint64' — a plain int signal is 32-bit in C++ and overflows past 2 GB
     progress = Signal('qint64', 'qint64')   # (bytes_done, bytes_total)
     done     = Signal(str)                  # computed hex digest, '' on cancel/error
@@ -5741,79 +5185,20 @@ class IntegrityCheckWorker(QThread):
         self._zip_path = zip_path
 
     def run(self):
-        sha = hashlib.sha256()
-        try:
-            total = os.path.getsize(self._zip_path)
-            done_bytes = 0
-            last_emit = 0.0
-            with open(self._zip_path, 'rb') as f:
-                while True:
-                    if self.isInterruptionRequested():
-                        self.done.emit('')
-                        return
-                    chunk = f.read(8 * 1024 * 1024)
-                    if not chunk:
-                        break
-                    sha.update(chunk)
-                    done_bytes += len(chunk)
-                    now = time.monotonic()
-                    if now - last_emit >= 0.2:
-                        last_emit = now
-                        self.progress.emit(done_bytes, total)
-            self.done.emit(sha.hexdigest())
-        except OSError:
-            self.done.emit('')
+        self.done.emit(process_stages.integrity_hash(
+            self._zip_path, progress=self.progress.emit,
+            cancel_check=self.isInterruptionRequested))
 
 
 class EmbeddedMediaScanWorker(QThread):
-    """Drives app/embedded_media_scan.py's schema-agnostic sweep for
-    image/video content embedded in SQLite BLOB cells and plist NSData
-    values — see that module's own docstring and CLAUDE.md's "Embedded-
-    media sweep" Conventions entry for the full design.
-
-    Owns its own independent reader (a fresh CachedZipView per call,
-    never the GUI's shared self._zip_handle) — same standing convention
-    every other background worker in this file already follows
-    (KeywordSearchWorker, NestedArchiveWorker, HeaderScanWorker, ...).
-    A main-db candidate is written to a real temp file for the LIVE scan
-    (open_db_readonly needs a real path — SQLite's own engine, not this
-    project's code, follows a BLOB's overflow-page chain that way); the
-    DELETED-content scan works directly off the in-memory bytes, per
-    embedded_media_scan.py's own design.
-
-    **`processing_registry` skip/record — added 2026-09-23**, per direct
-    request ("is there a register that a file has been processed? so
-    that it is not redone?"). Every candidate already scanned under the
-    CURRENT embedded_media_scan.py logic version (db_utils.py's generic
-    processing_registry table, capability='embedded_media_scan' — see
-    that table's own CREATE TABLE comment for why this wasn't retrofitted
-    onto leveldb_search_index instead) is skipped outright rather than
-    re-read/re-scanned; a version bump (the module's own source changed)
-    makes every entry stale automatically, no manual invalidation needed
-    — the exact same staleness technique leveldb_decode_logic_version()
-    already established. Every candidate that DOES get scanned this run
-    — hit or not, including a genuine 0-hit result — is recorded via one
-    batched save_processing_registry_entries() call at the end, so a
-    clean file is never silently indistinguishable from "never checked"
-    (the same ambiguity leveldb_search_index already once had to be
-    fixed for — see that entry's own "zero-record folders" bug above).
-
-    **Known-noise skip list — added 2026-09-24**, per direct request
-    ("we are reviewing some big db and it can take a while to check
-    them but there are some db that either have no media file and are
-    unlikely to ever have any... [or] will never be of use... i would
-    like a list of sqlite db that are not worth looking at"). See
-    app/embedded_media_skip_list.py for the store itself; *skip_entries*
-    here is that list ALREADY LOADED by the caller (ProcessDialog, only
-    when its own "Skip databases/property lists on the known-noise list"
-    checkbox is checked) — `None` means the feature is off for this run,
-    never re-read from disk here. A skip-listed candidate is excluded
-    BEFORE the processing_registry check above, so its own count and
-    this one never double-count the same file.
-    """
+    """The embedded-media sweep (process_stages.embedded_media_sweep: the
+    design, the processing registry and the known-noise skip list are
+    described there and in app/embedded_media_scan.py) on a thread. Owns
+    its own archive reader, never the window's. *skip_entries* is the skip
+    list already loaded by the caller, None when it is off for this run."""
     discovery_done = Signal(int, int, int, int, int)   # (n_databases, n_plists, n_already_scanned, n_skip_listed, n_cache_records)
-    progress       = Signal(int, int, str, int, dict)  # (index, total, ui_path, file_size, counts)
-    finished_scan  = Signal(dict)               # summary dict, see run()'s own tail
+    progress       = Signal(int, int, str, int, object)  # (index, total, ui_path, file_size, counts)
+    finished_scan  = Signal(dict)               # summary dict (process_stages.embedded_media_sweep)
 
     def __init__(self, zip_path, case_dir, ui_metadata, header_type_overrides,
                  ffs_adapter, delta=None, scan_folders=None, skip_entries=None,
@@ -5827,272 +5212,30 @@ class EmbeddedMediaScanWorker(QThread):
         self._delta           = delta
         self._scan_folders    = scan_folders   # None = everywhere
         self._skip_entries    = skip_entries   # None = skip-list feature off
-        # Needed to canonicalize a candidate's own GUID → bundle id
-        # before checking it against skip-list entries, which may be
-        # stored in bundle-id-scoped form — see
-        # FfsAdapter.canonical_app_path()'s own docstring, added
-        # 2026-10-10 as a real fix (bundle-id-scoped entries never
-        # matched anything before this, since the raw candidate path
-        # never contains the bundle id, only the GUID).
+        # a candidate's GUID → bundle id before the skip-list check
+        # (FfsAdapter.canonical_app_path, 2026-10-10)
         self._guid_to_bundle  = guid_to_bundle or {}
         self._folder_map      = folder_map
 
-    def _build_jobs(self, z, candidates: list, scan_dir: str, scan_scope: str) -> list:
-        """embedded_media_scan.scan_job tuples, largest file first (so the
-        big databases don't end up running alone at the end). Each names
-        where its bytes are; the worker process reads them itself."""
-        needed = []
-        for kind, ui_path in candidates:
-            needed.append(ui_path)
-            if kind == 'sqlite':
-                needed.append(ui_path + '-wal')
-                needed.append(ui_path + '-journal')
-            elif kind == 'cache' and ui_path.endswith('_s'):
-                needed.append(ui_path[:-2] + '_0')   # its Content-Type is there
-        in_zip = {p: (off, size) for p, off, size in _resolve_file_candidates(
-            self._zip_path, needed, self._adapter, z=z, delta=self._delta)}
-
-        def source(ui_path):
-            loc = in_zip.get(ui_path)
-            if loc is not None:
-                return ('zip', self._zip_path, loc[0], loc[1])
-            # Not in the main zip: a file unpacked from a nested archive
-            # (including a database's -wal unpacked alongside it).
-            nested = self._unpacked.get(ui_path)
-            if nested is not None:
-                return ('nested', nested[0], nested[1])
-            return None
-
-        jobs = []
-        for kind, ui_path in candidates:
-            wal = source(ui_path + '-wal') if kind == 'sqlite' else None
-            journal = source(ui_path + '-journal') if kind == 'sqlite' else None
-            partner = (source(ui_path[:-2] + '_0')
-                       if kind == 'cache' and ui_path.endswith('_s') else None)
-            jobs.append((kind, ui_path, scan_dir, scan_scope, source(ui_path), wal, partner, journal))
-        jobs.sort(key=lambda j: -(self._ui_metadata.get(j[1], {}).get('size') or 0))
-        return jobs
-
-    def _run_jobs(self, jobs: list):
-        """Yield (ui_path, rows | None) as jobs finish, from a pool of
-        _EMBEDDED_MEDIA_PROCESSES worker processes (see
-        embedded_media_scan.scan_job for why processes, not threads). On
-        cancel, queued jobs are dropped and running ones stopped. Runs the
-        jobs one at a time on this thread if a pool can't be started."""
-        import embedded_media_scan as ems
-        pool = None
-        if _EMBEDDED_MEDIA_PROCESSES > 1 and len(jobs) > 1:
-            try:
-                import multiprocessing as mp
-                from concurrent.futures import ProcessPoolExecutor
-                pool = ProcessPoolExecutor(_EMBEDDED_MEDIA_PROCESSES,
-                                           mp_context=mp.get_context('spawn'))
-            except Exception as exc:
-                startup_log.message('WARNING', f'embedded media: no process pool ({exc}); '
-                                    'scanning on one thread')
-                pool = None
-        if pool is None:
-            for job in jobs:
-                if self.isInterruptionRequested():
-                    return
-                yield ems.scan_job(job)
-            return
-        from concurrent.futures import as_completed
-        cancelled = False
-        try:
-            futures = {pool.submit(ems.scan_job, job): job for job in jobs}
-            for fut in as_completed(futures):
-                if self.isInterruptionRequested():
-                    cancelled = True
-                    break
-                try:
-                    yield fut.result()
-                except Exception as exc:
-                    # e.g. a worker process died: not recorded, retried next run
-                    startup_log.message('WARNING', f'embedded media: {futures[fut][1]} '
-                                        f'not scanned ({exc})')
-                    yield futures[fut][1], None, None
-        finally:
-            # the list is taken first: shutdown sets pool._processes to None
-            procs = list((getattr(pool, '_processes', None) or {}).values())
-            pool.shutdown(wait=False, cancel_futures=True)
-            if cancelled:
-                for proc in procs:
-                    try:
-                        proc.terminate()
-                    except Exception:
-                        pass
-
     def run(self):
-        import embedded_media_scan as ems
-
-        z = _build_cached_zip_view(self._zip_path, self._case_dir)
-        if z is None:
-            self.finished_scan.emit({'error': 'Local .zcd cache not available'})
-            return
-        self._unpacked = nested_archive.unpacked_file_index(self._case_dir)
-
-        excludes = ()
-        if self._scan_folders is not None:
-            excludes = (tuple(self._adapter.scan_excludes())
-                       + tuple(self._adapter.embedded_media_excludes()))
-        # Unpacked files are normally in _ui_metadata already (the GUI adds
-        # them when unpacking finishes); add any that aren't, so the sweep
-        # never depends on that ordering.
-        meta = self._ui_metadata
-        missing = [v for v in self._unpacked if v not in meta]
-        if missing:
-            meta = dict(meta)
-            for v in missing:
-                meta[v] = {'size': 0}
-        sqlite_paths, plist_paths = ems.enumerate_candidates(
-            meta, self._overrides, self._scan_folders, excludes)
-        # Chromium Simple Cache records from any app (embedded_media_scan.
-        # is_simple_cache_record), same scope as databases/plists.
-        cache_paths = ems.enumerate_cache_records(meta, self._scan_folders, excludes)
-        n_databases, n_plists = len(sqlite_paths), len(plist_paths)
-
-        n_skip_listed = 0
-        if self._skip_entries:
-            before = len(sqlite_paths) + len(plist_paths)
-            skip_check = lambda p: embedded_media_skip_list.matches(
-                self._adapter.canonical_app_path(
-                    p, self._guid_to_bundle, self._folder_map),
-                self._skip_entries)
-            sqlite_paths = [p for p in sqlite_paths if not skip_check(p)]
-            plist_paths = [p for p in plist_paths if not skip_check(p)]
-            before_cache = len(cache_paths)
-            cache_paths = [p for p in cache_paths if not skip_check(p)]
-            n_skip_listed = (before - (len(sqlite_paths) + len(plist_paths))
-                             + before_cache - len(cache_paths))
-
-        current_version = ems.scan_logic_version()
-        already_scanned: set[str] = set()
-        if self._case_dir:
-            try:
-                with closing(_open_cache_db(self._case_dir)) as db:
-                    already_scanned = processed_ui_paths(
-                        db, 'embedded_media_scan', current_version)
-            except Exception:
-                already_scanned = set()
-
-        self.discovery_done.emit(n_databases, n_plists,
-                                 len(already_scanned), n_skip_listed, len(cache_paths))
-
-        scan_dir = os.path.join(self._case_dir, 'embedded_media')
-        os.makedirs(scan_dir, exist_ok=True)
-        scan_scope = 'app_user_accessible' if self._scan_folders is not None else 'everywhere'
-
-        counts = {'live_pictures': 0, 'live_videos': 0,
-                 'recovered_pictures': 0, 'recovered_videos': 0}
-        all_candidates = [('plist', p) for p in plist_paths if p not in already_scanned] + \
-                        [('sqlite', p) for p in sqlite_paths if p not in already_scanned] + \
-                        [('cache', p) for p in cache_paths if p not in already_scanned]
-        total = len(all_candidates)
-        jobs = self._build_jobs(z, all_candidates, scan_dir, scan_scope)
-        self.progress.emit(0, total, '', 0, dict(counts))
-
-        n_hits = 0
-        pending_rows: list[dict] = []
-        # each database's carved tables, kept for the Database tab (and
-        # anything else asking sqlite_recovery for them): carved once here
-        pending_carved: list = []
-        pending_registry: list[tuple[str, str, int]] = []
-        last_save = time.monotonic()
-
-        def _save():
-            # Hits before the registry: after a crash between the two, the
-            # file is just scanned again (hits are INSERT OR IGNORE).
-            if not self._case_dir:
-                return
-            if pending_rows or pending_registry:
-                try:
-                    with closing(_open_results_db(self._case_dir)) as db:
-                        # every file scanned now: its old hits are replaced
-                        replace_embedded_media_hits(
-                            db, [p for p, _v, _n in pending_registry], pending_rows)
-                        sources = [(r['source_ui_path'], r.get('source_url'),
-                                    r.get('content_type_hint'))
-                                   for r in pending_rows if r.get('source_kind') == 'cache']
-                        if sources:
-                            save_cache_record_sources(db, sources)
-                except Exception:
-                    pass
-            if pending_carved:
-                try:
-                    import sqlite_recovery
-                    # already encoded in the worker process (scan_job)
-                    sqlite_recovery.cache_put_encoded(self._case_dir, pending_carved)
-                except Exception as exc:
-                    startup_log.message('WARNING', f'embedded media: carved records not kept ({exc})')
-            if pending_registry:
-                try:
-                    with closing(_open_cache_db(self._case_dir)) as db:
-                        save_processing_registry_entries(
-                            db, 'embedded_media_scan', pending_registry)
-                except Exception:
-                    pass
-            pending_rows.clear()
-            pending_registry.clear()
-            pending_carved.clear()
-
-        done = 0
-        for ui_path, new_rows, kept in self._run_jobs(jobs):
-            done += 1
-            if kept:
-                pending_carved.extend(kept)
-            if new_rows is not None:
-                # None = the file couldn't be read: not recorded, so the
-                # next run retries it rather than skipping it for good.
-                pending_rows.extend(new_rows)
-                pending_registry.append((ui_path, current_version, len(new_rows)))
-                n_hits += len(new_rows)
-                for hit_row in new_rows:
-                    bucket = ('recovered' if hit_row['recovered'] else 'live') + '_' + \
-                            ('pictures' if hit_row['media_kind'] == 'image' else 'videos')
-                    counts[bucket] += 1
-            # The size tells the examiner "this one's just big" (direct
-            # request, 2026-09-23). With several processes this names the
-            # file just finished, not one still running.
-            self.progress.emit(done, total, ui_path,
-                               self._ui_metadata.get(ui_path, {}).get('size', 0), dict(counts))
-            # Saved as it goes, so a crash or kill keeps what is done.
-            if len(pending_registry) >= 200 or time.monotonic() - last_save > 15:
-                _save()
-                last_save = time.monotonic()
-        _save()
-
-        self.progress.emit(total, total, '', 0, dict(counts))
-
-        self.finished_scan.emit({
-            'total_files': total, 'total_hits': n_hits,
-            'already_scanned': len(already_scanned),
-            'skip_listed': n_skip_listed, **counts,
-        })
+        self.finished_scan.emit(process_stages.embedded_media_sweep(
+            self._zip_path, self._case_dir, self._ui_metadata, self._overrides, self._adapter,
+            delta=self._delta, scan_folders=self._scan_folders,
+            skip_entries=self._skip_entries, guid_to_bundle=self._guid_to_bundle,
+            folder_map=self._folder_map, discovery=self.discovery_done.emit,
+            progress=self.progress.emit, cancel_check=self.isInterruptionRequested))
 
 
 class MediaMetadataScanWorker(QThread):
-    """Drives app/media_metadata_scan.py's EXIF/video-container metadata
-    pass — added 2026-10-11, direct request: "i kind of think i should
-    just do a media pass after the header check via type i.e.
-    pic[t]ure, png and video[,] get all the exif and add it as
-    ad[d]itional columns in the browser." Runs as the LAST stage in
-    ProcessDialog's own operation chain (after header scan, nested-
-    archive extraction, and the embedded-media sweep — "it should be
-    done as part of the process like the header review," and reading
-    nested/embedded content needs those two to have already run this
-    session or a past one).
-
-    *zip_candidates* — [(ui_path, data_offset, file_size, ext)] from the
-    main FFS zip (see _collect_media_metadata_candidates — scoped to
-    scan_folders()/scan_excludes(), direct correction: "we are only
-    doing this in the [folders] that are marked as place to include").
-    *local_candidates* — [(ui_path, bytes_or_local_path, ext)] for
-    nested-archive entries and embedded-media hits (see
-    FastZipBrowser._collect_local_media_metadata_candidates) — "for the
-    zips and embe[d]ded," direct request, same session."""
+    """EXIF/video-container metadata (process_stages.media_metadata) on a
+    thread: the main archive's pictures and videos in scan_folders()
+    (_collect_media_metadata_candidates), plus *local_candidates*
+    [(ui_path, source, ext)] for unpacked and embedded files (None: read
+    from the case folder on this thread,
+    process_stages.local_media_metadata_candidates). *header_type_overrides*
+    None: read on this thread."""
     progress = Signal(int)   # remaining count (combined, both sources)
-    done     = Signal(dict)  # {ui_path: {field: value, ...}}, already saved
+    done     = Signal(object)  # {ui_path: {field: value, ...}}, already saved
 
     def __init__(self, zip_path, case_dir, ui_metadata, ffs_adapter,
                  header_type_overrides, local_candidates, delta=None, run_type=None):
@@ -6107,73 +5250,21 @@ class MediaMetadataScanWorker(QThread):
         self._run_type = run_type    # run_log entry; ProcessDialog's next open reads it
 
     def run(self):
-        run_id = None
-        if self._run_type and self._case_dir:
-            try:
-                with closing(_open_results_db(self._case_dir)) as db:
-                    run_id = start_run_log(db, self._run_type,
-                                           parser_version=media_metadata_scan.STAGE_RULE)
-            except Exception:
-                pass
-        results = self._scan()
-        if run_id is not None and not self.isInterruptionRequested():
-            try:
-                with closing(_open_results_db(self._case_dir)) as db:
-                    complete_run_log(db, run_id, processed=len(results), output_rows=len(results))
-            except Exception:
-                pass
-        self.done.emit(results)
-
-    def _scan(self) -> dict:
-        # Finding the candidates (a pass over every entry) and saving the
-        # results happen here, not on the GUI thread (2026-11-01).
-        infos = _cd_cache_load(self._zip_path, self._case_dir) if self._case_dir else None
-        z = CachedZipView(self._zip_path, infos) if infos is not None else None
-        zip_candidates = _collect_media_metadata_candidates(
-            self._zip_path, _copy_metadata(self._ui_metadata), self._adapter,
-            self._overrides, z=z, delta=self._delta)
-        total = len(zip_candidates) + len(self._local_candidates)
-        if total == 0:
-            return {}
-        self.progress.emit(total)
-        # On worker processes (media_metadata_scan.scan_all says why).
-        results = media_metadata_scan.scan_all(
-            self._zip_path, zip_candidates, self._local_candidates,
-            progress_cb=self.progress.emit,
-            cancel_check=self.isInterruptionRequested)
-        if results and self._case_dir:
-            try:
-                with closing(_open_cache_db(self._case_dir)) as cache_db:
-                    save_media_metadata(cache_db, results)
-            except Exception:
-                pass
-        return results
+        self.done.emit(process_stages.media_metadata(
+            self._zip_path, self._case_dir, self._ui_metadata, self._adapter,
+            self._overrides, self._local_candidates, delta=self._delta,
+            run_type=self._run_type, progress=self.progress.emit,
+            cancel_check=self.isInterruptionRequested))
 
 
 class DuplicateDetectionWorker(QThread):
-    """Drives app/duplicate_scan.py's size+CRC32+MD5 duplicate detection —
-    added 2026-10-16, direct request: "i want to use the size and crc and
-    then md5 check to confirm. hopefully only do the md5 for the
-    duplicates will make it not too long." Runs as the new LAST stage in
-    ProcessDialog's own operation chain (after media metadata) — it has no
-    dependency on any other stage's output, so it was simplest to append
-    rather than interleave.
-
-    *candidates* — [(ui_path, physical_path, zinfo, inode, devid)] from
-    _collect_duplicate_candidates, built fresh right before this starts
-    (same reason MediaMetadataScanWorker's own candidates are rebuilt
-    fresh each run rather than cached from dialog-open time).
-
-    *inode_trusted* — FfsAdapter.inode_trusted for this archive; when
-    True, duplicate_scan.py skips hashing files already proven identical
-    by (inode, devid) — added same day, direct follow-up: "if we already
-    know it has the same inode can we not shortcut the check[?] do not
-    bother with the md5" (confirmed a 97% reduction in actual file reads
-    on a real archive)."""
+    """Duplicate detection (process_stages.duplicates: size+CRC32, MD5 to
+    confirm, A-69–A-71) on a thread. *confirm_group*: duplicate_scan's,
+    None reads every group."""
     progress = Signal(int, int)    # done, total (total = real candidates only, after the free size+CRC32 filter AND the inode shortcut)
     collected = Signal(int)        # number of files considered, once found
     skipped  = Signal(str)         # reason the stage could not run at all
-    done     = Signal(dict, bool)  # {ui_path: {'md5':, 'size':, 'group_size':}} (already saved), complete
+    done     = Signal(object, bool)  # {ui_path: {'md5':, 'size':, 'group_size':}} (already saved), complete
 
     def __init__(self, zip_path, case_dir, ui_metadata, ffs_adapter, run_type,
                  confirm_group=None):
@@ -6183,104 +5274,27 @@ class DuplicateDetectionWorker(QThread):
         self._ui_metadata = ui_metadata
         self._adapter = ffs_adapter
         self._run_type = run_type
-        # duplicate_scan.find_duplicate_groups' confirm_group: None reads
-        # every group; else only the groups it accepts (the rest possible)
         self._confirm_group = confirm_group
+        self.n_groups = 0
 
     def run(self):
-        # Candidates (on IOS17 a 2.7 s pass over every entry, plus reading
-        # the archive index), the save and the run log all happen here,
-        # not on the GUI thread (2026-11-01). The run log is started now,
-        # so it records how long the stage took.
-        infos = _cd_cache_load(self._zip_path, self._case_dir) if self._case_dir else None
-        if infos is None:
-            # No raw-zipfile fallback on the main archive (Conventions):
-            # honestly skipped instead.
-            self.skipped.emit("local archive cache not available")
+        try:
+            results, complete, self.n_groups = process_stages.duplicates(
+                self._zip_path, self._case_dir, self._ui_metadata, self._adapter,
+                run_type=self._run_type, confirm_group=self._confirm_group,
+                collected=self.collected.emit, progress=self.progress.emit,
+                cancel_check=self.isInterruptionRequested)
+        except process_stages.StageSkipped as exc:
+            self.skipped.emit(str(exc))
             return
-        run_id = None
-        try:
-            with closing(_open_results_db(self._case_dir)) as results_db:
-                run_id = start_run_log(results_db, self._run_type)
-        except Exception:
-            pass
-        z = CachedZipView(self._zip_path, infos)
-        candidates = _collect_duplicate_candidates(self._adapter, _copy_metadata(self._ui_metadata), z)
-        # Files unpacked from nested archives join the same grouping (A-74).
-        candidates += nested_archive.unpacked_duplicate_candidates(self._case_dir)
-        self.collected.emit(len(candidates))
-        results = {}
-        if not self.isInterruptionRequested():      # not cancelled while listing
-            results = duplicate_scan.find_duplicate_groups(
-                self._zip_path, candidates, inode_trusted=self._adapter.inode_trusted,
-                progress_cb=lambda done, total: self.progress.emit(done, total),
-                cancel_check=self.isInterruptionRequested,
-                processes=_DISK_PROCESSES,
-                confirm_group=self._confirm_group)
-        complete = not self.isInterruptionRequested()
-        n_groups = len({v['md5'] for v in results.values() if not duplicate_scan.is_possible(v['md5'])})
-        n_possible = len({v['md5'] for v in results.values() if duplicate_scan.is_possible(v['md5'])})
-        # A cancelled run keeps the earlier results: save_duplicate_files
-        # replaces the whole table, and before 2026-11-20 a cancel replaced
-        # a full earlier run with the few groups confirmed so far.
-        if complete:
-            try:
-                with closing(_open_cache_db(self._case_dir)) as cache_db:
-                    save_duplicate_files(cache_db, results)
-            except Exception:
-                pass
-        try:
-            with closing(_open_results_db(self._case_dir)) as results_db:
-                if run_id is None:
-                    run_id = start_run_log(results_db, self._run_type)
-                if complete:
-                    notes, saved = f"{n_groups} group(s)", len(results)
-                    if n_possible:
-                        notes += (f"; {n_possible} possible group(s) (same size + CRC32) not read: "
-                                  "no picture or video in them")
-                else:
-                    notes, saved = "cancelled before finishing; nothing saved", 0
-                results_db.execute('UPDATE run_log SET total=?, notes=? WHERE id=?',
-                                   (saved, notes, run_id))
-                complete_run_log(results_db, run_id, processed=saved, output_rows=saved)
-                if not complete:
-                    results_db.execute(
-                        'UPDATE run_log SET complete=0 WHERE id=?', (run_id,))
-                    results_db.commit()
-        except Exception:
-            pass
         self.done.emit(results, complete)
 
 
-_LEVELDB_ROWS_VERSION_KEY = 'leveldb_search_index_rows_version'
-
-
-def _leveldb_index_rows_version(db) -> str | None:
-    """The decode-logic version leveldb_search_index's rows were built
-    under. Before 2026-11-05 there was one marker, written only after a
-    full pass; a case from then has only that one."""
-    raw = (load_blob(db, _LEVELDB_ROWS_VERSION_KEY, '1')
-           or load_blob(db, 'leveldb_search_index_version', '1'))
-    return raw.decode() if raw is not None else None
-
-
 class LevelDbIndexWorker(QThread):
-    """Decodes LevelDB/IndexedDB folders for Keyword Search and saves the
-    rows to casecache.db's leveldb_search_index (the Process Case stage).
-    Each job comes from LevelDbViewerMixin.plan_leveldb_search_index, made
-    on the GUI thread; this thread reads the files and, from
-    _POOL_MIN_JOBS folders, sends the decode to worker processes
-    (_run_on_pool, leveldb_index_job; F-167), else decodes them here
-    (leveldb_viewer.run_leveldb_search_index). Until 2026-11-05 all of it
-    ran on the GUI thread between frames, and one large folder froze the
-    window for as long as it took (Android 15 CTF25: 3.8 s).
-
-    A folder that cannot be read in full is reported and gets no rows, so
-    it stays "not indexed" (_leveldb_search_coverage) and is tried again
-    on the next run, instead of being saved as indexed with no records.
-
-    Rows already in the table from another decode-logic version are
-    cleared first, so the table never mixes versions."""
+    """Decodes planned LevelDB/IndexedDB folders for Keyword Search and
+    saves their rows (process_stages.leveldb_index) on a thread. Each job
+    comes from LevelDbViewerMixin.plan_leveldb_search_index, made on the
+    GUI thread."""
     progress       = Signal(int, int)    # (folders done, total)
     finished_index = Signal(list, bool)  # ([(ui_path, reason)] not indexed, cancelled)
 
@@ -6293,148 +5307,15 @@ class LevelDbIndexWorker(QThread):
         self._failed = list(failed or [])     # folders that failed while planning
         self._cancel_check = cancel_check
 
-    def run(self):
-        from db_utils import save_leveldb_search_records, clear_leveldb_search_index
-        from leveldb_viewer import run_leveldb_search_index, LevelDbIndexError
-        failed, cancelled = self._failed, False
-        total = len(self._jobs)
-        try:
-            db = _open_cache_db(self._case_dir)
-        except Exception as exc:
-            failed += [(j['ui_path'], f"case cache could not be opened ({exc})")
-                       for j in self._jobs]
-            self.finished_index.emit(failed, False)
-            return
-        with closing(db):
-            if _leveldb_index_rows_version(db) != self._version:
-                clear_leveldb_search_index(db)
-            save_blob(db, _LEVELDB_ROWS_VERSION_KEY, '1', self._version.encode())
-            pool = self._start_pool()
-            if pool is not None:
-                cancelled = self._run_on_pool(pool, db, failed)
-            else:
-                for i, job in enumerate(self._jobs):
-                    if self._stopping():
-                        cancelled = True
-                        break
-                    try:
-                        rows = run_leveldb_search_index(job)
-                        save_leveldb_search_records(db, job['ui_path'], rows)
-                    except Exception as exc:
-                        reason = (str(exc) if isinstance(exc, LevelDbIndexError)
-                                  else f"{type(exc).__name__}: {exc}")
-                        self._fail(failed, job, reason)
-                    self.progress.emit(i + 1, total)
-        self.finished_index.emit(failed, cancelled)
-
-    # Fewer folders than this: decode on this thread (starting the worker
-    # processes, about a second, costs more than it saves).
-    _POOL_MIN_JOBS = 8
-
     def _stopping(self) -> bool:
         return self.isInterruptionRequested() or bool(
             self._cancel_check and self._cancel_check())
 
-    @staticmethod
-    def _fail(failed: list, job: dict, reason: str) -> None:
-        failed.append((job['ui_path'], reason))
-        startup_log.message('WARNING', f"LevelDB index: {job['ui_path']} not indexed ({reason})")
-
-    def _start_pool(self):
-        """A pool of _LEVELDB_INDEX_PROCESSES worker processes, or None
-        (decode on this thread): one process, few folders, or no pool."""
-        if _LEVELDB_INDEX_PROCESSES <= 1 or len(self._jobs) < self._POOL_MIN_JOBS:
-            return None
-        try:
-            import multiprocessing as mp
-            from concurrent.futures import ProcessPoolExecutor
-            return ProcessPoolExecutor(_LEVELDB_INDEX_PROCESSES,
-                                       mp_context=mp.get_context('spawn'))
-        except Exception as exc:
-            startup_log.message('WARNING', f'LevelDB index: no process pool ({exc}); '
-                                           'decoding on this thread')
-            return None
-
-    def _run_on_pool(self, pool, db, failed: list) -> bool:
-        """The decode on worker processes (leveldb_index_job, F-167), the
-        biggest folder first; this thread copies each folder's files out of
-        the archive (on its threads, as before), sends the decode, and saves
-        each folder's rows as they come back, so a cancelled run keeps what
-        it finished. A job whose worker process failed is decoded here,
-        never dropped. Returns True when cancelled."""
-        from concurrent.futures import FIRST_COMPLETED, wait
-        from db_utils import save_leveldb_search_records
-        from leveldb_viewer import _parallel_extract, run_leveldb_search_index, LevelDbIndexError
-        import leveldb_index_job
-        total = len(self._jobs)
-        done = 0
-        pending: dict = {}
-        cancelled = False
-
-        def finish(job, outcome):
-            nonlocal done
-            status, value = outcome
-            if status == 'ok':
-                try:
-                    save_leveldb_search_records(db, job['ui_path'], value)
-                except Exception as exc:
-                    self._fail(failed, job, f"{type(exc).__name__}: {exc}")
-            else:
-                self._fail(failed, job, value)
-            done += 1
-            self.progress.emit(done, total)
-
-        def collect(timeout):
-            if not pending:
-                return
-            finished, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
-            for fut in finished:
-                job = pending.pop(fut)
-                try:
-                    outcome = fut.result()
-                except Exception as exc:     # the process itself failed
-                    startup_log.message('WARNING', f"LevelDB index: a worker failed ({exc}); "
-                                                   f"decoding {job['ui_path']} here")
-                    try:
-                        outcome = 'ok', run_leveldb_search_index(job)
-                    except Exception as exc2:
-                        outcome = 'error', (str(exc2) if isinstance(exc2, LevelDbIndexError)
-                                            else f"{type(exc2).__name__}: {exc2}")
-                finish(job, outcome)
-
-        try:
-            jobs = sorted(self._jobs, key=leveldb_index_job.job_bytes, reverse=True)
-            for job in jobs:
-                if self._stopping():
-                    cancelled = True
-                    return True
-                errors = job['errors'] + _parallel_extract(job['to_fetch'])
-                if errors:
-                    more = f" (and {len(errors) - 3} more)" if len(errors) > 3 else ""
-                    finish(job, ('error', "; ".join(errors[:3]) + more))
-                else:
-                    # Nothing left to fetch: no archive entry goes to a process.
-                    sent = dict(job, to_fetch=[], errors=[])
-                    pending[pool.submit(leveldb_index_job.index_job, sent)] = sent
-                collect(0)
-            while pending:
-                if self._stopping():
-                    cancelled = True
-                    return True
-                collect(0.25)
-            return False
-        finally:
-            # Taken before shutdown, which sets pool._processes to None: read
-            # after it, there was nothing to end, and a cancelled run's
-            # workers were left running (alive after the window closed).
-            procs = list((getattr(pool, '_processes', None) or {}).values())
-            pool.shutdown(wait=False, cancel_futures=True)
-            if cancelled:
-                for proc in procs:
-                    try:
-                        proc.terminate()
-                    except Exception:
-                        pass
+    def run(self):
+        failed, cancelled = process_stages.leveldb_index(
+            self._case_dir, self._jobs, self._version, failed=self._failed,
+            progress=self.progress.emit, cancel_check=self._stopping)
+        self.finished_index.emit(failed, cancelled)
 
 
 class SingleFileEmbeddedMediaWorker(QThread):
@@ -7206,43 +6087,17 @@ class FilterSortPresetDialog(QDialog):
         }
 
 
-def _gzip_archive_types(case_dir: str) -> dict[str, str]:
-    """{archive ui_path: '<type> — gzip'} for every single-entry archive
-    unpacked from gzip (not a stored ZIP), from casecache.db and the
-    unpacked files' first bytes. Qt-free, for the background pool."""
-    out_dir = os.path.join(case_dir, 'nested_archives')
-    gzip_types: dict[str, str] = {}
-    with closing(_open_cache_db(case_dir)) as db:
-        for rec in load_nested_archives(db):
-            if rec['entry_count'] != 1:
-                continue
-            stored_path = os.path.join(out_dir, rec['stored_filename'])
-            try:
-                with open(stored_path, 'rb') as f:
-                    magic = f.read(2)
-            except OSError:
-                continue
-            if magic == b'PK':
-                continue  # stored ZIP, not a gzip extract
-            entries = load_nested_archive_entries(db, rec['ui_path'])
-            if entries:
-                ft = entries[0].get('file_type') or 'Other'
-                if ft != 'Other':
-                    gzip_types[rec['ui_path']] = f"{ft} — gzip"
-    return gzip_types
-
-
 class ProcessDialog(QDialog):
     """Lets the user view header-scan history and re-run the file header scan."""
-    header_scan_done       = Signal(dict)
+    header_scan_done       = Signal(object)
     header_scan_tier_done  = Signal(int)   # emitted ONLY for an actual tier upgrade run — see _on_header_done
     header_types_cleared   = Signal()   # emitted before a rescan so the main window can reset
     nested_extraction_done = Signal()   # emitted after NestedArchiveWorker finishes
     embedded_media_scan_done = Signal()   # emitted after EmbeddedMediaScanWorker finishes
-    media_metadata_scan_done = Signal(dict)   # MediaMetadataScanWorker's saved results
+    media_metadata_scan_done = Signal(object)   # MediaMetadataScanWorker's saved results
     leveldb_indexing_started = Signal()   # emitted right before the LevelDB indexing stage starts
     leveldb_indexing_done    = Signal()   # emitted once it finishes (or is skipped as "nothing to do")
-    duplicate_detection_done = Signal(dict)   # DuplicateDetectionWorker's saved results
+    duplicate_detection_done = Signal(object)   # DuplicateDetectionWorker's saved results
 
     _RUN_TYPE           = 'header_scan'
     _RUN_TYPE_INTEGRITY = 'integrity_check'
@@ -7254,7 +6109,6 @@ class ProcessDialog(QDialog):
                  auto_archive_selection=False,
                  preselect_tier1=False, preselect_embedded_media=False,
                  is_android=False, guid_to_bundle=None, folder_map=None,
-                 local_media_metadata_candidates_fn=None,
                  leveldb_coverage_fn=None, leveldb_index_fn=None,
                  tier_counts=None, request_tier3_count_fn=None,
                  load_jobs_running_fn=None, parent=None):
@@ -7282,18 +6136,6 @@ class ProcessDialog(QDialog):
         self._leveldb_coverage_fn = leveldb_coverage_fn
         self._leveldb_index_fn = leveldb_index_fn
         self._leveldb_indexing_active = False
-        # Callable (not a plain list) — [(ui_path, bytes_or_local_path,
-        # ext)] for nested-archive/embedded-media files needs to be
-        # computed FRESH right before the media-metadata stage actually
-        # starts, not once at dialog-open time: THIS SAME run may have
-        # just found new embedded-media hits a moment earlier (the
-        # previous stage in this exact chain), and a list captured
-        # before that would miss them. FastZipBrowser (the only place
-        # that owns _nested_archive_map/_embedded_media_containers) is
-        # the only one that can build this, so it hands over a callable
-        # rather than a value — see MediaMetadataScanWorker's own
-        # docstring and _start_media_metadata_scan below.
-        self._local_media_metadata_candidates_fn = local_media_metadata_candidates_fn
         self._media_metadata_worker: MediaMetadataScanWorker | None = None
         # Needed to canonicalize a candidate's GUID → bundle id before
         # checking it against embedded_media_skip_list.py's own entries
@@ -7876,46 +6718,29 @@ class ProcessDialog(QDialog):
         except Exception:
             return False
 
+    _STAGE_NAMES = {process_stages.STAGE_LEVELDB: 'LevelDB indexing',
+                    process_stages.STAGE_MEDIA_METADATA: 'EXIF/video metadata',
+                    process_stages.STAGE_DUPLICATES: 'duplicates',
+                    process_stages.STAGE_EMBEDDED_MEDIA: 'embedded media'}
+
+    def _stage_checkbox(self, stage: str):
+        """The checkbox of a process_stages stage key."""
+        return {process_stages.STAGE_LEVELDB: self._chk_leveldb,
+                process_stages.STAGE_MEDIA_METADATA: self._chk_media_metadata,
+                process_stages.STAGE_DUPLICATES: self._chk_dedup,
+                process_stages.STAGE_EMBEDDED_MEDIA: self._chk_embedded_media}[stage]
+
     def _leveldb_index_on_record(self) -> bool:
-        """True when the last LevelDB indexing pass finished (its version
-        marker is written only then) under the current decode logic."""
-        if not self._case_dir:
-            return False
-        try:
-            from leveldb_viewer import leveldb_decode_logic_version
-            with closing(_open_cache_db(self._case_dir)) as db:
-                marker = load_blob(db, 'leveldb_search_index_version', '1')
-            return marker is not None and marker.decode() == leveldb_decode_logic_version()
-        except Exception:
-            return False
+        """process_stages.leveldb_index_on_record for this case."""
+        return process_stages.leveldb_index_on_record(self._case_dir)
 
     def _media_metadata_on_record(self) -> bool:
-        """True when a complete EXIF/video-metadata run under the current
-        'taken' rule (media_metadata_scan.TAKEN_RULE) is logged. A run
-        under the old rule, or a case processed before runs were logged,
-        stored the wrong EXIF time as 'taken' for some photos and no
-        offset, so it counts as not done and the stage is offered again."""
-        if not self._case_dir:
-            return False
-        try:
-            with closing(_open_results_db(self._case_dir)) as db:
-                run = load_last_run(db, self._RUN_TYPE_MEDIA_METADATA)
-            return (run is not None and bool(run['complete'])
-                    and (run['parser_version'] or 0) >= media_metadata_scan.STAGE_RULE)
-        except Exception:
-            return False
+        """process_stages.media_metadata_on_record for this case."""
+        return process_stages.media_metadata_on_record(self._case_dir)
 
     def _embedded_media_on_record(self) -> bool:
-        """True when this case has had an embedded-media sweep (files are
-        recorded as scanned as it goes)."""
-        if not self._case_dir:
-            return False
-        try:
-            with closing(_open_cache_db(self._case_dir)) as db:
-                return db.execute("SELECT 1 FROM processing_registry WHERE "
-                                  "capability='embedded_media_scan' LIMIT 1").fetchone() is not None
-        except Exception:
-            return False
+        """process_stages.embedded_media_on_record for this case."""
+        return process_stages.embedded_media_on_record(self._case_dir)
 
     def _load_last_dedup_run(self) -> dict | None:
         if not self._case_dir:
@@ -8559,9 +7384,7 @@ class ProcessDialog(QDialog):
 
         if self._case_dir:
             try:
-                with closing(_open_cache_db(self._case_dir)) as cache_db:
-                    if results:
-                        save_header_types(cache_db, results)
+                # the types were saved by the worker (_save_header_types_now)
                 if self._run_id is not None and not cancelled:
                     with closing(_open_results_db(self._case_dir)) as results_db:
                         copies = getattr(self._scan_worker, 'copies_read_once', 0)
@@ -8604,14 +7427,10 @@ class ProcessDialog(QDialog):
         self.header_scan_done.emit(results)
         if not cancelled and self._pending_upgrade_tier > 0:
             self.header_scan_tier_done.emit(self._pending_upgrade_tier)
-            # More files may now be typed picture/video or database/plist:
-            # stages done before on this case that go by type run again for
-            # this run (owner request, 2026-11-01). Duplicates and LevelDB
-            # don't go by these types.
-            if self._media_metadata_on_record():
-                self._chk_media_metadata.setChecked(True)
-            if self._embedded_media_on_record():
-                self._chk_embedded_media.setChecked(True)
+            # stages done before that go by type run again
+            # (process_stages.due_after_header_upgrade)
+            for stage in process_stages.due_after_header_upgrade(self._case_dir):
+                self._stage_checkbox(stage).setChecked(True)
 
         # A skipped header scan still goes on to extraction; only "Stop all
         # stages" ends the run (via _continue_after_nested's check below).
@@ -8840,16 +7659,10 @@ class ProcessDialog(QDialog):
         if new:
             self._unpacked_check_line = self._unpacked_header_check_summary()
             msg += " " + self._unpacked_check_line
-            # Newly unpacked files are in nothing done before (owner
-            # request, 2026-11-01): LevelDB indexing, EXIF and duplicates
-            # run again for this run, and the embedded-media sweep too if
-            # this case has had one (it scans only files it hasn't seen).
-            # They come after this stage, so this run covers the new files.
-            redo = [('LevelDB indexing', self._chk_leveldb),
-                    ('EXIF/video metadata', self._chk_media_metadata),
-                    ('duplicates', self._chk_dedup)]
-            if self._embedded_media_on_record():
-                redo.append(('embedded media', self._chk_embedded_media))
+            # Newly unpacked files are in nothing done before: the stages
+            # after this one run again (process_stages.due_after_unpacking).
+            redo = [(self._STAGE_NAMES[st], self._stage_checkbox(st))
+                    for st in process_stages.due_after_unpacking(self._case_dir)]
             ticked = [name for name, chk in redo if not chk.isChecked()]
             for _name, chk in redo:
                 chk.setChecked(True)
@@ -9040,7 +7853,7 @@ class ProcessDialog(QDialog):
         self._status_label.setText("Finding databases and property lists to scan…")
         self._embedded_media_worker = EmbeddedMediaScanWorker(
             self._zip_path, self._case_dir, self._ui_metadata,
-            self._header_type_overrides_snapshot(), self._adapter,
+            None, self._adapter,     # header types read on the worker
             self._delta, scan_folders, skip_entries,
             self._guid_to_bundle, self._folder_map,
         )
@@ -9050,27 +7863,10 @@ class ProcessDialog(QDialog):
         self._embedded_media_worker.start()
 
     def _header_type_overrides_snapshot(self) -> dict:
-        """The candidate enumeration needs the SAME header-scan-derived
-        type overrides the file browser's own Type column uses (see
-        embedded_media_scan.classify_scan_candidate), read fresh from
-        casecache.db rather than threaded through from the GUI — this
-        dialog may itself have just run/upgraded a header scan moments
-        ago in this SAME operation chain, and load_header_types is the
-        one place both sides already agree is current."""
-        if not self._case_dir:
-            return {}
-        try:
-            with closing(_open_cache_db(self._case_dir)) as db:
-                overrides = load_header_types(db)
-        except Exception:
-            overrides = {}
-        # Files unpacked from nested archives earlier in this same run: the
-        # header scan ran BEFORE unpacking and never saw them, so their types
-        # come from unpacking (nested_archive.classify_unpacked).
-        for vpath, (_stored, _entry, ft) in nested_archive.unpacked_file_index(self._case_dir).items():
-            if ft != 'Other':
-                overrides.setdefault(vpath, ft)
-        return overrides
+        """The header types the stages go by, read fresh from the case
+        folder (process_stages.header_type_overrides): a stage earlier in
+        this same run may just have changed them."""
+        return process_stages.header_type_overrides(self._case_dir)
 
     def _show_embedded_media_skip_list_dialog(self):
         EmbeddedMediaSkipListDialog(
@@ -9152,16 +7948,13 @@ class ProcessDialog(QDialog):
 
     def _start_media_metadata_scan(self):
         self._stage_begin('media_metadata')
-        # Only the cheap part here: the nested/embedded files' locations
-        # (no bytes read). The main-archive candidates are found, and
-        # everything read, on the worker.
-        local_candidates = (self._local_media_metadata_candidates_fn()
-                            if self._local_media_metadata_candidates_fn else [])
+        # Everything on the worker: the header types, the unpacked and
+        # embedded files (read from the case folder) and the main-archive
+        # candidates. All grow with the case (A-101).
         self._status_label.setText("Media metadata: finding Picture/Graphic/Video files…")
         self._media_metadata_worker = MediaMetadataScanWorker(
             self._zip_path, self._case_dir, self._ui_metadata, self._adapter,
-            self._header_type_overrides_snapshot(), local_candidates, delta=self._delta,
-            run_type=self._RUN_TYPE_MEDIA_METADATA)
+            None, None, delta=self._delta, run_type=self._RUN_TYPE_MEDIA_METADATA)
         self._media_metadata_worker.progress.connect(self._on_media_metadata_progress)
         self._media_metadata_worker.done.connect(self._on_media_metadata_done)
         self._media_metadata_worker.start()
@@ -9225,12 +8018,7 @@ class ProcessDialog(QDialog):
         self._dedup_text("Duplicate detection: listing files…")
         confirm = None
         if self._chk_dedup_media_only.isChecked():
-            overrides = self._header_type_overrides_snapshot()
-            media_ext = PICTURE_EXTENSIONS | VIDEO_EXTENSIONS | set(header_scan.GRAPHIC_EXTENSIONS)
-
-            def confirm(paths, overrides=overrides, media_ext=media_ext):
-                return any(_ext(p.rsplit('/', 1)[-1]).lower() in media_ext
-                           or overrides.get(p) in ('Picture', 'Graphic', 'Video') for p in paths)
+            confirm = process_stages.MediaGroupConfirmer(case_dir=self._case_dir)
         self._dedup_worker = DuplicateDetectionWorker(
             self._zip_path, self._case_dir, self._ui_metadata, self._adapter,
             self._RUN_TYPE_DEDUP, confirm_group=confirm)
@@ -9268,8 +8056,8 @@ class ProcessDialog(QDialog):
                 "candidate file(s)…")
 
     def _on_dedup_done(self, results: dict, complete: bool):
-        # Saved and logged by the worker.
-        n_groups = len({v['md5'] for v in results.values()})
+        # Saved, logged and counted by the worker.
+        n_groups = getattr(getattr(self, '_dedup_worker', None), 'n_groups', 0)
         if not complete:
             # not saved (DuplicateDetectionWorker.run): earlier results stay
             self._dedup_text(
@@ -9407,24 +8195,6 @@ def _do_path_change_check(
             "Please create a new case folder for this archive.",
         )
     return passed
-
-
-def _disambiguated_names(container_hits: list, base_of) -> list[str]:
-    """The child names of one container's embedded-media hits, in order:
-    each hit's base name, with " (2)", " (3)"... before the extension for a
-    repeat (the convention any file manager uses)."""
-    used: dict[str, int] = {}
-    out = []
-    for h in container_hits:
-        base = base_of(h) or h['extracted_path'].rsplit('/', 1)[-1]
-        if base in used:
-            used[base] += 1
-            stem, ext = os.path.splitext(base)
-            out.append(f"{stem} ({used[base]}){ext}")
-        else:
-            used[base] = 1
-            out.append(base)
-    return out
 
 
 def _set_metadata_many(metadata, items: dict, not_stored=None) -> None:
@@ -12839,7 +11609,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 with closing(_open_cache_db(case_dir)) as db:
                     raw = load_blob(db, 'folder_names', saved_as)
                 if raw is not None:
-                    names = msgpack.unpackb(raw, raw=False)
+                    # in pieces on a worker: one unpackb of every folder
+                    # name held Python's lock beside the window (off_window)
+                    names = (off_window.unpackb_list_chunked(raw)
+                             if threading.current_thread() is not threading.main_thread()
+                             else msgpack.unpackb(raw, raw=False))
             except Exception:
                 names = None
         if names is None:
@@ -12858,7 +11632,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                     import msgpack
                     with closing(_open_cache_db(case_dir)) as db:
                         save_blob(db, 'folder_names', saved_as,
-                                  msgpack.packb(names, use_bin_type=True))
+                                  off_window.packb_list_chunked(names))
                 except Exception:
                     pass
         self._folder_names_cache = (fm, len(fm), names)
@@ -13947,7 +12721,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             is_android=self._is_android_archive(),
             guid_to_bundle=self.guid_to_bundle,
             folder_map=self.folder_map,
-            local_media_metadata_candidates_fn=self._collect_local_media_metadata_candidates,
             leveldb_coverage_fn=self._leveldb_search_coverage,
             leveldb_index_fn=self._index_leveldb_folders_batched,
             tier_counts=self._header_tier_counts,
@@ -15039,15 +13812,43 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._refresh_header_scan_indicator()
         if not results:
             return
-        self._header_type_overrides.update(results)
-        if self._case_dir:
-            try:
-                with closing(_open_cache_db(self._case_dir)) as db:
-                    save_header_types(db, results)
-            except Exception:
-                pass
+        # saved already by the thread that found them (_save_header_types_now)
+        self._apply_header_types(results, then=self._after_header_types_applied)
+
+    def _after_header_types_applied(self):
         self._refresh_current_file_view(preserve_filter=True)
         self._refresh_bookmark_panel()   # "User Media (N)" depends on these types
+
+    _HEADER_TYPES_SLICE = 20_000
+
+    def _apply_header_types(self, results: dict, then=None) -> None:
+        """Merge *results* into _header_type_overrides in place, in slices
+        across turns of the event loop (A-101: one update over a whole
+        Tier 3 scan's results held the window), in arrival order; *then*
+        runs after this batch's last slice. In place, on the window thread,
+        as before: every holder of the dict sees the new types."""
+        from collections import deque
+        queue_ = getattr(self, '_header_types_queue', None)
+        if queue_ is None:
+            queue_ = self._header_types_queue = deque()
+        queue_.append([iter(results.items()), then])   # the worker's dict, not changed after
+        if len(queue_) == 1:
+            QTimer.singleShot(0, self._apply_header_types_slice)
+
+    def _apply_header_types_slice(self) -> None:
+        from itertools import islice
+        queue_ = self._header_types_queue
+        if not queue_:
+            return
+        items, then = queue_[0]
+        chunk = list(islice(items, self._HEADER_TYPES_SLICE))
+        self._header_type_overrides.update(chunk)
+        if len(chunk) < self._HEADER_TYPES_SLICE:
+            queue_.popleft()
+            if then is not None:
+                then()
+        if queue_:
+            QTimer.singleShot(0, self._apply_header_types_slice)
 
     _HEADER_SCAN_TIER_TEXT = {
         0: "Header scan: Off (extension-based typing only)",
@@ -15331,51 +14132,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if new_containers:
             self._rebuild_file_view_from_checked(preserve_filter=True)
 
-    def _collect_local_media_metadata_candidates(self) -> list:
-        """[(ui_path, bytes_or_local_path, ext)] for every nested-archive
-        entry and embedded-media hit typed Picture/Graphic/Video — the
-        "for the zips and embe[d]ded" half of app/media_metadata_scan.py
-        (direct request). Only FastZipBrowser owns _nested_archive_map/
-        _embedded_media_containers, so ProcessDialog calls this (via the
-        callable it's handed, not a value — see its own __init__
-        comment) right before the scan actually starts, guaranteeing it
-        reflects whatever THIS SAME Process Case run's own embedded-
-        media sweep just found, not a stale snapshot from dialog-open
-        time.
-
-        No scan_folders()/scan_excludes() check here — unlike
-        _collect_media_metadata_candidates (the main-zip half), these
-        paths were already scoped to those same in-scope folders back
-        when THEY were discovered (nested-archive discovery and the
-        embedded-media sweep both already apply that scoping
-        themselves), so re-checking it here would be redundant, not
-        more correct."""
-        out = []
-        for ui_path in self._nested_virtual_paths:
-            name = ui_path.rsplit('/', 1)[-1]
-            ext = os.path.splitext(name)[1].lower()
-            ft = _get_file_type(name)
-            if ft == 'Other':
-                ft = self._header_type_overrides.get(ui_path, 'Other')
-            if ft not in _MEDIA_METADATA_TYPES:
-                continue
-            meta = self.full_metadata.get(ui_path, {})
-            archive_path = meta.get('_archive_path')
-            if archive_path is not None:
-                rec = self._nested_archive_map.get(archive_path)
-                entry_path = meta.get('_display_name')
-                if not rec or not entry_path:
-                    continue
-                # Where the bytes are, not the bytes: the worker reads each
-                # one when it gets to it (this runs on the GUI thread, and
-                # used to read every nested picture/video into memory first).
-                out.append((ui_path, ('nested', rec['stored_path'], entry_path), ext))
-                continue
-            source_local = meta.get('_embedded_media_source')
-            if source_local is not None:
-                out.append((ui_path, source_local, ext))
-        return out
-
     @staticmethod
     def _exif_other_cell(path, fields) -> str:
         """The "Other Metadata (EXIF)" cell; a file just scanned carries its
@@ -15395,8 +14151,18 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         not re-read from casecache.db on the GUI thread. Same as a re-read:
         the save is INSERT OR REPLACE per file, so the table holds the old
         rows with exactly these files' rows replaced."""
-        self._media_exif = {**self._media_exif, **results}
-        self._refresh_current_file_view(preserve_filter=True)
+        # Merged off the window (A-101: 300k files); a key per call, so a
+        # second scan's merge never drops this one.
+        base, case_dir = self._media_exif, self._case_dir
+
+        def apply(merged):
+            if self._media_exif is not base:     # replaced meanwhile: merge onto that
+                self._on_media_metadata_scan_done(results)
+                return
+            self._media_exif = merged
+            self._refresh_current_file_view(preserve_filter=True)
+        off_window.run(f'media exif {id(results)}', off_window.merged_chunked, base, results,
+                       done=apply, still_valid=lambda: self._case_dir == case_dir)
 
     def _on_attachment_links_changed(self) -> None:
         """Runs when ArtifactRunnerDialog's parsers_completed fires (see
@@ -15424,15 +14190,15 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         saved — the whole table, since save_duplicate_files replaces it —
         so nothing is re-read from casecache.db on the GUI thread; then
         refreshes the File Browser's "Duplicate Count"/"MD5" columns."""
-        # confirmed duplicates for every feature; possible ones (same size
-        # + CRC32, not read) only for the File Browser's columns
-        self._duplicate_files = {p: v for p, v in results.items()
-                                 if not duplicate_scan.is_possible(v['md5'])}
-        self._possible_duplicates = {p: v for p, v in results.items()
-                                     if duplicate_scan.is_possible(v['md5'])}
-        self._recompute_duplicate_groups()
-        self._refresh_current_file_view(preserve_filter=True)
-        self._refresh_bookmark_panel()   # "User Media (N · M to review)"
+        # Split and grouped off the window (A-101: 300k files).
+        case_dir = self._case_dir
+
+        def apply(split):
+            self._duplicate_files, self._possible_duplicates, self._duplicate_groups = split
+            self._refresh_current_file_view(preserve_filter=True)
+            self._refresh_bookmark_panel()   # "User Media (N · M to review)"
+        off_window.run('duplicate results', _split_duplicate_results, results, done=apply,
+                       still_valid=lambda: self._case_dir == case_dir)
 
     def _recompute_duplicate_groups(self) -> None:
         """Rebuild self._duplicate_groups (md5 -> every member ui_path,
@@ -15779,14 +14545,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
     def _on_single_scan_done(self, results: dict):
         n_total   = len(self._single_scan_paths)
         n_updated = len(results)
-        if results:
-            self._header_type_overrides.update(results)
-            if self._case_dir:
-                try:
-                    with closing(_open_cache_db(self._case_dir)) as db:
-                        save_header_types(db, results)
-                except Exception:
-                    pass
         if self._case_dir and self._single_scan_run_id is not None:
             try:
                 with closing(_open_results_db(self._case_dir)) as db:
@@ -15795,12 +14553,16 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             except Exception:
                 pass
         primary = getattr(self, '_single_scan_primary_path', None)
-        self._refresh_current_file_view(preserve_filter=True, select_path=primary)
-        if results:
-            self._refresh_bookmark_panel()   # "User Media (N)" depends on these types
-        self.status_bar.showMessage(
-            f"Header scan: {n_updated} of {n_total} file(s) identified"
-        )
+
+        def refresh():
+            self._refresh_current_file_view(preserve_filter=True, select_path=primary)
+            if results:
+                self._refresh_bookmark_panel()   # "User Media (N)" depends on these types
+            self.status_bar.showMessage(
+                f"Header scan: {n_updated} of {n_total} file(s) identified"
+            )
+        # saved by the worker (_save_header_types_now); merged, then shown
+        self._apply_header_types(results, then=refresh)
 
     def _refresh_folder_view(self, preserve_filter: bool = False, select_path: str | None = None):
         """Rebuild the file model for the currently displayed folder.
@@ -19570,12 +18332,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.archive_dropdown.clear()
         # Header item — always index 0, not selectable
         self.archive_dropdown.addItem("Cases")
-        from PySide6.QtGui import QStandardItemModel as _QStdModel
+        # module-level names, not imports here: in the built exe every import
+        # statement runs PySide's import hook, which waited for Python's lock
+        # beside a busy case-open worker (0.44 s of frozen window, 2026-12-06)
         model = self.archive_dropdown.model()
-        assert isinstance(model, _QStdModel)
+        assert isinstance(model, QStandardItemModel)
         item = model.item(0)
-        from PySide6.QtCore import Qt as _Qt
-        item.setFlags(item.flags() & ~(_Qt.ItemFlag.ItemIsSelectable | _Qt.ItemFlag.ItemIsEnabled))
+        item.setFlags(item.flags() & ~(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled))
         for entry in self._ffs_archives:
             p  = entry.get('path', '')
             cd = entry.get('case_dir', '')

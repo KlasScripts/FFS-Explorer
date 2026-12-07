@@ -20,6 +20,7 @@ from db_utils import (_open_cache_db, _open_results_db, OldSchemaError,
                       load_case_setting)
 from highlight_delegate import HighlightDelegate
 import keyword_scan
+import off_window
 from zip_cd_cache import CachedZipView, load as _zcd_load, compute_data_offsets as _compute_data_offsets
 from zip_cd_cache import open_index as _open_zip_index, _local_data_offset
 from zip_entry import ZipEntry
@@ -387,9 +388,9 @@ class KeywordSearchWorker(QThread):
         total    = len(entries)
         hits     = 0
         done     = 0
-        # Throttle progress: one queued signal per file means hundreds of
-        # thousands of GUI label repaints on a full-archive search.
-        _last_prog = 0.0
+        # Paced: one queued signal per file means hundreds of thousands of
+        # GUI label repaints on a full-archive search.
+        pace = off_window.Pace()
         for names_done, file_results in self._search(entries, patterns):
             done += names_done
             for name, entry_results in file_results:
@@ -398,9 +399,7 @@ class KeywordSearchWorker(QThread):
                     entry_results = [(o + shift, c) for o, c in entry_results]
                 hits += len(entry_results)
                 self.results_found.emit(name, entry_results)
-            now = time.monotonic()
-            if now - _last_prog >= 0.1 or done == total:
-                _last_prog = now
+            if pace.due(done, total):
                 self.progress.emit(done, total)
         hits += getattr(self, '_meta_hits', 0)
         self.finished.emit(hits, done + n_meta, total + n_meta + missing,
@@ -717,13 +716,10 @@ class NestedArchiveSearchWorker(QThread):
         total = len(all_entries)
         self.progress.emit(0, total)
         hits = done = 0
-        _last_prog = 0.0
+        pace = off_window.Pace()
 
         def _report():
-            nonlocal _last_prog
-            now = time.monotonic()
-            if now - _last_prog >= 0.1 or done == total:
-                _last_prog = now
+            if pace.due(done, total):
                 self.progress.emit(done, total)
 
         for archive_ui_path, stored_path, entry_path in all_entries:
@@ -842,6 +838,7 @@ class LevelDbSearchWorker(QThread):
             rows = [row for row in rows if self._include_path(row[0])]
         total = len(rows)
         self.progress.emit(0, total)
+        pace = off_window.Pace()
         term_lower = self._keyword.lower()
         term_len   = len(self._keyword)
         hits = 0
@@ -862,7 +859,7 @@ class LevelDbSearchWorker(QThread):
                 self.result_found.emit(folder_ui_path, record_index, idx, context,
                                        display_name, content_type or '')
                 start = idx + term_len
-            if done % 50 == 0 or done == total:
+            if pace.due(done, total):
                 self.progress.emit(done, total)
         self.finished.emit(hits)
 
@@ -3433,7 +3430,6 @@ class KeywordSearchMixin:
         return complete_tier, requested_tier
 
     def _start_keyword_search(self):
-        from PySide6.QtWidgets import QMessageBox, QCheckBox
         term = self.search_field.text().strip()
         if not term or not self.zip_path or not self.search_btn.isEnabled():
             return
@@ -3441,8 +3437,37 @@ class KeywordSearchMixin:
             return self._start_keyword_search_run(term)
         skip_once = getattr(self, '_skip_search_reminder_once', False)
         self._skip_search_reminder_once = False
-        unextracted_archives = self._unextracted_archive_count()
-        complete_tier, requested_tier = self._current_header_scan_tier()
+        # What Process Case has not done yet. Counting the archives not
+        # unpacked walks every file (A-101: never on the window thread), so
+        # it and the case-DB reads run off the window; the reminder and the
+        # search follow when the answer is back.
+        gen = self._search_generation
+        self.search_status.setText("Checking what Process Case has done…")
+        self.search_btn.setEnabled(False)        # one check at a time
+
+        def coverage():
+            return (self._unextracted_archive_count(),
+                    self._current_header_scan_tier()[0],
+                    self._media_metadata_done())
+        off_window.run('search coverage', coverage,
+                       done=lambda r: self._start_keyword_search_checked(
+                           term, skip_once, *r, gen=gen),
+                       failed=lambda msg: self._start_keyword_search_unchecked(term, msg, gen))
+
+    def _start_keyword_search_unchecked(self, term, message, gen):
+        """The coverage check failed: search anyway, and say it was not checked."""
+        self._start_keyword_search_checked(term, True, 0, 3, True, gen=gen)
+        self.status_bar.showMessage(
+            f"Could not check what Process Case has done ({message}); "
+            "searched without the reminder", 10000)
+
+    def _start_keyword_search_checked(self, term, skip_once, unextracted_archives,
+                                      complete_tier, media_metadata_done, gen=None):
+        from PySide6.QtWidgets import QMessageBox, QCheckBox
+        self.search_status.setText("")
+        self.search_btn.setEnabled(True)
+        if gen is not None and gen != self._search_generation:   # another archive meanwhile
+            return
         # LevelDB/IndexedDB indexing is DELIBERATELY NOT asked about here
         # at all — indexing itself is no longer even a search-time concern
         # (see FastZipBrowser._start_leveldb_auto_indexing, ffs-explorer.py,
@@ -3507,7 +3532,7 @@ class KeywordSearchMixin:
         if unextracted_archives > 0:
             missing.append(f"{unextracted_archives:,} archive(s) not unpacked: the files "
                            "inside them are not searched")
-        if not self._media_metadata_done():
+        if not media_metadata_done:
             missing.append("Media metadata not extracted: pictures and videos are searched "
                            "only at their start and end, not by their metadata")
         if complete_tier < 1:

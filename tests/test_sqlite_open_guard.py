@@ -24,6 +24,7 @@ ALLOWED = {
     'app/db_utils.py': (6, 'case databases caseresults.db and casecache.db, plus '
                            'unified_log_events.sqlite for derived records and trace ranges'),
     'app/chat_messages.py': (1, 'caseresults.db report rows, read-only (the messages of a chat report)'),
+    'app/freeze_check.py': (1, 'caseresults.db, read-only: row counts to pick the biggest report'),
     'app/chat_flags.py': (2, 'caseresults.db report rows and casecache.db red_flags (read-only fingerprint and kept red flags)'),
     'app/app_intelligence.py': (1, 'caseresults.db, read-only'),
     'app/artifact_viewer.py': (2, 'caseresults.db report table: filter and sort workers'),

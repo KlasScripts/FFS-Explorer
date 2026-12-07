@@ -28,6 +28,13 @@ case-sized collection (``sorted``, ``list.sort``, ``set()``, ``dict.fromkeys``,
 the window with it. Use the chunked helpers here (``sorted_chunked``,
 ``dedupe_chunked``), or a worker process for long pure-Python work
 (ASSUMPTIONS.md A-81).
+
+A worker's signals to the window are work for the window too: Qt handles
+queued signals before its timers, so a signal per item (a progress update
+per file over 80,000 files) keeps the window busy for minutes. Pace
+progress with ``Pace``; send a case-sized result as ``Signal(object)``,
+never ``Signal(dict)`` / ``Signal(list)`` (those are copied through a Qt
+map on the window thread, about 2 s per 300,000 entries).
 """
 from __future__ import annotations
 
@@ -136,6 +143,42 @@ def pending(key: str, seq: int) -> bool:
 
 
 # ── chunked helpers for worker threads ────────────────────────────────────
+class Pace:
+    """A worker's progress signal at most once per *interval* seconds, and
+    always for the last item:
+
+        pace = off_window.Pace()
+        for i, item in enumerate(items, 1):
+            ...
+            if pace.due(i, total):
+                self.progress.emit(i, total)
+    """
+
+    def __init__(self, interval: float = 0.1):
+        self.interval = interval
+        self._last = float('-inf')
+
+    def due(self, done: int | None = None, total: int | None = None) -> bool:
+        now = time.monotonic()
+        if (done is not None and total is not None and done >= total)                 or now - self._last >= self.interval:
+            self._last = now
+            return True
+        return False
+
+
+def merged_chunked(base: dict, extra: dict) -> dict:
+    """A new dict of *base* then *extra*, built a CHUNK at a time (never one
+    C call over a case-sized dict). Neither input is changed."""
+    from itertools import islice
+    out: dict = {}
+    for src in (base, extra):
+        items = iter(src.items())
+        while chunk := list(islice(items, CHUNK)):
+            out.update(chunk)
+            yield_lock()
+    return out
+
+
 def yield_lock() -> None:
     """Let the window thread have Python's lock between two big steps."""
     time.sleep(0)
@@ -195,3 +238,36 @@ def warm_pools(*pools) -> None:
                 pass
         for _ in range(n):
             pool.submit(meet)
+
+
+def packb_list_chunked(items: list) -> bytes:
+    """``msgpack.packb(items, use_bin_type=True)``, the same bytes, packed a
+    chunk at a time (each chunk packed as an array, its own header dropped
+    under one header for the whole list): one packb of every folder name of
+    a case held Python's lock on a worker thread and froze the window
+    0.33 s at a first open (2026-12-06)."""
+    import msgpack
+    packer = msgpack.Packer(use_bin_type=True)
+    parts = [packer.pack_array_header(len(items))]
+    for lo in range(0, len(items), CHUNK):
+        part = msgpack.packb(items[lo:lo + CHUNK], use_bin_type=True)
+        first = part[0]
+        skip = 1 if 0x90 <= first <= 0x9F else 3 if first == 0xDC else 5
+        parts.append(part[skip:])
+        yield_lock()
+    return b''.join(parts)
+
+
+def unpackb_list_chunked(raw: bytes) -> list:
+    """``msgpack.unpackb(raw)`` for a packed list, an item at a time with a
+    pause every CHUNK items, so a worker never unpacks it in one call."""
+    import msgpack
+    unp = msgpack.Unpacker(raw=False, max_buffer_size=0)
+    unp.feed(raw)
+    n = unp.read_array_header()
+    out = []
+    for i in range(n):
+        out.append(unp.unpack())
+        if i % CHUNK == CHUNK - 1:
+            yield_lock()
+    return out

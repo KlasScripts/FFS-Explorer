@@ -365,11 +365,16 @@ def test_user_media_bits_answer_like_the_walk(tmp_path):
     """USER_MEDIA bits (made at the first-open parse) give the files under
     the User Media locations exactly; another rule, or no bits, is None."""
     ui, fm = _sample(600)
+    ui['private/var/mobile/F1'] = {'size': 0}                  # a folder with its own entry
+    fm['private/var/mobile/F1/sub'] = []
+    ui['private/var/mobile/F1/sub'] = {'size': 0}
+    fm['private/var/mobile/F1'] = fm['private/var/mobile/F1'] + ['private/var/mobile/F1/sub']
     prefixes = ['private/var/mobile/F1', 'private/var/mobile/F7/']
     path = ft.new_path(str(tmp_path))
     ft.write(ui, fm, path, user_media=prefixes)
     FL = ft.FileList(ft.FileTable(path))
-    want = [p for p in ui if p.startswith(('private/var/mobile/F1/', 'private/var/mobile/F7/'))]
+    want = [p for p in ui if p.startswith(('private/var/mobile/F1/', 'private/var/mobile/F7/'))
+            and p not in fm]                                   # files only, never a folder
     assert want and ft.user_media_paths(FL, prefixes) == want
     assert ft.user_media_paths(FL, ['private/var/mobile/F7', 'private/var/mobile/F1']) == want
     assert ft.user_media_paths(FL, ['private/var/mobile/F2']) is None       # another rule

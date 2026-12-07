@@ -106,6 +106,7 @@ def setup() -> str | None:
         return None
 
     _crash_file = _open_crash_file(_log_dir)
+    _enable_native_crash_dump(_log_dir)
     _arm_watchdog(WATCHDOG_SECONDS, 'Startup watchdog timeout')
     _install_excepthooks()
     atexit.register(_at_exit)
@@ -176,6 +177,58 @@ def _open_crash_file(directory):
         return open(path, 'a', encoding='utf-8')
     except OSError:
         return None
+
+
+_native_file = None
+_FH_FRAME = re.compile(r'^\s*File "(?P<path>[^"]*)", line (?P<line>\d+) in (?P<func>\S+)')
+_FH_HEAD = re.compile(r'^(Windows fatal exception|Fatal Python error|'
+                      r'(Current thread|Thread) 0x[0-9a-fA-F]+)')
+
+
+def _native_raw_path(directory: str) -> str:
+    """Python's own dump of a native crash, outside the shareable folder:
+    it holds full file paths (the user's folder name)."""
+    return os.path.join(os.path.dirname(directory), 'native_crash.raw')
+
+
+def _enable_native_crash_dump(directory: str) -> None:
+    """A native crash (an access violation in a library, 0xc0000005) ends
+    the process with no Python traceback: without this the app vanished
+    with nothing logged (v0.50.129 Process Case on IOS17, 2026-12-07,
+    three times). faulthandler writes every thread's stack to a private
+    file; the next start copies it into crash.log as code locations only
+    (file name, line, function), as the freeze dumps."""
+    global _native_file
+    raw = _native_raw_path(directory)
+    try:
+        if os.path.exists(raw) and os.path.getsize(raw) > 0:
+            with open(raw, encoding='utf-8', errors='replace') as f:
+                text = f.read()
+            if _crash_file is not None:
+                _crash_file.write('\nThe previous run ended in a native crash:\n')
+                _crash_file.write(''.join(f'{line}\n' for line in shareable_native_dump(text)))
+                _crash_file.flush()
+            _logger.error('The previous run ended in a native crash (stacks in crash.log)')
+        import faulthandler
+        _native_file = open(raw, 'w', encoding='utf-8')
+        faulthandler.enable(file=_native_file, all_threads=True)
+    except Exception:
+        pass
+
+
+def shareable_native_dump(text: str) -> list[str]:
+    """faulthandler's dump reduced to its headers and code locations
+    ('name.py:12 func'): no folder paths, nothing else."""
+    out = []
+    for line in text.splitlines():
+        m = _FH_FRAME.match(line)
+        if m:
+            name = re.split(r'[\\/]', m['path'])[-1]
+            func = m['func'] if _code_name.match(m['func']) else '?'
+            out.append(f'  {name}:{m["line"]} {func}')
+        elif _FH_HEAD.match(line.strip()):
+            out.append(_FH_HEAD.match(line.strip()).group(0))
+    return out
 
 
 def write_stack_snapshot(file, event: str) -> None:

@@ -68,6 +68,15 @@ jobs:
         run: |
           pyinstaller ffs_explorer.spec
 
+      # Every third-party licence, in a `licenses` folder next to the exe
+      # (scripts/collect_licenses.py): Python packages, vendored code, the
+      # Unified Log helper's Rust crates (needs the cargo build above),
+      # and the GPL/LGPL native libraries the wheels bundle. --strict: a
+      # part that cannot be collected fails the build.
+      - name: Collect third-party licences
+        run: |
+          python scripts/collect_licenses.py --out dist/ffs-explorer/licenses --strict
+
       # The zip's name carries the version (ffs-explorer-windows-v0.50.22.zip),
       # so downloads of different releases don't pile up as "(1)", "(2)"...;
       # the exes inside keep fixed names.
@@ -77,7 +86,7 @@ jobs:
         run: |
           Compress-Archive -Path dist\ffs-explorer\* -DestinationPath "ffs-explorer-windows-$env:FFS_VERSION.zip"
 
-      - name: Verify Windows ZIP contains the Unified Log decoder
+      - name: Verify Windows ZIP contains the Unified Log decoder and the licences
         env:
           FFS_VERSION: ${{ github.event.inputs.tag_name || github.ref_name }}
         run: |
@@ -86,6 +95,17 @@ jobs:
             $decoder = $archive.GetEntry("_internal/unified_log/ffs-unified-log.exe")
             if ($null -eq $decoder -or $decoder.Length -eq 0) {
               throw "The Windows ZIP is missing the Unified Log decoder."
+            }
+            foreach ($name in @("licenses/THIRD_PARTY_NOTICES.md", "licenses/FFS-Explorer-LICENSE.txt",
+                                "licenses/rust/macos-unifiedlogs-MANDIANT-LICENSE.txt")) {
+              $entry = $archive.GetEntry($name)
+              if ($null -eq $entry -or $entry.Length -eq 0) {
+                throw "The Windows ZIP is missing $name."
+              }
+            }
+            $rust = @($archive.Entries | Where-Object { $_.FullName -like "licenses/rust/*/*" })
+            if ($rust.Count -lt 10) {
+              throw "The Windows ZIP has licence files for only $($rust.Count) Rust crate file(s)."
             }
           } finally {
             $archive.Dispose()

@@ -1,5 +1,5 @@
 """LevelDB search index on worker processes (F-167, leveldb_index_job and
-LevelDbIndexWorker._run_on_pool): the same rows and the same failed
+process_stages.leveldb_index_on_pool): the same rows and the same failed
 folders as decoding on the worker thread, the biggest folder first, a job
 whose worker process failed decoded on the thread instead of dropped, and
 a cancelled run stopping cleanly. The stores are real LevelDB log files
@@ -14,6 +14,7 @@ from concurrent.futures.process import BrokenProcessPool
 import pytest
 
 import leveldb_index_job
+import process_stages
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -74,7 +75,7 @@ def _jobs(tmp_path):
 
 
 def _run(main, tmp_path, case, processes, monkeypatch, jobs=None, cancel_check=None):
-    monkeypatch.setattr(main, '_LEVELDB_INDEX_PROCESSES', processes)
+    monkeypatch.setattr(process_stages, 'CPU_PROCESSES', processes)
     case.mkdir(exist_ok=True)
     w = main.LevelDbIndexWorker(str(case), jobs or _jobs(tmp_path), 'test-version',
                                 cancel_check=cancel_check)
@@ -101,9 +102,8 @@ def test_pool_gives_the_same_rows_and_failures_as_the_thread(main, tmp_path, mon
 
 def test_few_folders_stay_on_the_thread(main, tmp_path, monkeypatch):
     jobs = _jobs(tmp_path)[:3]
-    monkeypatch.setattr(main, '_LEVELDB_INDEX_PROCESSES', 4)
-    w = main.LevelDbIndexWorker(str(tmp_path), jobs, 'v')
-    assert w._start_pool() is None
+    monkeypatch.setattr(process_stages, 'CPU_PROCESSES', 4)
+    assert process_stages.start_leveldb_pool(len(jobs)) is None
 
 
 def test_biggest_folder_first(tmp_path):
@@ -140,12 +140,12 @@ def test_a_failed_worker_process_is_decoded_on_the_thread(main, tmp_path, monkey
     rows1, _ = _run(main, tmp_path, tmp_path / 'case1', 1, monkeypatch)
     case = tmp_path / 'case2'
     case.mkdir()
-    w = main.LevelDbIndexWorker(str(case), _jobs(tmp_path), 'test-version')
+    jobs = _jobs(tmp_path)
     pool = _BrokenPool()
     failed = []
     db = main._open_cache_db(str(case))
     try:
-        assert w._run_on_pool(pool, db, failed) is False
+        assert process_stages.leveldb_index_on_pool(pool, db, jobs, failed) is False
         rows = sorted(db.execute('SELECT folder_ui_path, record_index, display_name, '
                                  'searchable_text, content_type FROM leveldb_search_index'))
     finally:
@@ -174,7 +174,7 @@ def test_cancel_ends_the_worker_processes(main, tmp_path, monkeypatch):
     cancelled just before the app exited stayed alive."""
     import signal
     import time
-    monkeypatch.setattr(main, '_LEVELDB_INDEX_PROCESSES', 2)
+    monkeypatch.setattr(process_stages, 'CPU_PROCESSES', 2)
     case = tmp_path / 'case'
     case.mkdir()
     calls = {'n': 0}
@@ -183,8 +183,8 @@ def test_cancel_ends_the_worker_processes(main, tmp_path, monkeypatch):
         calls['n'] += 1
         return calls['n'] > 4
 
-    w = main.LevelDbIndexWorker(str(case), _jobs(tmp_path), 'v', cancel_check=cancel)
-    pool = w._start_pool()
+    jobs = _jobs(tmp_path)
+    pool = process_stages.start_leveldb_pool(len(jobs))
     seen = {}
     real_shutdown = pool.shutdown
 
@@ -194,7 +194,7 @@ def test_cancel_ends_the_worker_processes(main, tmp_path, monkeypatch):
     pool.shutdown = shutdown
     db = main._open_cache_db(str(case))
     try:
-        assert w._run_on_pool(pool, db, []) is True
+        assert process_stages.leveldb_index_on_pool(pool, db, jobs, [], stopping=cancel) is True
     finally:
         db.close()
     assert seen['procs']

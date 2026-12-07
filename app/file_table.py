@@ -224,8 +224,9 @@ def write(ui_metadata: dict, folder_map: dict, path: str, in_zip=None,
     as a bit per file (ZipPaths reads it); ValueError if one is not in the
     file list. *user_media*: the User Media location prefixes
     (FfsAdapter.user_media_folders); every file-list path under one gets
-    the USER_MEDIA bit, and the prefixes are kept as the rule they were
-    made by (user_media_paths reads them only while the rule matches)."""
+    the USER_MEDIA bit (files only, never a folder), and the prefixes are
+    kept as the rule they were made by (user_media_paths reads them only
+    while the rule matches)."""
     names: list[str] = list(ui_metadata)
     row: dict[str, int] = {n: i for i, n in enumerate(names)}
     n_files = len(names)
@@ -282,9 +283,10 @@ def write(ui_metadata: dict, folder_map: dict, path: str, in_zip=None,
     if user_media is not None:
         norm, um_rule = _um_rule(user_media)
         exact, starts = frozenset(norm), tuple(p + '/' for p in norm)
+        folders = set(folder_rows)            # files only: a folder is never User Media
         for i in range(n_files):
             n = names[i]
-            if n in exact or n.startswith(starts):
+            if i not in folders and (n in exact or n.startswith(starts)):
                 flags[i] |= USER_MEDIA
 
     enc = [n.encode('utf-8', 'surrogatepass') for n in names]

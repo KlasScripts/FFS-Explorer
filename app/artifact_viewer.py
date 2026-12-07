@@ -18,8 +18,11 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QHeaderView,
 )
 import artifact_categories
-from PySide6.QtCore import QTimer, Qt, QThread, Signal, Slot, QAbstractTableModel, QModelIndex, QSettings, QSize, QSignalBlocker
-from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont, QPainter, QColor
+from PySide6.QtCore import (
+    QTimer, Qt, QThread, Signal, Slot, QAbstractTableModel, QModelIndex,
+    QSettings, QSize, QSignalBlocker,
+)
+from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont, QPainter, QColor, QIcon, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QToolButton
 
 from timeline import UNIFIED_LOG_WINDOW_MINUTES, to_unix_seconds
@@ -40,6 +43,7 @@ import validation_store
 import parser_validation
 import parser_versions
 import off_window
+import app_icons
 
 
 def _local_date(iso_str: str) -> str:
@@ -2045,6 +2049,7 @@ class ArtifactViewerMixin:
         self._art_current_record_sources = []
         self._art_record_source_sticky = {}
         self._hex_record_source_combo.setVisible(False)
+        self._art_icon_items = []      # (item, app id): app icons (_art_set_icons)
         self._art_tree_model.clear()
         self._art_tree_model.setHorizontalHeaderLabels(["Device Artifacts"])
         self._art_table_model.clear()   # closes any open SQLite connection
@@ -2093,11 +2098,13 @@ class ArtifactViewerMixin:
             no_parsers.setEnabled(False)
             self._art_tree_model.invisibleRootItem().appendRow(no_parsers)
 
-        def _build_report_item(script_name):
+        def _build_report_item(script_name, with_icon=True):
             mod   = modules.get(script_name)
             label = getattr(mod, 'name', script_name) if mod else script_name
             group = _item(label, _ART_GROUP + script_name)
             group.setFont(QFont("Arial", weight=QFont.Weight.Bold))
+            if with_icon:
+                self._art_icon_items.append((group, mod))
             # No separate "Report" child — clicking the app-name group item
             # itself shows the report now (see _on_art_tree_clicked). The
             # rest stay as children, collapsed by default (see expand()
@@ -2147,13 +2154,16 @@ class ArtifactViewerMixin:
                                      if getattr(m, 'is_group_overview', False)), members[0][0])
                     app_item = _item(app, _ART_APP_GROUP + overview)
                     app_item.setFont(bold)
+                    # the app's icon on the app, not on each of its reports
+                    self._art_icon_items.append((app_item, modules.get(overview)))
                     for script_name, _m in members:
-                        app_item.appendRow(_build_report_item(script_name))
+                        app_item.appendRow(_build_report_item(script_name, with_icon=False))
                     cat_item.appendRow(app_item)
                 else:
                     cat_item.appendRow(_build_report_item(members[0][0]))
             root.appendRow(cat_item)
             self._art_tree_view.setExpanded(self._art_tree_model.indexFromItem(cat_item), True)
+        self._art_set_icons()
 
         # Deliberately NOT auto-selecting/showing anything here, even
         # though this method also runs after a parser finishes running
@@ -2170,6 +2180,75 @@ class ArtifactViewerMixin:
         # did before any parser had ever been run, since there's no longer
         # a report that exists unconditionally before the examiner runs
         # something.
+
+    def _art_set_icons(self) -> None:
+        """Each report's (or app's) own icon, read from the phone
+        (app_icons.py), on the tree items the last build listed. The icons
+        are read once per case on a worker thread; until they arrive (or
+        for an app the phone holds no icon of) the item has none. Items
+        without one get a blank of the same size, so names line up."""
+        icons, owners = self._art_app_icons()
+        if not icons:
+            return
+        blank = getattr(self, '_art_blank_icon', None)
+        if blank is None:
+            pm = QPixmap(app_icons.ICON_PX, app_icons.ICON_PX)
+            pm.fill(Qt.GlobalColor.transparent)
+            blank = self._art_blank_icon = QIcon(pm)
+        for item, mod in getattr(self, '_art_icon_items', ()):
+            try:
+                item.setIcon(icons.get(app_icons.report_app_id(mod, owners), blank))
+            except RuntimeError:        # the tree was rebuilt meanwhile
+                return
+
+    def _art_app_icons(self):
+        """({app id: QIcon}, {app group: bundle id}) for this case, or
+        empty ones while app_icons.ensure reads them on a worker thread
+        (once per case; _art_set_icons runs again when they arrive)."""
+        case = self._case_dir
+        memo = getattr(self, '_art_icons', None)
+        if memo is not None and memo[0] == case:
+            return memo[1], memo[2]
+        self._art_icons = (case, {}, {})
+        if not case:
+            return {}, {}
+        zip_path, adapter, folder_map = self.zip_path, self._adapter, self.folder_map
+        android = self._is_android_archive()
+
+        def work():
+            infos = _zcd_load(zip_path, case)
+            view = CachedZipView(zip_path, infos) if infos is not None else None
+
+            def read(ui_path):
+                if view is None:
+                    return None
+                try:
+                    with view.open(adapter.resolve(ui_path)) as f:
+                        return f.read()
+                except Exception:
+                    return None
+            pngs = app_icons.ensure(case, android, folder_map, read)
+            owners = {}
+            if not android:
+                from db_utils import _open_cache_db, load_app_registry
+                with closing(_open_cache_db(case)) as db:
+                    owners = app_icons.group_owners(load_app_registry(db))
+            return pngs, owners
+
+        def done(result):
+            if self._case_dir != case:
+                return
+            pngs, owners = result
+            icons = {}
+            for app_id, png in pngs.items():
+                pm = QPixmap()
+                if pm.loadFromData(png, 'PNG'):
+                    icons[app_id] = QIcon(pm)
+            self._art_icons = (case, icons, owners)
+            self._art_set_icons()
+
+        off_window.run('app icons', work, done=done)
+        return {}, {}
 
     def _art_find_tree_item_by_role(self, role_value: str):
         """Depth-first search of the Artifact tree for the item whose

@@ -52,6 +52,7 @@ a = Analysis(
     ] if sys.platform == 'win32' else [],
     datas=[
         ('native/unified_log/MANDIANT-LICENSE.txt', 'unified_log'),
+        ('native/unified_log/ILEAPP-LICENSE.txt', 'unified_log'),
         # Bundle config JSON files under config/ next to the exe
         ('config/hardware_models.json', 'config'),
         ('config/photo_flags.json', 'config'),

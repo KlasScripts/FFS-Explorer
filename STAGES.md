@@ -75,6 +75,8 @@ unticked and run again later.
 
 ## 5. Artifact parsers (Tools ▸ Run Artifact Parsers)
 
+Selecting AirDrop also selects **Unified Logs — Selected Records** when the archive contains Unified Logs. The parent runs first and stores the shared selection in the case database. AirDrop reads its matching records from that database and combines them in one report with Photos and Biome observations.
+
 For each report chosen:
 
 | Stage | What it does |
@@ -89,6 +91,9 @@ For each report chosen:
 | Report extras | Saves what opening the report needs: row count, which columns have values, media paths, and the Chat Groups index. |
 
 ## 6. Using the case
+
+**Unified Log context on the Timeline.** A timestamp on an iOS file, report or Timeline row can open a Unified Log window spanning two minutes and thirty seconds on each side. The decoder reads the acquired logs on demand and interleaves dated records with file and artifact events. Red boundary rows mark the limits of the displayed log window. The case database retains selected report records and observed trace time ranges. Raw window records are held only for display.
+
 
 | Stage | What it does |
 |---|---|

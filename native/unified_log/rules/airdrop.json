@@ -1,0 +1,127 @@
+[
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "AirDrop ID"}},
+    {"label": "AirDrop identifier"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "SharingDaemon State"}},
+    {"label": "Sharing daemon state snapshot"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "Scanning mode"}},
+    {"label": "AirDrop scanning mode"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "startSending"}},
+    {"label": "AirDrop send started"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "New incoming transfer"}},
+    {"label": "Incoming AirDrop transfer"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "alertLog: idx:"}},
+    {"label": "AirDrop alert log"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "Activating com.apple.sharing.sharesheet"}},
+    {"label": "AirDrop Share Sheet activity"}
+  ],
+  [
+    {"event_type": "log"},
+    {"process": "/usr/libexec/sharingd"},
+    {"subsystem": "com.apple.sharing"},
+    {"category": "AirDrop"},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"starts_with_ascii": "startSending"}},
+    {"stage": "initiated"},
+    {"label": "Outgoing AirDrop initiated"}
+  ],
+  [
+    {"event_type": "log"},
+    {"process": "/usr/libexec/sharingd"},
+    {"subsystem": null},
+    {"category": "AirDrop"},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"starts_with_ascii": "New incoming transfer"}},
+    {"stage": "initiated"},
+    {"label": "Incoming AirDrop initiated"}
+  ],
+  [
+    {"event_type": "log"},
+    {"process": "/usr/libexec/sharingd"},
+    {"subsystem": null},
+    {"category": "AirDrop"},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"equals_ascii": "AirDrop server transaction end (0)"}},
+    {"stage": "completed"},
+    {"label": "AirDrop server transaction completed with status 0"}
+  ],
+  [
+    {"event_type": "log"},
+    {"process": "/usr/libexec/sharingd"},
+    {"subsystem": null},
+    {"category": "AirDrop"},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"starts_with_ascii": "Opening URLs:"}},
+    {"stage": "received_item_opened"},
+    {"label": "AirDrop received item opened"}
+  ]
+]

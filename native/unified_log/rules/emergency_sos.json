@@ -1,0 +1,35 @@
+[
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "broadcasting SOSStatus"}},
+    {"label": "Emergency SOS: broadcasting SOSStatus"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "flowStartedOnEitherDevice"}},
+    {"label": "Emergency SOS: flowStartedOnEitherDevice"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "sosTriggeredOnPairedDevice"}},
+    {"label": "Emergency SOS: sosTriggeredOnPairedDevice"}
+  ]
+]

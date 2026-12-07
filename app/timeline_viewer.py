@@ -25,7 +25,34 @@ TIMELINE_TAB_INDEX = 4
 _HEADERS = ["Time", "What this time means", "Source", "App", "Event", "Detail",
             "Record", "Caution", "Raw value"]
 _IDX = {c: i for i, c in enumerate(timeline.COLUMNS)}
+_LOG_WINDOW = "__unified_window__"
+_LOG_BOUNDARY = "__unified_window_boundary__"
 _HMS = re.compile(r'(\d{2}:\d{2}:\d{2})')
+
+
+def _unified_window_rows(records, start, end):
+    """Timeline rows for decoded records, bracketed by the limits of the display."""
+    outside = "Unified Log records outside this window are not displayed."
+    before = (start, "Beginning of displayed range", "Unified Log", "",
+              "Unified Log window starts", outside, "", "", "", "",
+              _LOG_BOUNDARY, 0, "", "")
+    after = (end, "End of displayed range", "Unified Log", "",
+             "Unified Log window ends", outside, "", "", "", "",
+             _LOG_BOUNDARY, 0, "", "")
+    rows = [
+        (record["timestamp_ms"], "Time recorded by Unified Log", "Unified Log",
+         record.get("process") or "", record.get("event_type") or "Log entry",
+         record.get("message") or "", record.get("evidence") or "",
+         " · ".join(str(value) for value in (
+             record.get("log_type"), record.get("subsystem"), record.get("category"),
+             f"PID {record['pid']}" if record.get("pid") is not None else None,
+         ) if value), record["timestamp"], "UTC", _LOG_WINDOW, 0, "timestamp",
+         record.get("source_path") or "")
+        for record in records
+    ]
+    count = len(rows)
+    rows.extend((before, after))
+    return rows, count
 
 
 class TimelineBuildWorker(QThread):
@@ -97,6 +124,27 @@ class TimelineQueryWorker(QThread):
                                              limit=p['limit'], offset=offset)
                 out.update(rows=rows, total=total, offset=offset, n_all=cache.execute(
                     'SELECT COUNT(*) FROM timeline_events').fetchone()[0])
+            if p.get('log_window'):
+                from unified_log_case import window_records
+                start, end = p['start'], p['end']
+                try:
+                    records = window_records(
+                        *p['log_window'], start, end, cancelled=self.isInterruptionRequested
+                    )
+                    with closing(records):
+                        log_rows, count = _unified_window_rows(records, start, end)
+                    if self.isInterruptionRequested():
+                        return
+                    out['log_count'] = count
+                    out['rows'] = sorted(
+                        (*out['rows'], *log_rows),
+                        key=lambda row: (row[0], (
+                            -1 if row == log_rows[-2] else 1 if row == log_rows[-1] else 0
+                        )),
+                        reverse=p['desc'],
+                    )
+                except Exception as exc:
+                    out['log_error'] = str(exc)
         except Exception as exc:     # shown to the examiner, never swallowed
             out['error'] = f"{type(exc).__name__}: {exc}"
         self.done.emit(out)
@@ -138,7 +186,8 @@ class TimelineTableModel(QAbstractTableModel):
             if col == "Time":
                 return self._fmt_ms(r[_IDX['utc_ms']])
             if col == "Raw value":
-                return f"{r[_IDX['raw']]} ({r[_IDX['unit']]}) · {r[_IDX['field']]}"
+                raw = r[_IDX['raw']]
+                return f"{raw} ({r[_IDX['unit']]}) · {r[_IDX['field']]}" if raw else ""
             key = {"What this time means": 'meaning', "Source": 'source', "App": 'app',
                    "Event": 'event', "Detail": 'detail', "Record": 'record',
                    "Caution": 'caution'}[col]
@@ -146,7 +195,9 @@ class TimelineTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ToolTipRole and col in ("Detail", "Caution", "Record",
                                                            "What this time means"):
             return self.data(index) or None
-        if role == Qt.ItemDataRole.ForegroundRole and col == "Record" and r[_IDX['record']]:
+        if role == Qt.ItemDataRole.ForegroundRole and (
+            r[_IDX['script']] == _LOG_BOUNDARY or (col == "Record" and r[_IDX['record']])
+        ):
             from PySide6.QtGui import QColor
             return QColor('#c0392b')
         return None
@@ -497,7 +548,7 @@ class TimelineViewerMixin:
         self._tl_around_label.setVisible(False)
         self._timeline_load()
 
-    def _timeline_load(self, center_ms=None, then=None) -> None:
+    def _timeline_load(self, center_ms=None, then=None, log_window=None) -> None:
         """Query and show the events the filters select, on a worker thread
         (TimelineQueryWorker); *then* runs once the rows are shown. Only the
         latest load is shown: an older one finishing later is dropped. With
@@ -511,8 +562,11 @@ class TimelineViewerMixin:
                   'app': self._tl_app.currentData(),
                   'text': self._tl_text.text().strip() or None,
                   'desc': self._tl_desc.isChecked(), 'limit': 100_000,
-                  'center_ms': center_ms}
+                  'center_ms': center_ms, 'log_window': log_window}
         self._tl_query_seq = getattr(self, '_tl_query_seq', 0) + 1
+        for previous in getattr(self, '_tl_old_workers', ()):
+            if isinstance(previous, TimelineQueryWorker) and previous.isRunning():
+                previous.requestInterruption()
         self._tl_query_then = then
         worker = TimelineQueryWorker(self._case_dir, self._tl_query_seq, params,
                                      fill=getattr(self, '_tl_fill_pending', False))
@@ -520,7 +574,7 @@ class TimelineViewerMixin:
         # Kept referenced until the thread has really finished.
         self._tl_old_workers = [w for w in getattr(self, '_tl_old_workers', [])
                                 if w.isRunning()] + [worker]
-        self._tl_status.setText("Loading events…")
+        self._tl_status.setText("Reading original Unified Logs…" if log_window else "Loading events…")
         worker.start()
 
     def _timeline_on_query(self, out: dict) -> None:
@@ -534,19 +588,24 @@ class TimelineViewerMixin:
             self._tl_fill_pending = False
             if self._timeline_fill_combos(out['sources'], out['apps']):
                 # The chosen Source/App is gone: load again with All.
-                self._timeline_load(out['params']['center_ms'], self._tl_query_then)
+                self._timeline_load(
+                    out['params']['center_ms'], self._tl_query_then, out['params'].get('log_window')
+                )
                 return
         rows, total, offset, n_all = out['rows'], out['total'], out['offset'], out['n_all']
         self._tl_model.set_rows(rows)
-        if total > len(rows):
+        artifact_count = len(rows) - (out['log_count'] + 2 if 'log_count' in out else 0)
+        if total > artifact_count:
             # Never silently capped (A-51).
             if offset:
-                status = (f"Showing events {offset + 1:,}–{offset + len(rows):,} of {total:,} "
+                status = (f"Showing events {offset + 1:,}–{offset + artifact_count:,} of {total:,} "
                           f"(the part around the time you went to) — narrow the time "
                           f"window or filters to see the rest.")
             else:
-                status = (f"Showing the first {len(rows):,} of {total:,} matching events — "
+                status = (f"Showing the first {artifact_count:,} of {total:,} matching events — "
                           f"narrow the time window or filters to see the rest.")
+        elif n_all == 0 and 'log_count' in out:
+            status = "0 artifact and file events"
         elif n_all == 0:
             status = ("Nothing in this case has Timeline times yet: see Sources… for "
                       "which reports and files have times and why they are not listed")
@@ -554,6 +613,11 @@ class TimelineViewerMixin:
             status = f"{total:,} events"
             if total != n_all:
                 status += f" (of {n_all:,} on the Timeline)"
+        if 'log_count' in out:
+            status = (f"{out['log_count']:,} Unified Log records within "
+                      f"±{timeline.UNIFIED_LOG_WINDOW_MINUTES:g} minutes · {status}")
+        elif 'log_error' in out:
+            status = f"Unified Logs unavailable for this window: {out['log_error']} · {status}"
         self._tl_status.setText(status + f" · times shown as {self._timestamp_mode_text()}")
         then, self._tl_query_then = self._tl_query_then, None
         if then is not None:
@@ -574,6 +638,14 @@ class TimelineViewerMixin:
             act = sub.addAction(f"Go to {lbl} ({self._timeline_fmt_ms(ms)}) in the Timeline")
             act.triggered.connect(lambda _=False, ms=ms, what=what: self._timeline_go_to(ms, what))
         sub.addSeparator()
+        if not self._is_android_archive():
+            for lbl, ms, what in times:
+                act = sub.addAction(
+                    f"Show Unified Logs ±{timeline.UNIFIED_LOG_WINDOW_MINUTES:g} minutes around {lbl}"
+                )
+                act.triggered.connect(lambda _=False, ms=ms, what=what:
+                                      self._timeline_show_unified_window(ms, what))
+            sub.addSeparator()
         for lbl, ms, what in times:
             act = sub.addAction(f"Activity ±1 day around {lbl}")
             act.triggered.connect(lambda _=False, ms=ms, what=what:
@@ -630,7 +702,10 @@ class TimelineViewerMixin:
         order). Returns that event's utc_ms, or None if nothing is listed."""
         best, best_d = None, None
         for r in range(self._tl_model.rowCount()):
-            d = abs(self._tl_model.row(r)[_IDX['utc_ms']] - utc_ms)
+            event = self._tl_model.row(r)
+            if event[_IDX['script']] == _LOG_BOUNDARY:
+                continue
+            d = abs(event[_IDX['utc_ms']] - utc_ms)
             if best_d is None or d < best_d:
                 best, best_d = r, d
         if best is None:
@@ -639,6 +714,23 @@ class TimelineViewerMixin:
         self._tl_view.scrollTo(self._tl_model.index(best, 0),
                                QAbstractItemView.ScrollHint.PositionAtCenter)
         return self._tl_model.row(best)[_IDX['utc_ms']]
+
+    def _timeline_show_unified_window(self, utc_ms: int, what: str = "") -> None:
+        case_dir = self._case_dir
+
+        def show():
+            if self._case_dir != case_dir:
+                return
+            minutes = timeline.UNIFIED_LOG_WINDOW_MINUTES
+            radius_ms = round(minutes * 60_000)
+            self._timeline_reset_filters((utc_ms - radius_ms, utc_ms + radius_ms))
+            self._tl_marker = {'kind': 'around', 'ms': utc_ms, 'what': what, 'minutes': minutes}
+            self._timeline_load(
+                center_ms=utc_ms, then=lambda: self._timeline_mark_nearest(utc_ms),
+                log_window=(self.zip_path, case_dir, self._adapter),
+            )
+
+        self._timeline_when_ready(show)
 
     def _timeline_show_around(self, utc_ms: int, what: str = "", minutes=None) -> None:
         """Switch to the Timeline with a window of ±*minutes* (default: the
@@ -726,6 +818,13 @@ class TimelineViewerMixin:
         if not index.isValid():
             return
         r = self._tl_model.row(index.row())
+        if r[_IDX['script']] == _LOG_BOUNDARY:
+            return
+        if r[_IDX['script']] == _LOG_WINDOW:
+            if r[_IDX['path']]:
+                self.center_tabs.setCurrentIndex(0)
+                self.navigate_tree_to_path(r[_IDX['path']])
+            return
         if r[_IDX['script']] == timeline.ARCHIVE_SCRIPT:
             self.center_tabs.setCurrentIndex(0)
             self.navigate_tree_to_path(r[_IDX['path']])     # inside the archive
@@ -741,9 +840,12 @@ class TimelineViewerMixin:
             return
         r = self._tl_model.row(index.row())
         menu = QMenu(self._tl_view)
-        is_file = r[_IDX['script']] in timeline.FILE_SCRIPTS
-        menu.addAction("Show in File Browser" if is_file else "Open in report").triggered.connect(
-            lambda _=False, ix=index: self._timeline_open_row(ix))
+        if r[_IDX['script']] == _LOG_BOUNDARY:
+            return
+        is_file = r[_IDX['script']] in (*timeline.FILE_SCRIPTS, _LOG_WINDOW)
+        if r[_IDX['script']] != _LOG_WINDOW or r[_IDX['path']]:
+            menu.addAction("Show in File Browser" if is_file else "Open in report").triggered.connect(
+                lambda _=False, ix=index: self._timeline_open_row(ix))
         what = f"{r[_IDX['source']]}: {r[_IDX['event']] or r[_IDX['meaning']]}"
         menu.addAction("Show activity around this time (±Around)").triggered.connect(
             lambda _=False: self._timeline_show_around(r[_IDX['utc_ms']], what))

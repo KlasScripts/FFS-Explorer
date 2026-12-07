@@ -3,15 +3,17 @@
 from contextlib import closing
 from datetime import datetime
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import shutil
-import sqlite3
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
-from unified_log_events import extract_airdrop, iter_logarchive
+from airdrop_log_summary import summarize_airdrop
+from db_utils import open_unified_log_db
+from unified_log_events import RESULT_TABLES, iter_logarchive, save_log_rows
 
 _TRACE_DIRS = {"HighVolume", "Persist", "Signpost", "Special"}
 
@@ -64,11 +66,13 @@ def _captures(names):
     return {**{root: files for root, files in groups.items() if any(map(_trace, files))}, **nested}
 
 
-def _stage_sysdiagnose(source, folder):
+def _stage_sysdiagnose(source, folder, cancelled=lambda: False):
     seen = set()
     capture_root = None
     with tarfile.open(fileobj=source, mode="r|*") as archive:
         for member in archive:
+            if cancelled():
+                return False
             root, separator, relative = member.name.partition(".logarchive/")
             if not (separator and member.isfile() and _member(relative)):
                 continue
@@ -83,7 +87,7 @@ def _stage_sysdiagnose(source, folder):
                 shutil.copyfileobj(contents, output)
     # Read through the ZIP member trailer so its CRC is checked even if TAR
     # parsing stopped at the end-of-archive marker.
-    while source.read(1024 * 1024):
+    while not cancelled() and source.read(1024 * 1024):
         pass
     return any(map(_trace, seen))
 
@@ -98,69 +102,192 @@ def _helper():
     return Path(__file__).resolve().parents[1] / "native/unified_log/target/release" / executable
 
 
-def _scan(db, binary, capture, source, entries, open_entry):
-    with TemporaryDirectory(prefix="ffs-unified-") as temporary:
-        folder = Path(temporary)
-        if entries is None:
-            with open_entry(source) as member:
-                if not _stage_sysdiagnose(member, folder):
-                    return False
-        else:
-            for relative, name in entries.items():
-                target = folder / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with open_entry(name) as member, target.open("wb") as output:
-                    shutil.copyfileobj(member, output)
-        with closing(iter_logarchive(binary, folder, workers=min(8, os.cpu_count() or 1))) as records:
-            extract_airdrop(records, db, capture, prefiltered=True)
+def _stage_capture(source, entries, open_entry, folder, cancelled=lambda: False):
+    if entries is None:
+        with open_entry(source) as member:
+            return _stage_sysdiagnose(member, folder, cancelled)
+    for relative, name in entries.items():
+        if cancelled():
+            return False
+        target = folder / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open_entry(name) as member, target.open("wb") as output:
+            shutil.copyfileobj(member, output)
     return True
 
 
-def report_rows(paths, rule):
-    """Run the shared scan as needed and return rows for the requested rule."""
-    if rule != "airdrop":
-        raise ValueError("Unknown Unified Log rule")
+def _scan(db, binary, capture, source, entries, open_entry, rule="airdrop"):
+    with TemporaryDirectory(prefix="ffs-unified-") as temporary:
+        folder = Path(temporary)
+        if not _stage_capture(source, entries, open_entry, folder):
+            return False
+        workers = min(8, os.cpu_count() or 1)
+        options = {"index_path": folder / "ranges.json"} if rule == "shared" else {}
+        with closing(iter_logarchive(binary, folder, workers=workers, rule=rule, **options)) as records:
+            save_log_rows(records, db, capture, rule, prefiltered=True)
+        if options:
+            ranges = json.loads(options["index_path"].read_text())
+            with db:
+                db.execute("""CREATE TABLE IF NOT EXISTS unified_log_trace_ranges (
+                    capture TEXT NOT NULL, trace TEXT NOT NULL,
+                    first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL,
+                    PRIMARY KEY (capture, trace)
+                )""")
+                db.executemany("INSERT OR REPLACE INTO unified_log_trace_ranges VALUES (?, ?, ?, ?)", (
+                    (capture, path.replace("\\", "/"), *bounds) for path, bounds in ranges.items()
+                ))
+    return True
+
+
+def _require_helper():
     binary = _helper()
-    if not binary.is_file():
-        if getattr(sys, "frozen", False) and sys.platform == "win32":
-            raise RuntimeError(
-                "Unified Log decoder is missing. Extract the full Windows release ZIP "
-                "and keep _internal/unified_log/ffs-unified-log.exe beside the app "
-                "in its original folder structure."
-            )
+    if binary.is_file():
+        return binary
+    if getattr(sys, "frozen", False) and sys.platform == "win32":
         raise RuntimeError(
-            "Unified Log decoder is missing. In the repository, build it with "
-            "cargo build --locked --release --manifest-path native/unified_log/Cargo.toml"
+            "Unified Log decoder is missing. Extract the full Windows release ZIP "
+            "and keep _internal/unified_log/ffs-unified-log.exe beside the app "
+            "in its original folder structure."
         )
+    raise RuntimeError(
+        "Unified Log decoder is missing. In the repository, build it with "
+        "cargo build --locked --release --manifest-path native/unified_log/Cargo.toml"
+    )
+
+
+def _excluded_traces(case_dir, capture, start_ms, end_ms):
+    database = Path(case_dir) / "unified_log_events.sqlite"
+    if not database.is_file():
+        return []
+    with closing(open_unified_log_db(database, readonly=True)) as db:
+        if not db.execute("""SELECT 1 FROM sqlite_master
+                             WHERE type = 'table' AND name = 'unified_log_trace_ranges'""").fetchone():
+            return []
+        return [row[0] for row in db.execute("""SELECT trace FROM unified_log_trace_ranges
+            WHERE capture = ? AND (last_ms < ? OR first_ms > ?)""", (capture, start_ms, end_ms))]
+
+
+def _shared_capture(version, source):
+    return sha256(f"shared:{version}:{source}".encode()).hexdigest()
+
+
+def window_records(zip_path, case_dir, adapter, start_ms, end_ms, cancelled=lambda: False):
+    """Decode time-matched records from the original evidence, with no event selection."""
+    from artifact_runner import _make_zip_entry_opener
+    from zip_cd_cache import CachedZipView, load
+
+    infos = load(zip_path, case_dir)
+    if infos is None:
+        raise RuntimeError("The case archive index is unavailable")
+    view = CachedZipView(zip_path, infos)
+    captures = _captures(view.namelist())
+    if not captures:
+        raise ValueError("No Unified Log capture was found")
+    binary = _require_helper()
+    version = sha256(binary.read_bytes()).hexdigest()
+    open_entry = _make_zip_entry_opener(zip_path, view)
+    workers = min(8, os.cpu_count() or 1)
+    found = False
+    for source, entries in sorted(captures.items()):
+        if cancelled():
+            return
+        with TemporaryDirectory(prefix="ffs-unified-window-") as temporary:
+            folder = Path(temporary)
+            staged = _stage_capture(source, entries, open_entry, folder, cancelled)
+            if cancelled():
+                return
+            if not staged:
+                continue
+            found = True
+            excluded = _excluded_traces(case_dir, _shared_capture(version, source), start_ms, end_ms)
+            options = {}
+            if excluded:
+                plan = folder / "exclude.json"
+                plan.write_text(json.dumps(excluded))
+                options["index_path"] = plan
+            with closing(iter_logarchive(
+                binary, folder, workers=workers, rule="window", window=(start_ms, end_ms),
+                cancelled=cancelled, **options
+            )) as records:
+                for record in records:
+                    trace = record.get("evidence", "").replace("\\", "/")
+                    physical = source if entries is None else entries.get(trace)
+                    record["source_path"] = adapter.ui_path_from_physical(physical) if physical else None
+                    yield record
+    if not found:
+        raise ValueError("No readable Unified Log capture was found")
+
+
+def report_rows(paths, rule):
+    """Populate the parent report or read AirDrop rows from its shared scan."""
+    airdrop = rule == "airdrop"
+    table = RESULT_TABLES["shared"]
+    binary = _require_helper()
     version = sha256(binary.read_bytes()).hexdigest()
     adapter = paths["_adapter"]
     captures = _captures(paths["_zip_names"])
     rows = []
     found = False
     database = Path(paths["_case_dir"]) / "unified_log_events.sqlite"
-    with closing(sqlite3.connect(database, timeout=60)) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS unified_log_scans (capture TEXT PRIMARY KEY)")
+    if airdrop and not database.is_file():
+        raise RuntimeError("Run Unified Logs — Selected Records before the AirDrop report")
+    with closing(open_unified_log_db(database, readonly=airdrop)) as db:
+        if not airdrop:
+            db.execute("CREATE TABLE IF NOT EXISTS unified_log_scans (capture TEXT PRIMARY KEY)")
         for source, entries in sorted(captures.items()):
-            capture = sha256(f"{rule}:{version}:{source}".encode()).hexdigest()
+            capture = _shared_capture(version, source)
             completed = db.execute(
                 "SELECT 1 FROM unified_log_scans WHERE capture = ?", (capture,)
             ).fetchone()
             if not completed:
-                if not _scan(db, binary, capture, source, entries, paths["_open_zip_entry"]):
-                    continue
+                if airdrop:
+                    raise RuntimeError("Run Unified Logs — Selected Records before the AirDrop report")
+                with db:
+                    # Recheck after acquiring the write lock so simultaneous runs
+                    # cannot stage and decode the same capture twice.
+                    db.execute("BEGIN IMMEDIATE")
+                    if not db.execute(
+                        "SELECT 1 FROM unified_log_scans WHERE capture = ?", (capture,)
+                    ).fetchone() and not _scan(
+                        db, binary, capture, source, entries, paths["_open_zip_entry"], "shared"
+                    ):
+                        continue
             found = True
-            for timestamp, process, pid, subsystem, category, message, evidence in db.execute("""
-                SELECT timestamp, process, pid, subsystem, category, message, evidence
-                FROM unified_log_airdrop WHERE capture_id = ? ORDER BY timestamp, decoder_row
+            label_filter = """AND (labels IS NOT NULL OR (
+                subsystem = 'com.apple.sharing' AND (
+                    category LIKE 'AirDrop%' OR (category = 'Daemon' AND message LIKE 'Everyone mode expired%')
+                )
+            ))""" if airdrop else ""
+            for decoder_row, timestamp, process, pid, subsystem, category, message, evidence, labels, stages in db.execute(f"""
+                SELECT decoder_row, timestamp, process, pid, subsystem, category, message,
+                       evidence, labels, stages
+                FROM {table} WHERE capture_id = ? {label_filter} ORDER BY timestamp, decoder_row
             """, (capture,)):
                 relative = (evidence or "").replace("\\", "/")
                 physical = source if entries is None else entries.get(relative)
-                rows.append({
+                row = {
                     "timestamp": datetime.fromisoformat(timestamp).timestamp() if timestamp else None,
                     "process": process, "pid": pid, "subsystem": subsystem,
                     "category": category, "message": message, "trace_file": relative,
                     "source_path": adapter.ui_path_from_physical(physical) if physical else None,
-                })
+                    "log_record_id": f"{capture}:{decoder_row}",
+                }
+                if airdrop:
+                    matched = json.loads(labels) if labels else []
+                    event = summarize_airdrop(process, subsystem, category, message, matched)
+                    if event is None and not matched:
+                        continue
+                    row["raw_message"] = message
+                    row["matched_rule_labels"] = ", ".join(matched)
+                    if event:
+                        row["message"], row["rule_labels"] = event
+                    else:
+                        row["message"] = "AirDrop-related text recorded"
+                        row["rule_labels"] = "Text match: " + row["matched_rule_labels"]
+                    row["event_stages"] = ", ".join(
+                        stage.replace("_", " ").capitalize() for stage in json.loads(stages)
+                    ) if stages else ""
+                rows.append(row)
     if not found:
         raise ValueError("No readable Unified Log capture was found")
     return rows

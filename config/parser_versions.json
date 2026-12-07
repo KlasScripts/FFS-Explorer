@@ -562,14 +562,17 @@
       "version": 1
     },
     "ios:airdrop_files": {
-      "changelog": {},
-      "hash": "16d591777791647f",
-      "version": 2
+      "changelog": {
+        "3": "Combined Photos imports, Biome shares and AirDrop events from the case\u2019s shared Unified Log database. Rows retain their original evidence source.",
+        "5": "Shows one chronological set of plain-language AirDrop observations with fewer default columns, raw evidence available through All columns, and a right-click Unified Log context view."
+      },
+      "hash": "ddd2325835e4a920",
+      "version": 6
     },
     "ios:airdrop_unified_logs": {
       "changelog": {},
-      "hash": "236509a20254aa43",
-      "version": 1
+      "hash": "adb50788377c2c5b",
+      "version": 3
     },
     "ios:app_report": {
       "changelog": {
@@ -758,6 +761,14 @@
       "changelog": {},
       "hash": "4e375465396fc7a4",
       "version": 1
+    },
+    "ios:unified_log_important": {
+      "changelog": {
+        "2": "Stores the union of the pinned iLEAPP and AirDrop rules in one scan so AirDrop can read the case database.",
+        "3": "Keeps a source-record identifier for the AirDrop context action to locate the exact log row."
+      },
+      "hash": "e1cf28aa2f7a0a9e",
+      "version": 3
     },
     "ios:whatsapp": {
       "changelog": {

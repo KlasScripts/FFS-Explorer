@@ -66,7 +66,7 @@ def test_loose_trace_files_stream_to_decoder(monkeypatch):
         "timesync/boot.timesync": "data/db/diagnostics/timesync/boot.timesync",
     }
 
-    def decode(binary, folder, workers):
+    def decode(binary, folder, workers, rule):
         for relative, original in staged.items():
             assert (folder / relative).read_bytes() == files[original]
         yield {"message": "AirDrop ID", "evidence": "Persist/example.tracev3"}
@@ -80,3 +80,87 @@ def test_loose_trace_files_stream_to_decoder(monkeypatch):
         assert db.execute("SELECT message, evidence FROM unified_log_airdrop").fetchall() == [
             ("AirDrop ID", "Persist/example.tracev3"),
         ]
+
+
+def test_multiple_rule_labels_are_stored_on_one_row():
+    with sqlite3.connect(":memory:") as db:
+        extract_airdrop(iter([{"message": "AirDrop ID", "labels": ["First", "Second"], "stages": ["completed"]}]),
+                        db, "capture", prefiltered=True)
+        assert db.execute("SELECT labels, stages FROM unified_log_airdrop").fetchall() == [
+            ('["First", "Second"]', '["completed"]'),
+        ]
+
+
+def test_parent_scan_retains_airdrop_rows_for_read_only_child(tmp_path, monkeypatch):
+    helper = tmp_path / "decoder"
+    helper.write_bytes(b"fixture")
+    monkeypatch.setattr(unified_log_case, "_helper", lambda: helper)
+    trace = "data/db/diagnostics/Persist/example.tracev3"
+
+    class Adapter:
+        def ui_path_from_physical(self, path):
+            return path
+
+    scans = []
+
+    def decode(binary, folder, workers, rule, index_path):
+        scans.append(rule)
+        index_path.write_text('{"Persist/example.tracev3": [10, 20]}')
+        yield {"message": "ordinary selected event", "evidence": "Persist/example.tracev3"}
+        yield {
+            "message": "AirDrop ID",
+            "evidence": "Persist/example.tracev3",
+            "labels": ["AirDrop identifier"],
+        }
+
+    monkeypatch.setattr(unified_log_case, "iter_logarchive", decode)
+    paths = {
+        "_adapter": Adapter(), "_case_dir": tmp_path, "_zip_names": [trace],
+        "_open_zip_entry": lambda _: io.BytesIO(b"fixture"),
+    }
+    with pytest.raises(RuntimeError, match="Run Unified Logs"):
+        unified_log_case.report_rows(paths, "airdrop")
+    parent = unified_log_case.report_rows(paths, "shared")
+    child = unified_log_case.report_rows(paths, "airdrop")
+    assert scans == ["shared"]
+    capture = unified_log_case._shared_capture(unified_log_case.sha256(helper.read_bytes()).hexdigest(),
+                                               "data/db")
+    assert unified_log_case._excluded_traces(tmp_path, capture, 21, 30) == ["Persist/example.tracev3"]
+    assert unified_log_case._excluded_traces(tmp_path, capture, 20, 30) == []
+    assert [row["message"] for row in parent] == ["ordinary selected event", "AirDrop ID"]
+    assert [(row["raw_message"], row["source_path"], row["rule_labels"]) for row in child] == [
+        ("AirDrop ID", trace, "AirDrop identifier"),
+    ]
+
+def test_airdrop_interprets_only_scoped_milestones():
+    from airdrop_log_summary import summarize_airdrop
+
+    process = "/usr/libexec/sharingd"
+
+    def summarize(message, category="AirDrop", subsystem="com.apple.sharing"):
+        return summarize_airdrop(process, subsystem, category, message, [])
+
+    assert summarize("Discoverable mode changed from Contacts Only to Everyone, posting notification") == (
+        "AirDrop discoverability changed to Everyone", "Discoverability changed",
+    )
+    assert summarize("Everyone mode expired - setting to Off", category="Daemon") == (
+        "AirDrop Everyone mode expired. New setting: Receiving Off", "Everyone mode expired",
+    )
+    assert summarize("AirDrop server transaction end (0)")[1] == "Server transaction completed"
+    assert summarize("AirDrop server transaction end (1)")[1] == "Server transaction ended"
+    assert summarize("AirDrop server transaction end (0)\0failure") is None
+    assert summarize("Transfer with id 123 changed") is None
+    assert summarize("Sending UPLOAD request 123", subsystem="com.example.unrelated") is None
+
+
+def test_airdrop_scanning_mode_preserves_recorded_value():
+    from airdrop_log_summary import summarize_airdrop
+
+    def summarize(message, category="AirDrop"):
+        return summarize_airdrop("/usr/libexec/sharingd", "com.apple.sharing", category, message, [])
+
+    assert summarize("Scanning mode: Continuous") == ("AirDrop scanning mode: Continuous", "Scanning mode")
+    assert summarize("Scanning mode changed to 2") == ("AirDrop scanning mode: 2", "Scanning mode")
+    assert summarize("Scanning mode is <private>") == ("AirDrop scanning mode unavailable in log", "Scanning mode")
+    assert summarize("Scanning modeSomething") is None
+    assert summarize("Scanning mode: Continuous", category="Other") is None

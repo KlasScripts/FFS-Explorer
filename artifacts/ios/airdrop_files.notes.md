@@ -1,6 +1,12 @@
-# AirDrop — File Evidence
+# AirDrop
 
-This report lists file-level evidence from the iOS Photos library and Biome. An inbound row shows that Photos attributed an import to AirDrop's sharing daemon. An outbound row ties a specific Photos asset to an AirDrop share record. Transfer completion for an outbound item requires separate evidence.
+This report shows evidence from the iOS Photos library, Biome and Unified Logs. Each row carries its own source and trace or file link. Log events and file evidence are displayed together as separate observations. An inbound row shows that Photos attributed an import to AirDrop's sharing daemon. An outbound row ties a specific Photos asset to an AirDrop share record. Transfer completion for an outbound item requires separate evidence.
+
+The Unified Log rows come from the case database populated by **Unified Logs — Selected Records**. When the capture includes logs, selecting AirDrop also selects that parent report. The decoder processes the capture once for both reports. Re-run AirDrop in an older case to replace the standalone AirDrop log view with the combined report. Earlier saved results remain in the case database.
+
+The default columns are **Timestamp**, **Source**, **Message**, and **Rule Labels**. The timestamp is the Photos added time, Biome event time, or Unified Log event time, depending on the row. A Photos added time records the import into the library. A Biome share record identifies the asset and share action, with delivery requiring separate evidence.
+
+Right-click a timestamped row to see **selected Unified Log records** within one minute before and after it. For a log row, the view also selects the original record when it is available. Nearby records establish timing context. Connecting a record to the same file or transfer requires corroborating evidence.
 
 ## Sources
 
@@ -9,10 +15,25 @@ This report lists file-level evidence from the iOS Photos library and Biome. An 
 | `mobile/Media/PhotoData/Photos.sqlite` and its available sidecars | Inbound photo and video imports whose additional attributes name `com.apple.sharingd`. Shows the original filename, on-device filename, Photos added time and the file when present in the extraction. |
 | `Biome/streams/restricted/_DKEvent.Photos.Share.Airdrop/local/` | Older outbound Photos share events. Uses the nested `_DKPhotosMetadataKey.identifier` value to look up the asset. |
 | `Biome/streams/restricted/Photos.Share/local/` | Outbound Photos share events with AirDrop type code 5 and an asset UUID. The report uses FFS Explorer's shared SEGB and schema support. |
+| Unified Log trace files or sysdiagnose | AirDrop, Share Sheet and sharing daemon event rows. Initiation, server transaction completion and opening a received item are separate markers. A status-0 server transaction does not establish delivery of a particular file. |
 
-Mobile and system Biome locations are searched. A missing filename can occur when the asset is no longer in the acquired library. The report preserves the available UUID and segment location. It currently covers Photos media. Files sent outside Photos, peer attribution, and transfer outcomes may require Unified Logs or other evidence.
+Mobile and system Biome locations are searched. A missing filename can occur when the asset is no longer in the acquired library. The report preserves the available UUID and segment location. The file-level sources cover Photos media. Unified Logs supply additional activity and context, which can include transfers outside Photos.
 
 iLEAPP's AirDrop ID module reads `AirDropID` and `DiscoverableMode` from `com.apple.sharingd.plist`. Its Unified Logs AirDrop module filters AirDrop, Share Sheet and sharing daemon events, including send, receive, accept, decline, cancellation and state changes. It emits evidence rows rather than reconstructing a completed per-file ledger. Its Biome Photos module supplies the newer Share field and type mapping used here. [AirDrop ID source](https://github.com/abrignoni/iLEAPP/blob/71d0b4656fc300d4b0c870a91122aae1e6c7a474/scripts/artifacts/airdropId.py) · [Unified Logs source](https://github.com/abrignoni/iLEAPP/blob/71d0b4656fc300d4b0c870a91122aae1e6c7a474/scripts/artifacts/logarchive.py) · [Biome Photos source](https://github.com/abrignoni/iLEAPP/blob/71d0b4656fc300d4b0c870a91122aae1e6c7a474/scripts/artifacts/biomePhotos.py)
+
+## Unified Log event labels
+
+Scanning-mode rows are discovery context. They are visible on the Timeline and in the selected Unified Log context, and are hidden from the AirDrop table. Explicit discoverability changes and expiry remain visible in the AirDrop table. A scoped scanning-mode row shows the mode as written, including unfamiliar numerical values. A scan or mode change alone establishes neither a send nor a receive.
+
+Scoped discoverability records show the new setting as logged. Apple documents the ten-minute Everyone setting on iOS 16.2 and later. The report uses the mode written in the evidence and does not fill in an unobserved change or duration. Milestones such as acceptance, upload, cancellation and failure describe what the corresponding log record reports. The original text is available in **Raw Message** under **All** columns and via the Unified Log context action. [Apple AirDrop guide](https://support.apple.com/en-gb/119857) · [iLEAPP AirDrop predicates](https://github.com/abrignoni/iLEAPP/blob/main/scripts/artifacts/logarchive.py#L2673-L2798)
+
+The report applies independent rules from `native/unified_log/rules/airdrop.json`. The legacy iLEAPP text rules preserve the existing activity rows. The lifecycle rules add a Stage where a record supplies a supported marker. Filter the Event Stages column to focus the review.
+
+- **Initiated** covers the sender's start message or the receiver's new incoming-transfer message. [Jamf send-initiation example](https://www.jamf.com/blog/stop-potential-airdrop-transfer-data-leaks-with-jamf-protect/) · [iOS AirDrop log examples](https://www.mac4n6.com/blog/2020/6/5/analysis-of-apple-unified-logs-quarantine-edition-entry-11-airdropping-some-knowledge)
+- **Completed** identifies a sharing daemon AirDrop server transaction that logged end status 0. The documented example is from the receiving Mac for an iPhone-to-Mac transfer. The marker describes the transaction. Establish file-level completion with file or transfer evidence on the receiving device. [Published transaction example](https://smarterforensics.com/wp-content/uploads/2014/06/The-Cider-Press-DFIR_Summit2017.pdf#page=15)
+- **Received item opened** identifies the AirDrop opening-URLs message. It is shown separately from transaction completion. [Receiver-side examples](https://www.mac4n6.com/blog/2020/6/5/analysis-of-apple-unified-logs-quarantine-edition-entry-11-airdropping-some-knowledge)
+
+Each rule evaluates the original record independently. An initiation record is unnecessary for a completion marker to appear. Multiple matches on the same record produce one row with all matched labels. Source references remain on the row. The report does not link separate log records into a transfer.
 
 ## Physical iPhone ground truth
 

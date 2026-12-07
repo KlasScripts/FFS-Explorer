@@ -1,0 +1,35 @@
+[
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "UIOpenURLAction"}},
+    {"label": "URL opens: UIOpenURLAction"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "openURLContexts"}},
+    {"label": "URL opens: openURLContexts"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "no registered handler for URL scheme"}},
+    {"label": "URL opens: no registered handler for URL scheme"}
+  ]
+]

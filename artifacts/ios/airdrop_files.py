@@ -1,6 +1,7 @@
-"""File-level AirDrop evidence from Photos imports and Biome share records."""
+"""AirDrop evidence from Photos, Biome and Unified Logs."""
 import io
 import logging
+from math import isfinite
 import sqlite3
 import struct
 from contextlib import closing
@@ -14,23 +15,41 @@ from artifact_runner import open_db_readonly
 from ccl_segb.ccl_segb import read_segb_stream
 from ccl_segb.ccl_segb_common import EntryState
 from segb_schemas import get_schema, local_biome_stream
+from timeline import to_unix_seconds
+from unified_log_case import matches_archive_entry as matches_unified_log, report_rows
 
-name = "AirDrop — File Evidence"
+name = "AirDrop"
 category = "Media & Files"
-app_group_label = "Photos"
+requires_report = "unified_log_important"
+files_folder = "AirDrop — File Evidence"
 description = (
-    "Photo and video files attributed to an AirDrop import, and outbound Photos "
-    "share records that name AirDrop. An outbound share does not establish transfer "
-    "completion. Coverage depends on the acquired Photos library and Biome segments."
+    "Photos imports, outbound Biome share records, and AirDrop Unified Log events. "
+    "Each row records evidence from its own source. A share record or server "
+    "transaction status alone cannot establish per-file delivery."
 )
 app_path = "mobile/Media/PhotoData"
 files = {}
 optional_files = {"photos_db": "Photos.sqlite"}
-core_fields = [
-    "direction", "evidence", "imported_at", "segb_timestamp", "original_filename",
-    "library_filename", "asset_uuid", "media_path", "source_path", "offset",
-]
-timestamp_fields = {"imported_at": "cocoa_s", "segb_timestamp": "s"}
+core_fields = ["timestamp", "source", "message", "rule_labels"]
+column_labels = {
+    "timestamp": "Timestamp", "source": "Source",
+    "message": "Message", "rule_labels": "Rule Labels",
+}
+hidden_fields = ["log_record_id"]
+unified_log_context = True
+timestamp_fields = {"imported_at": "cocoa_s", "segb_timestamp": "s", "timestamp": "s"}
+timeline_fields = {
+    "timestamp": {
+        "meaning": "Recorded time of the Photos import, Biome share or Unified Log observation",
+        "event": "message",
+        "detail": ["source", "rule_labels"],
+        "caution": "AirDrop observations can describe discovery or settings. Delivery requires file or transfer evidence.",
+    }
+}
+timeline_skip = {
+    "imported_at": "Photos added time is included in the common Timestamp",
+    "segb_timestamp": "Biome event time is included in the common Timestamp",
+}
 link_fields = ["media_path", "source_path"]
 
 _LEGACY_STREAM = "_DKEvent.Photos.Share.Airdrop"
@@ -41,7 +60,8 @@ _LOG = logging.getLogger(__name__)
 
 def matches_archive_entry(path):
     return (("/" + path.lstrip("/")).endswith("/mobile/Media/PhotoData/Photos.sqlite")
-            or local_biome_stream(path) in _STREAMS)
+            or local_biome_stream(path) in _STREAMS
+            or matches_unified_log(path))
 
 
 def _assets(path):
@@ -105,7 +125,7 @@ def _shares(data, stream, entry, adapter):
             continue
         if uuid:
             yield {
-                "direction": "Outbound", "evidence": "AirDrop share recorded",
+                "source": "Biome", "direction": "Outbound", "evidence": "AirDrop share recorded",
                 "asset_uuid": uuid, "archive_entry": entry,
                 "segb_timestamp": record.timestamp1.replace(tzinfo=timezone.utc).timestamp(),
                 "source_path": adapter.ui_path_from_physical(entry), "offset": record.data_start_offset,
@@ -123,7 +143,7 @@ def run(paths):
     names = set(paths["_zip_names"])
     database = paths.get("_ui_paths", {}).get("photos_db")
     rows = [
-        {"direction": "Inbound", "evidence": "Photos import attributed to sharingd",
+        {"source": "Photos", "direction": "Inbound", "evidence": "Photos import attributed to sharingd",
          "asset_uuid": uuid, "imported_at": asset[2], "source_path": database}
         for uuid, asset in assets.items() if asset[4] == "com.apple.sharingd"
     ]
@@ -142,8 +162,26 @@ def run(paths):
     for row in rows:
         directory, filename, _, original, _ = assets.get(row["asset_uuid"], (None,) * 5)
         row.update(original_filename=original, library_filename=filename, media_path=None)
+        inbound = row["source"] == "Photos"
+        timestamp = to_unix_seconds(row.get("imported_at"), "cocoa_s") if inbound else row["segb_timestamp"]
+        if inbound and timestamp == to_unix_seconds(0, "cocoa_s"):
+            timestamp = None
+        item = original or filename or row["asset_uuid"]
+        row.update(
+            timestamp=timestamp if timestamp is not None and isfinite(timestamp) else None,
+            message=(f"Imported into Photos via AirDrop: {item}" if inbound
+                     else f"AirDrop share recorded for {item}"),
+            rule_labels=row["evidence"],
+        )
         if directory and filename:
             media = f"{media_root}/{directory}/{filename}"
             if adapter.resolve(media) in names:
                 row["media_path"] = media
-    return rows
+    if any(map(matches_unified_log, names)):
+        for row in report_rows(paths, "airdrop"):
+            row.update(source="Unified Log", evidence="AirDrop log event")
+            rows.append(row)
+    rows.sort(key=lambda row: (
+        row["timestamp"] is None, row["timestamp"] if row["timestamp"] is not None else 0
+    ))
+    return [{**dict.fromkeys(core_fields), **row} for row in rows]

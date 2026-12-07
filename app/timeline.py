@@ -66,6 +66,7 @@ _PLAUSIBLE_FROM = 946684800      # 2000-01-01 UTC
 _PLAUSIBLE_TO = 4102444800       # 2100-01-01 UTC
 
 DETAIL_MAX = 200
+UNIFIED_LOG_WINDOW_MINUTES = 2.5
 
 # File events (file_events below).
 FILES_SCRIPT = '__files__'        # timeline_events.script of a file event

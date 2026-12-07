@@ -1,0 +1,46 @@
+[
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "matchResultHandler: MATCH"}},
+    {"label": "Biometric match: matchResultHandler: MATCH"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "matchResult:timestamp:"}},
+    {"label": "Biometric match: matchResult:timestamp:"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "has received no-match"}},
+    {"label": "Biometric match: has received no-match"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "Base unlock behavior received biometric event"}},
+    {"label": "Biometric match: Base unlock behavior received biometric event"}
+  ]
+]

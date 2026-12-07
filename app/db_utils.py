@@ -1,7 +1,7 @@
 """db_utils.py — shared case-database utilities.
 
 One case folder per exhibit (FFS archive).  The case folder contains two
-SQLite databases:
+main SQLite databases:
 
   casecache.db   — reconstructable cache; can be deleted and rebuilt:
                      thumbnails, blobs (folder sizes, search entry index),
@@ -10,11 +10,15 @@ SQLite databases:
   caseresults.db — precious user-generated results; never auto-deleted:
                      search_index, search_results, device_info,
                      artifact_<name> tables (written by artifact_db.py)
+
+Unified Log reports also keep derived selected rows and trace time ranges
+in unified_log_events.sqlite.
 """
 
 import io
 import json
 import os
+from pathlib import Path
 import sqlite3
 import time
 
@@ -34,6 +38,13 @@ _RESULTS_SCHEMA_VERSION = 1
 
 class OldSchemaError(Exception):
     """Raised when a case database has an incompatible schema version."""
+
+
+def open_unified_log_db(path, *, readonly=False) -> sqlite3.Connection:
+    """Open the derived Unified Log results and trace index, never acquired evidence."""
+    if readonly:
+        path = Path(path).resolve().as_uri() + "?mode=ro"
+    return sqlite3.connect(path, timeout=120, uri=readonly)
 
 
 # ── Cache DB ──────────────────────────────────────────────────────────────────

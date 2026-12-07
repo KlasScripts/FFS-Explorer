@@ -18,11 +18,11 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QHeaderView,
 )
 import artifact_categories
-from PySide6.QtCore import QTimer, Qt, QThread, Signal, Slot, QAbstractTableModel, QModelIndex, QSettings, QSize
+from PySide6.QtCore import QTimer, Qt, QThread, Signal, Slot, QAbstractTableModel, QModelIndex, QSettings, QSize, QSignalBlocker
 from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont, QPainter, QColor
 from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QToolButton
 
-from timeline import to_unix_seconds
+from timeline import UNIFIED_LOG_WINDOW_MINUTES, to_unix_seconds
 from db_utils import _open_results_db, start_run_log, complete_run_log, load_last_run
 from zip_cd_cache import CachedZipView, load as _zcd_load, is_capture_alias, capture_marker
 from highlight_delegate import HighlightDelegate
@@ -999,6 +999,28 @@ def with_deleted_reports(selected: list) -> list:
     return out
 
 
+def with_required_reports(selected, available):
+    """Run an applicable prerequisite before the report that consumes it."""
+    ordered = {}
+    visiting = set()
+
+    def add(script_name, module):
+        if script_name in ordered:
+            return
+        if script_name in visiting:
+            raise ValueError(f"Circular artifact report dependency: {script_name}")
+        visiting.add(script_name)
+        required = getattr(module, 'requires_report', None)
+        if required in available:
+            add(required, available[required])
+        visiting.remove(script_name)
+        ordered[script_name] = module
+
+    for script_name, module in selected:
+        add(script_name, module)
+    return list(ordered.items())
+
+
 class ArtifactRunnerWorker(QThread):
     log  = Signal(str)
     done = Signal()
@@ -1007,7 +1029,7 @@ class ArtifactRunnerWorker(QThread):
     def __init__(self, selected, zip_path, adapter, case_dir, platform: str,
                 guid_to_bundle: dict | None = None):
         super().__init__()
-        self._selected        = with_deleted_reports(selected)
+        self._selected        = selected
         self._zip_path        = zip_path
         self._adapter         = adapter
         self._case_dir        = case_dir
@@ -1085,7 +1107,20 @@ class ArtifactRunnerWorker(QThread):
                 earlier.setdefault(info.orig_filename, []).append(info.filename)
 
         try:
-            for script_name, module in self._selected:
+            required = {getattr(module, 'requires_report', None) for _, module in self._selected}
+            available = {}
+            if required - {None}:
+                from artifact_runner import list_artifacts
+                names = zip_obj.namelist()
+                for script_name, module in list_artifacts(self._platform):
+                    if script_name in required:
+                        matches = getattr(module, 'matches_archive_entry', None)
+                        if matches is None or any(map(matches, names)):
+                            available[script_name] = module
+            failed = set()
+            selected = with_required_reports(self._selected, available)
+            for script_name, module in with_deleted_reports(selected):
+                prerequisite = getattr(module, 'requires_report', None)
                 label = getattr(module, 'name', script_name)
                 self.log.emit(f"Running: {label}…")
                 reader = _RecordingZipView(zip_obj) if earlier else zip_obj
@@ -1108,13 +1143,16 @@ class ArtifactRunnerWorker(QThread):
                                            coverage_fingerprint=fingerprint)
                 except Exception:
                     pass
-                rows, error = run_artifact(
-                    script_name, module,
-                    self._zip_path, self._adapter,
-                    case_dir=self._case_dir,
-                    zip_obj=reader,
-                    guid_to_bundle=self._guid_to_bundle,
-                )
+                if prerequisite in failed:
+                    rows, error = [], f"Required report {prerequisite} failed"
+                else:
+                    rows, error = run_artifact(
+                        script_name, module,
+                        self._zip_path, self._adapter,
+                        case_dir=self._case_dir,
+                        zip_obj=reader,
+                        guid_to_bundle=self._guid_to_bundle,
+                    )
                 if earlier:
                     for line in _earlier_capture_warnings(reader.touched, earlier):
                         self.log.emit(line)
@@ -1122,6 +1160,7 @@ class ArtifactRunnerWorker(QThread):
                 for line in take_open_notes():
                     self.log.emit(line)
                 if error:
+                    failed.add(script_name)
                     self.log.emit(f"  Error: {error}")
                     # The run stays incomplete; its error is kept so the
                     # report can say why its rows are from an earlier run
@@ -1396,13 +1435,14 @@ class ArtifactRunnerDialog(QDialog):
                     _leaf(owner, script_name, mod)
             cat_item.setExpanded(True)
         layout.addWidget(tree, 1)
+        self._sync_required_reports()
+        tree.itemChanged.connect(lambda *_: self._sync_required_reports())
 
         pick = QHBoxLayout()
         for text, state in (("Tick all", Qt.CheckState.Checked),
                             ("Untick all", Qt.CheckState.Unchecked)):
             b = QPushButton(text)
-            b.clicked.connect(lambda _=False, st=state: [
-                it.setCheckState(0, st) for it, _sn, _m in self._checkboxes])
+            b.clicked.connect(lambda _=False, st=state: self._set_all_checked(st))
             pick.addWidget(b)
         pick.addStretch()
         layout.addLayout(pick)
@@ -1428,7 +1468,22 @@ class ArtifactRunnerDialog(QDialog):
         self._adapter         = adapter
         self._case_dir        = case_dir
 
+    def _set_all_checked(self, state):
+        with QSignalBlocker(self._tree):
+            for item, _, _ in self._checkboxes:
+                item.setCheckState(0, state)
+
+    def _sync_required_reports(self):
+        items = {name: item for item, name, _ in self._checkboxes}
+        available = {name: module for _, name, module in self._checkboxes}
+        selected = [(name, module) for item, name, module in self._checkboxes
+                    if item.checkState(0) == Qt.CheckState.Checked]
+        with QSignalBlocker(self._tree):
+            for name, _ in with_required_reports(selected, available):
+                items[name].setCheckState(0, Qt.CheckState.Checked)
+
     def _run(self):
+        self._sync_required_reports()
         selected = [
             (sn, mod)
             for it, sn, mod in self._checkboxes
@@ -2004,6 +2059,12 @@ class ArtifactViewerMixin:
         try:
             with closing(_open_results_db(self._case_dir)) as case_conn:
                 completed = list_completed_artifacts(case_conn)
+                if "airdrop_unified_logs" in completed and "airdrop_files" in completed:
+                    columns = {row[1] for row in case_conn.execute('PRAGMA table_info("artifact_airdrop_files")')}
+                    if "log_record_id" in columns:
+                        # The combined report now covers these log records.
+                        # Keep the old table for any saved row references.
+                        completed.remove("airdrop_unified_logs")
         except Exception:
             return
 
@@ -2143,7 +2204,22 @@ class ArtifactViewerMixin:
         interpreted and the underlying data changed -- rather than
         selecting the wrong row or raising."""
         self.center_tabs.setCurrentIndex(3)
-        self._art_show_report(script_name)
+        scan_detail = False
+        if script_name == "airdrop_files":
+            with closing(_open_results_db(self._case_dir)) as db:
+                columns = {row[1] for row in db.execute('PRAGMA table_info("artifact_airdrop_files")')}
+                if "rule_labels" in columns:
+                    record = db.execute(
+                        'SELECT rule_labels FROM artifact_airdrop_files WHERE rowid = ?', (report_rowid,)
+                    ).fetchone()
+                    scan_detail = bool(record and record[0] in ("Scanning mode", "AirDrop scanning mode"))
+        if scan_detail:
+            self._art_show_report(
+                script_name, scope=("rowid = ?", (report_rowid,), "Scanning mode from the Timeline"),
+                scope_key="airdrop_scan_detail",
+            )
+        else:
+            self._art_show_report(script_name)
 
         group_item = self._art_find_tree_item_by_role(_ART_GROUP + script_name)
         if group_item is not None:
@@ -3703,6 +3779,7 @@ class ArtifactViewerMixin:
         # visible-column space this establishes.
         hidden_fields = set(getattr(mod, 'hidden_fields', ())) if mod else set()
         self._art_table_model.set_hidden_columns(hidden_fields)
+        self._art_table_model.set_header_labels(getattr(mod, 'column_labels', {}) or {})
 
         # Raw-value timestamp columns (see timestamp_fields on the parser
         # module) get formatted per the case's UTC/handset/acquisition
@@ -3879,9 +3956,65 @@ class ArtifactViewerMixin:
             self._art_add_around_action(menu, index)
             self._art_add_replay_action(menu, index)
             self._art_add_timeline_action(menu, index)
+            self._art_add_unified_log_action(menu, index)
         if menu.isEmpty():
             return
         menu.exec(self._art_report_view.viewport().mapToGlobal(pos))
+
+    def _art_add_unified_log_action(self, menu, index) -> None:
+        if not getattr(self._art_current_mod, 'unified_log_context', False):
+            return
+        row = self._art_table_model.row_dict(index.row())
+        timestamp = to_unix_seconds(row.get('timestamp'), 's')
+        if timestamp is None:
+            return
+        raw_action = menu.addAction(
+            f"Show Unified Logs ±{UNIFIED_LOG_WINDOW_MINUTES:g} minutes on the Timeline"
+        )
+        raw_action.triggered.connect(lambda _=False: self._timeline_show_unified_window(
+            round(timestamp * 1000), "AirDrop"
+        ))
+        action = menu.addAction("Show selected Unified Logs around this time (±1 minute)")
+        action.setToolTip("Open records retained by the case's Unified Log scan near this timestamp.")
+        action.triggered.connect(
+            lambda _=False: self._art_show_unified_log_context(timestamp, row.get('log_record_id')))
+
+    def _art_show_unified_log_context(self, timestamp, log_record_id) -> None:
+        script = 'unified_log_important'
+        table = 'artifact_unified_log_important'
+        where = 'CAST("timestamp" AS REAL) BETWEEN ? AND ?'
+        bounds = (timestamp - 60, timestamp + 60)
+        target = None
+        try:
+            with closing(_open_results_db(self._case_dir)) as db:
+                columns = {row[1] for row in db.execute(f'PRAGMA table_info("{table}")')}
+                if 'timestamp' not in columns:
+                    self.status_bar.showMessage("Run Unified Logs — Selected Records to show log context.")
+                    return
+                if log_record_id and 'log_record_id' in columns:
+                    target = db.execute(
+                        f'SELECT rowid FROM "{table}" WHERE {where} AND log_record_id = ?',
+                        (*bounds, log_record_id),
+                    ).fetchone()
+        except sqlite3.Error as exc:
+            self.status_bar.showMessage(f"Could not read Unified Log context: {exc}")
+            return
+        from report_columns_store import WHOLE_REPORT
+        self._art_show_report(
+            script, scope=(where, bounds, "Selected Unified Logs within ±1 minute"),
+            scope_key=WHOLE_REPORT,
+        )
+        group = self._art_find_tree_item_by_role(_ART_GROUP + script)
+        if group is not None:
+            self._art_tree_view.setCurrentIndex(self._art_tree_model.indexFromItem(group))
+        self._art_pending_sort = 'timestamp'
+        if target:
+            self._art_pending_jump = target[0]
+        if self._art_filter_worker is None or not self._art_filter_worker.isRunning():
+            self._art_apply_pending_sort()
+            if target:
+                self._art_pending_jump = None
+                self._art_select_report_rowid(target[0])
 
     def _art_add_replay_action(self, menu, index) -> None:
         """"Open replay (scripts on)" on a cache page row: a report that
@@ -4333,7 +4466,13 @@ class ArtifactViewerMixin:
                        and self._art_hide_lowconf_checkbox.isChecked())
 
         scope = getattr(self, '_art_scope', None)
-        if not term and not hide_lowconf and not scope:
+        sql_scope = (scope[0], scope[1]) if scope else None
+        if (self._art_columns_script_name == "airdrop_files"
+                and "rule_labels" in self._art_table_model._columns
+                and self._art_scope_key != "airdrop_scan_detail"):
+            condition = """COALESCE("rule_labels", '') NOT IN ('Scanning mode', 'AirDrop scanning mode')"""
+            sql_scope = (f"({sql_scope[0]}) AND {condition}", sql_scope[1]) if sql_scope else (condition, ())
+        if not term and not hide_lowconf and not sql_scope:
             self._cancel_art_filter_worker()
             self._art_table_model.clear_filter()
             self._art_row_label.setText(f"{total:,} rows")
@@ -4359,7 +4498,7 @@ class ArtifactViewerMixin:
             self._art_table_model._columns,
             term, col_idx,
             exclude_low_confidence=hide_lowconf,
-            scope=(scope[0], scope[1]) if scope else None,
+            scope=sql_scope,
         )
         worker.done.connect(self._on_art_filter_done)
         self._art_filter_worker = worker

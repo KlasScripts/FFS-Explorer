@@ -1,17 +1,17 @@
-# Independent review request for the Unified Log AirDrop report
+# Independent review of AirDrop and Unified Logs
 
-Review the AirDrop Unified Logs change in FFS Explorer. Check source and run the report independently of the implementation transcript.
+Review the merged AirDrop report, its shared Unified Log scan, and the on-demand Timeline window. Compare the results independently on the same captures.
 
-- Read the thin report in `artifacts/ios/airdrop_unified_logs.py`, the shared case and SQLite code in `app/unified_log_case.py` and `app/unified_log_events.py`, and the threaded Mandiant visitor in `native/unified_log/src/main.rs`. Check that the report stays declarative and delegates the scan and storage.
-- Compare the seven ASCII case-insensitive rules with iLEAPP's `logarchive_airdrop` implementation. Compare row multisets with iLEAPP on the same captures, including the full message, duplicate counts and UTC times. Account for source path layout and iLEAPP's timestamp precision when comparing. AirDrop messages and state snapshots should remain evidence rows without implying a completed transfer.
+- Read the [merged AirDrop report](artifacts/ios/airdrop_files.py) and its [evidence notes](artifacts/ios/airdrop_files.notes.md). Check how the [shared scan](app/unified_log_case.py), [case storage](app/unified_log_events.py), and [native decoder](native/unified_log/src/main.rs) supply the report and the Timeline.
+- Check that all matches from the seven legacy ASCII case-insensitive rules still appear in the merged AirDrop evidence. Compare raw messages, duplicate counts, UTC times and source links. Check the additional lifecycle and discovery interpretations separately. Compare with the intended iLEAPP revision and account for its rule scope and timestamp precision.
 - Inspect capture discovery and temporary staging for loose `diagnostics` plus `uuidtext`, a standalone logarchive in an acquisition, and a logarchive within a sysdiagnose. Verify the original evidence stays read-only, temporary files get cleaned up, and source paths lead back to the acquisition. Check the memory and disk cost of staging a large sysdiagnose.
 - Check that per-worker reads retain oversize and string context from the whole capture. Verify identical results across 1, 2, 4, and 8 workers on stable snapshots. Verify that missing timesync does not turn raw timestamps into wall-clock values and that an interrupted or failed scan cannot mark an incomplete result as cached.
-- Verify packaging from the tag workflow through PyInstaller and run the report in the Windows EXE. Measure open-to-report time and cached rerun separately. The Mac prototype measured decoder-through-commit, which excludes input staging.
+- Compare indexed and unindexed reads of the same Timeline window. Verify that logs interleave with file and artifact times and that the red boundary rows mark the displayed interval. Verify packaging and operation in the Windows EXE. Measure input staging, decoding and display separately.
 - Use the Josh Hickman iOS 17 sysdiagnose, iOS 16.5 Cellebrite capture and iOS 27.2 simulator logs if available. Treat older Photos and Safari SQLite/Biome-only snapshots as separate sources from the simulator's Unified Log capture. Record any unavailable source and distinguish decoder agreement from ground truth for a known AirDrop transfer.
 
 Report findings by severity with file and line references, then list independently verified results and remaining gaps. Keep raw messages, workstation paths and case data out of the review text.
 
-## Initial verification
+## Historical verification of the standalone report
 
 | Capture | FFS Explorer | iLEAPP | Comparison |
 | --- | ---: | ---: | --- |
@@ -27,4 +27,4 @@ The x86_64 Windows MSVC target passed `cargo check`. The Mac source GUI freeze c
 
 The simulator state dump gives a process catalog key whose catalog entry stores PID 67,161. The older decoder reported the first component of that key, 3,149,197. The newer decoder resolves the catalog entry.
 
-The seven original patterns were validated against iLEAPP v2026.3.0. Current iLEAPP main uses a different AirDrop predicate with subsystem, category, process, and message conditions. Treat migration to the current rule set as an evidence-selection change and verify it separately against the original captures. The report in this change retains the validated rule set.
+The seven original patterns were validated against iLEAPP v2026.3.0. Current iLEAPP main uses a different AirDrop predicate with subsystem, category, process, and message conditions. Treat migration to the current rule set as an evidence-selection change and verify it separately against the original captures. The merged report carries forward those legacy matches and adds scoped observations. Treat the historical row counts above as a reference for the legacy selection.

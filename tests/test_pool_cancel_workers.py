@@ -1,6 +1,6 @@
 """A cancelled run ends its worker processes (exit code -SIGTERM) in
 media metadata (scan_all), keyword search (KeywordSearchWorker._search)
-and the embedded-media sweep (EmbeddedMediaScanWorker._run_jobs). Each
+and the embedded-media sweep (process_stages.run_sweep_jobs). Each
 takes the pool's process list before pool.shutdown, which sets
 pool._processes to None: read after it, as keyword search and the sweep
 did before 2026-11-27, there was nothing to end, and the workers of a run
@@ -82,8 +82,8 @@ def test_keyword_search_cancel_ends_the_workers(seen, tmp_path, monkeypatch):
 
 
 def test_embedded_media_cancel_ends_the_workers(main, seen, tmp_path, monkeypatch):
-    monkeypatch.setattr(main, '_EMBEDDED_MEDIA_PROCESSES', 2)
-    fake = type('W', (), {'isInterruptionRequested': lambda self: True})()
+    import process_stages
+    monkeypatch.setattr(process_stages, 'CPU_PROCESSES', 2)
     jobs = [('sqlite', f'x/{i}.db', None, None, None, None, None, None) for i in range(6)]
-    list(main.EmbeddedMediaScanWorker._run_jobs(fake, jobs))
+    list(process_stages.run_sweep_jobs(jobs, lambda: True))
     _assert_ended(seen['procs'])

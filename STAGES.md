@@ -96,6 +96,7 @@ For each report chosen:
 | Selection | Ticks, half ticks and the "Selected Only" tree are worked out from the folders holding ticked files, not each file. The Selected Only branch is planned in the background and only what is shown open is built. |
 | Media Browser list | The list for the view (duplicates hidden, seen files hidden, the Pictures/Videos/Graphics filter and its sort) is made in the background; the grid shows a page at a time. |
 | Thumbnails | Read, decoded and shrunk in separate processes (pictures, HEIC, JPEG 2000, video first frames), kept in `casecache.db`. The next page is prepared while you view this one. |
+| App icons | Each report in the report tree gets its app's icon, read from the phone (iOS: the app's own bundle; Android: the launcher's icon cache). Read in the background the first time the tree is shown, then kept in `casecache.db`. |
 | Report view | Rows are read from the database a page at a time as they are shown. Sort and filter run in the background. The version banner says when a newer parser version exists or the last run failed. |
 | Red flags | For chat reports: ranks chats by keyword lists and patterns (several categories in one session, request then media, media-heavy chats, unexplained deletions), in a separate process, kept until the report or keyword lists change. |
 | Database tab | Opens a database's committed view; shows the WAL difference and recovered (deleted/older) records, carved in a separate process and kept per database. |

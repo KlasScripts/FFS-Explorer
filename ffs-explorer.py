@@ -14214,6 +14214,34 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._duplicate_groups = _duplicate_groups_for(self._duplicate_files)
 
     def _on_nested_extraction_done(self):
+        """Process Case unpacked archives: add them to the tree and file
+        list. Their records are read and the plan made off the window
+        thread, as at case open (_nested_inject_plan); only applying it runs
+        here. Read here, they froze the window 1.2 s after unpacking on
+        IOS17 (v0.50.133 exe, 2026-12-08)."""
+        case_dir, metadata = self._case_dir, self.full_metadata
+        if not case_dir:
+            return
+
+        def work():
+            archives = _read_nested_archives(case_dir)
+            return archives, _nested_inject_plan(archives, metadata)
+
+        def done(result):
+            archives, plan = result
+            if self._case_dir != case_dir:
+                return
+            if self.full_metadata is metadata and plan is not None:
+                self._prefetched_nested_archives, self._prefetched_nested_plan = archives, plan
+            # else: the file list changed meanwhile: worked out again here
+            self._apply_nested_extraction()
+
+        def failed(_msg):
+            if self._case_dir == case_dir:
+                self._apply_nested_extraction()
+        off_window.run('nested archives injected', work, done=done, failed=failed)
+
+    def _apply_nested_extraction(self):
         saved_checked = set(self._checked_folders)
         before = set(self._nested_archive_map.keys())
 
@@ -14224,23 +14252,32 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Insert newly-extracted archive folders into the tree where their
         # parent is already visible, and auto-tick them when their parent
         # was checked so children appear in the aggregate file view.
+        # Each parent looked up, and its existing children read, once: per
+        # archive it was quadratic in a folder's size (1.5 s on the window
+        # thread after Process Case on IOS17, 2026-12-08).
+        parents = {}
         for ui_path in sorted(new_archives):
             parent_path = ui_path.rsplit('/', 1)[0] if '/' in ui_path else ''
-            parent_item = self._find_tree_item(parent_path)
+            if parent_path not in parents:
+                parent_item = self._find_tree_item(parent_path)
+                auto_tick = False
+                if parent_item is not None and parent_path in saved_checked:
+                    # Auto-tick when the parent was ticked AND every child it
+                    # had before these were added was ticked (vacuously true
+                    # when there were none). Before, an archive added earlier
+                    # in this loop counted as an unticked sibling, so only the
+                    # first new archive of a ticked folder was ticked.
+                    auto_tick = True
+                    if not self._item_has_placeholder(parent_item):
+                        for row in range(parent_item.rowCount()):
+                            cp = parent_item.child(row).data(Qt.ItemDataRole.UserRole)
+                            if cp and cp != _TREE_PLACEHOLDER and cp not in saved_checked:
+                                auto_tick = False
+                                break
+                parents[parent_path] = (parent_item, auto_tick)
+            parent_item, auto_tick = parents[parent_path]
             if parent_item is None:
                 continue
-            # Collect existing sibling paths before inserting the new item.
-            sibling_paths = []
-            if not self._item_has_placeholder(parent_item):
-                for row in range(parent_item.rowCount()):
-                    child = parent_item.child(row)
-                    cp = child.data(Qt.ItemDataRole.UserRole)
-                    if cp and cp != _TREE_PLACEHOLDER:
-                        sibling_paths.append(cp)
-            # Auto-tick when the parent was ticked AND every existing sibling
-            # was already ticked (vacuously true when there are no siblings).
-            auto_tick = (parent_path in saved_checked and
-                         all(s in saved_checked for s in sibling_paths))
             if auto_tick:
                 self._checked_folders.add(ui_path)
             check_state = (Qt.CheckState.Checked if auto_tick

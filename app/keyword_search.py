@@ -572,41 +572,9 @@ class KeywordSearchWorker(QThread):
             yield 1, ([(entry[0], entry_results)] if entry_results else [])
 
 
-@lru_cache(maxsize=32)
-def name_matches(keyword: str):
-    """callable(name) -> the matched span (start, end) in *name*, or None:
-    the keyword in any of its spellings (keyword_scan.keyword_forms: case,
-    composed / decomposed accents), case-insensitive."""
-    import unicodedata
-    forms = []
-    for f in keyword_scan.keyword_forms(keyword):
-        for g in (f, unicodedata.normalize('NFC', f), unicodedata.normalize('NFD', f)):
-            g = g.lower()
-            if g and g not in forms:
-                forms.append(g)
-
-    def match(name: str):
-        low = name.lower()
-        for g in forms:
-            i = low.find(g)
-            if i >= 0:
-                return i, i + len(g)
-        return None
-    return match
-
-
-def _match_name_or_path(path, match, full_path, display_path=None):
-    """Return the matching path spelling and the highlight span within it."""
-    start = 0 if full_path else path.rfind('/') + 1
-    text = path[start:].replace('\\', '/') if full_path else path[start:]
-    span = match(text) if text else None
-    if span is not None:
-        return path, (start + span[0], start + span[1])
-    if display_path is not None:
-        alias = display_path(path)
-        if alias != path:
-            return _match_name_or_path(alias, match, full_path)
-    return path, None
+# Moved to name_search.py (Qt-free, used in its own process); same names here.
+from name_search import name_matches, _match_name_or_path  # noqa: E402,F401
+import name_search  # noqa: E402
 
 
 class NameSearchWorker(QThread):
@@ -615,25 +583,34 @@ class NameSearchWorker(QThread):
     unpacked archives and carved media (in the file list). A folder that
     matches by name is one hit. In Names & Paths, a query containing a
     slash in either direction searches partial paths. Results as the main
-    worker's: (zip name, [(0, '[file name] ...' / '[folder name] ...')])."""
+    worker's: (zip name, [(0, '[file name] ...' / '[folder name] ...')]).
+    For a big case the matching runs in a process of its own (name_search);
+    only its candidates are checked here."""
 
     results_found = Signal(str, list)
     finished      = Signal(int)
 
     def __init__(self, keyword: str, files, folders, resolve, skip_entry=None, parent=None,
-                 *, include_path=None, full_path=False, is_folder=None, display_path=None):
+                 *, include_path=None, full_path=False, is_folder=None, display_path=None,
+                 display_map=None):
         super().__init__(parent)
         if full_path:
             keyword = keyword.replace('\\', '/')
+        self._keyword = keyword
         self._match = name_matches(keyword)
         self._files, self._folders = files, folders
         self._resolve, self._skip = resolve, skip_entry
         self._include = include_path
         self._full_path = full_path and '/' in keyword
         self._is_folder = is_folder
-        self._display_path = display_path
+        # display_map (container GUID -> bundle id) can go to the name-search
+        # process; a display_path callable cannot, and keeps the match here
+        self._display_map = display_map or None
+        self._own_display = display_path is not None
+        self._display_path = display_path or name_search.display_path_for(display_map)
         self._stop = threading.Event()
         self.visited = 0
+        self.where = 'thread'        # 'process' when matched in its own process
         # *folders* may be a callable giving the list, called here in run():
         # the case's folder list (FastZipBrowser._all_folder_names) is
         # rebuilt after Process Case adds folders, 1.7 s on IOS17's 475k
@@ -649,39 +626,67 @@ class NameSearchWorker(QThread):
         self._stop.set()
 
     def run(self):
-        hits = 0
-        batch = []
-        if callable(self._folders):
+        """In the name-search process for a big case (on this thread,
+        matching ~1M names shared Python's lock with the window and froze it
+        up to 5.5 s on IOS17, 2026-12-08), else here."""
+        self._hits = 0
+        self._batch = []
+        if callable(self._folders) and not name_search.is_layered(self._folders):
             self._folders = self._folders()
-            self.total = len(self._files) + len(self._folders)
-        for label, paths in (('file name', self._files), ('folder name', self._folders)):
-            for i, ui_path in enumerate(paths):
-                if not (i & 0x3FFF) and self._stop.is_set():
-                    break
-                self.visited += 1
-                matched_path, span = _match_name_or_path(
-                    ui_path, self._match, self._full_path, self._display_path)
-                if span is None:
-                    continue
-                if self._include is not None and not self._include(ui_path):
-                    continue
-                if label == 'file name' and self._is_folder is not None and self._is_folder(ui_path):
-                    continue
-                zip_name = self._resolve(ui_path)
-                if self._skip and self._skip(zip_name):
-                    continue
-                a, b = span
-                start = 0 if self._full_path else matched_path.rfind('/') + 1
-                context = f'[{label}] {matched_path[start:a]}[{matched_path[a:b]}]{matched_path[b:]}'
-                batch.append((zip_name, [(0, context)]))
-                hits += 1
-                if len(batch) >= 200:
-                    for n, h in batch:
-                        self.results_found.emit(n, h)
-                    batch = []
-        for n, h in batch:
+        self.total = len(self._files) + len(self._folders)
+        sources = [('file name', self._files), ('folder name', self._folders)]
+        done = False
+        if self.total >= name_search.PROCESS_MIN_NAMES and not self._own_display:
+            sent = []
+
+            def found(piece):
+                sent.append(1)
+                self._take(piece)
+            try:
+                looked = name_search.find_in_process(
+                    self._keyword, self._full_path, sources, self._display_map,
+                    stop=self._stop.is_set, on_found=found)
+                self.visited = self.total if looked is None else looked
+                self.where = 'process'
+                done = True
+            except Exception as exc:
+                import startup_log
+                startup_log.message('warning', f"name search: no process ({type(exc).__name__}); "
+                                               "matched on its thread")
+                if sent:                 # results already out: never looked for twice
+                    done = True
+        if not done:
+            def counted(paths):
+                for p in paths:
+                    self.visited += 1
+                    yield p
+            self._take(name_search.candidates(
+                self._keyword, self._full_path,
+                [(label, counted(paths)) for label, paths in sources],
+                self._display_path, stop=self._stop.is_set))
+        for n, h in self._batch:
             self.results_found.emit(n, h)
-        self.finished.emit(hits)
+        self.finished.emit(self._hits)
+
+    def _take(self, found) -> None:
+        """The checks that need the window's objects, on the candidates."""
+        for label, ui_path, matched_path, span in found:
+            if self._include is not None and not self._include(ui_path):
+                continue
+            if label == 'file name' and self._is_folder is not None and self._is_folder(ui_path):
+                continue
+            zip_name = self._resolve(ui_path)
+            if self._skip and self._skip(zip_name):
+                continue
+            a, b = span
+            start = 0 if self._full_path else matched_path.rfind('/') + 1
+            context = f'[{label}] {matched_path[start:a]}[{matched_path[a:b]}]{matched_path[b:]}'
+            self._batch.append((zip_name, [(0, context)]))
+            self._hits += 1
+            if len(self._batch) >= 200:
+                for n, h in self._batch:
+                    self.results_found.emit(n, h)
+                self._batch = []
 
 
 # ── NestedArchiveSearchWorker ─────────────────────────────────────────────────
@@ -3723,8 +3728,11 @@ class KeywordSearchMixin:
             else:
                 files = self.full_metadata.copy() if hasattr(self.full_metadata, 'table') \
                     else list(self.full_metadata)
-                folders = self._all_folder_names if hasattr(self, '_all_folder_names') \
-                    else list(self.folder_map)
+                # the folder map itself when it is the mapped file: the
+                # name-search process reads it there (name_search)
+                folders = (self.folder_map.copy() if name_search.is_layered(self.folder_map)
+                           else self._all_folder_names if hasattr(self, '_all_folder_names')
+                           else list(self.folder_map))
             app_scope = worker_scope == 'app_data'
             system_entry = self._ios_system_entry_check()
 
@@ -3739,7 +3747,7 @@ class KeywordSearchMixin:
             worker = NameSearchWorker(
                 term, files, folders, self._adapter.resolve, skip_entry=skip,
                 include_path=include, full_path=names_only, is_folder=self.folder_map.__contains__,
-                display_path=self._display_path if names_only and self.guid_to_bundle else None)
+                display_map=dict(self.guid_to_bundle) if names_only and self.guid_to_bundle else None)
             self._name_search_worker = worker
             generation = self._search_generation
 

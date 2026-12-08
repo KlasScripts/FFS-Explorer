@@ -249,3 +249,56 @@ def test_listeners_get_every_freeze_even_past_the_log_cap(fl, monkeypatch):
     s, text = max(heard)
     assert 0.6 < s < 1.5
     assert text.startswith('GUI froze')
+
+
+def test_sampled_locals_freed_on_the_gui_thread(fl, monkeypatch):
+    """A frame the watcher sampled owns its function's locals once the
+    function returns; they must be freed on the GUI thread (in beat), never
+    on the watcher: a QWidget freed there made PySide queue its delete to
+    the GUI thread, which crashed (2026-12-08). The watcher is held in the
+    middle of a sample until the sampled function has returned."""
+    freed_on = []
+    sampled, returned = threading.Event(), threading.Event()
+
+    class Local:
+        def __del__(self):
+            freed_on.append(threading.current_thread().name)
+
+    def holds_a_local():
+        obj = Local()          # noqa: F841 (kept alive by this frame only)
+        sampled.wait(5)        # until the watcher has this frame in a sample
+
+    def in_sample(frames):
+        for f in frames.values():
+            while f is not None:
+                if f.f_code is holds_a_local.__code__:
+                    return True
+                f = f.f_back
+        return False
+
+    real_cpu = fl._thread_cpu
+
+    def cpu_after_return(threads):   # runs mid-sample, after the frames are taken
+        if not sampled.is_set() and in_sample(sys._getframe(1).f_locals.get('frames') or {}):
+            sampled.set()
+            returned.wait(5)
+        return real_cpu(threads)
+    monkeypatch.setattr(fl, '_thread_cpu', cpu_after_return)
+
+    before_beat = []
+
+    def gui():
+        fl.start(None)
+        holds_a_local()
+        returned.set()         # the watcher finishes its sample and lets go
+        time.sleep(0.3)
+        before_beat.extend(freed_on)
+        fl.beat()
+        time.sleep(0.3)        # the watcher's next samples: still not freed there
+
+    t = threading.Thread(target=gui, name='gui')
+    t.start()
+    t.join(30)
+    assert sampled.is_set()
+    assert before_beat == []               # nothing freed on the watcher
+    assert freed_on == ['gui']             # freed by beat, on the GUI thread

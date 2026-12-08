@@ -212,8 +212,31 @@ def _enable_native_crash_dump(directory: str) -> None:
         import faulthandler
         _native_file = open(raw, 'w', encoding='utf-8')
         faulthandler.enable(file=_native_file, all_threads=True)
+        if sys.stderr is None:
+            # A windowed build has no stderr, where Python writes why it
+            # stopped ("Fatal Python error: <reason>"): only the abort that
+            # follows reached the dump (v0.50.131, IOS17 search after Process
+            # Case, 2026-12-07). The same private file takes it.
+            os.dup2(_native_file.fileno(), 2)
     except Exception:
         pass
+
+
+_QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"|<[^<>]*>")
+_PATHLIKE = re.compile(r'\S*[\\/]\S*')
+
+
+def _shareable_reason(line: str) -> str:
+    """A crash header line with its reason ('Fatal Python error:
+    PyEval_RestoreThread: the function must be called with the GIL held')
+    kept, quoted text dropped and any path cut to its file name; a thread
+    header is cut to 'Thread 0x...'."""
+    head = _FH_HEAD.match(line).group(0)
+    if head.startswith(('Thread', 'Current thread')):
+        return head
+    reason = _QUOTED.sub('…', line[len(head):])
+    reason = _PATHLIKE.sub(lambda m: re.split(r'[\\/]', m.group(0).rstrip('\\/'))[-1], reason)
+    return (head + reason)[:300]
 
 
 def shareable_native_dump(text: str) -> list[str]:
@@ -227,22 +250,35 @@ def shareable_native_dump(text: str) -> list[str]:
             func = m['func'] if _code_name.match(m['func']) else '?'
             out.append(f'  {name}:{m["line"]} {func}')
         elif _FH_HEAD.match(line.strip()):
-            out.append(_FH_HEAD.match(line.strip()).group(0))
+            out.append(_shareable_reason(line.strip()))
     return out
 
 
-def write_stack_snapshot(file, event: str) -> None:
+# Frames sampled by a watchdog thread, never let go (see write_stack_snapshot).
+_kept_frames: list = []
+
+
+def write_stack_snapshot(file, event: str, hold: list | None = None) -> None:
+    """Every thread's stack to *file*. Each frame object reached is kept in
+    *hold* (default: for the session): a frame whose function has returned
+    owns its locals, and letting go of it here would free any QWidget among
+    them off the GUI thread (freeze_log._tick)."""
     try:
         if file is None:
             return
+        keep = _kept_frames if hold is None else hold
         file.write(f'\n{time.strftime("%Y-%m-%d %H:%M:%S")} {event}\n')
-        for index, frame in enumerate(sys._current_frames().values(), 1):
+        frames = sys._current_frames()
+        keep.append(frames)
+        for index, frame in enumerate(frames.values(), 1):
             file.write(f'Thread {index}:\n')
             for _ in range(50):
                 if frame is None:
                     break
                 file.write(f'  {_location_text(frame)}\n')
                 frame = frame.f_back
+                if frame is not None:
+                    keep.append(frame)
         file.flush()
     except Exception:
         pass

@@ -121,7 +121,7 @@ def test_report_app_id():
     assert app_icons.report_app_id(None) is None
 
 
-def test_read_once_per_case(tmp_path):
+def test_only_report_apps_read_once_per_case(tmp_path):
     registry, folder_map, read = _ios_case()
     calls = []
 
@@ -132,10 +132,27 @@ def test_read_once_per_case(tmp_path):
     from contextlib import closing
     from db_utils import _open_cache_db, save_app_registry
     with closing(_open_cache_db(case)) as db:
-        save_app_registry(db, [dict(r, display_name='', team_id='', data_container_path=None,
-                                    app_group_ids=list(r['app_group_paths'])) for r in registry])
+        save_app_registry(db, [dict(r, display_name='', team_id='', data_container_path=None)
+                               for r in registry])
         db.commit()
-    first = app_icons.ensure(case, False, folder_map, counted)
-    assert set(first) == {'com.example.chat'} and calls
-    calls.clear()
-    assert app_icons.ensure(case, False, folder_map, counted) == first and not calls
+    # no report app: nothing read
+    assert app_icons.ensure(case, False, folder_map, counted, set()) == {} and not calls
+    first = app_icons.ensure(case, False, folder_map, counted,
+                             {'com.example.chat', 'com.apple.mobilesafari'})
+    assert first['com.example.chat'] and first['com.apple.mobilesafari'] is None
+    assert calls
+    calls.clear()     # both stored, the one without an icon too: not read again
+    assert app_icons.ensure(case, False, folder_map, counted,
+                            {'com.example.chat', 'com.apple.mobilesafari'}) == first
+    assert not calls
+
+
+def test_android_reads_only_the_wanted_packages(tmp_path):
+    _launcher_db(tmp_path / 'app_icons.db')
+    data = (tmp_path / 'app_icons.db').read_bytes()
+    dbs = 'data/data/com.google.android.apps.nexuslauncher/databases'
+    folder_map = {'data/data': ['data/data/com.google.android.apps.nexuslauncher'],
+                  dbs: [f'{dbs}/app_icons.db']}
+    got = app_icons.android_icons([f'{dbs}/app_icons.db'], folder_map,
+                                  {f'{dbs}/app_icons.db': data}.get, wanted={'com.other'})
+    assert got == {}

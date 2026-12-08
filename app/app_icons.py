@@ -15,10 +15,11 @@ Android: the launcher's own icon cache: every
 `componentName` and `icon` (the Pixel Launcher and Launcher3 schema; 441
 icons on the Android 14 image), the main user's (profile 0) icon first.
 
+Only the apps that have a report are looked for, each once per case.
 Never guessed: an app with no icon on the phone gets none (no generic
 picture). Each icon is kept as a small PNG in casecache.db `app_icons`
-(app id → png, the file it came from), stamped with ICONS_VERSION in
-`app_icons_meta`, so it is read from the archive once per case.
+(app id → png or NULL for none, the file it came from), stamped with
+ICONS_VERSION in `app_icons_meta`.
 
 Qt-free: `ensure` runs on a worker thread (off_window).
 """
@@ -32,7 +33,7 @@ import struct
 import zlib
 from contextlib import closing
 
-ICONS_VERSION = '1'
+ICONS_VERSION = '2'
 ICON_PX = 32             # stored size; the tree shows them at 16-20 px
 _VERSION_KEY = 'app_icons_version'
 
@@ -110,12 +111,14 @@ def _bundle_folder(raw_path: str, folder_map) -> str | None:
     return None
 
 
-def ios_icons(registry: list, folder_map, read) -> dict:
-    """{bundle_id: (png, source ui_path)} for every app in *registry*
-    whose bundle holds its icon. *read(ui_path)* gives a file's bytes
-    (None when it can't)."""
+def ios_icons(registry: list, folder_map, read, wanted=None) -> dict:
+    """{bundle_id: (png, source ui_path)} for the apps in *registry* (only
+    the bundle ids in *wanted*, when given) whose bundle holds their icon.
+    *read(ui_path)* gives a file's bytes (None when it can't)."""
     out = {}
     for row in registry:
+        if wanted is not None and row.get('bundle_id') not in wanted:
+            continue
         folder = _bundle_folder(row.get('bundle_container_path'), folder_map)
         if not folder:
             continue
@@ -160,9 +163,10 @@ def android_icon_dbs(folder_map) -> list[str]:
     return found
 
 
-def android_icons(db_paths: list, folder_map, read) -> dict:
-    """{package: (png, source ui_path)} from the launcher icon caches,
-    the main user's (profile 0) icon first, then the lowest profile."""
+def android_icons(db_paths: list, folder_map, read, wanted=None) -> dict:
+    """{package: (png, source ui_path)} from the launcher icon caches (only
+    the packages in *wanted*, when given), the main user's (profile 0) icon
+    first, then the lowest profile."""
     from artifact_runner import open_db_readonly
     from sqlite_reader import new_temp_dir
     out, best = {}, {}
@@ -190,7 +194,8 @@ def android_icons(db_paths: list, folder_map, read) -> dict:
                                     'WHERE icon IS NOT NULL'):
                     pkg = (r[0] or '').split('/', 1)[0]
                     rank = (r[1] or 0) if isinstance(r[1], int) else 0
-                    if not pkg or (pkg in best and best[pkg] <= rank):
+                    if (not pkg or (wanted is not None and pkg not in wanted)
+                            or (pkg in best and best[pkg] <= rank)):
                         continue
                     png = small_png(r[2])
                     if png:
@@ -203,55 +208,48 @@ def android_icons(db_paths: list, folder_map, read) -> dict:
 
 
 # ── the case's stored icons ───────────────────────────────────────────────
-def load(case_dir: str) -> dict | None:
-    """{app id: png} as stored for this case, or None when not read yet
-    (or read by an older ICONS_VERSION)."""
-    from db_utils import _open_cache_db
-    try:
-        with closing(_open_cache_db(case_dir)) as db:
-            _create(db)
-            row = db.execute('SELECT value FROM app_icons_meta WHERE key = ?',
-                             (_VERSION_KEY,)).fetchone()
-            if not row or row[0] != ICONS_VERSION:
-                return None
-            return dict(db.execute('SELECT app_id, png FROM app_icons'))
-    except Exception:
-        return None
-
-
 def _create(db) -> None:
-    db.execute('CREATE TABLE IF NOT EXISTS app_icons ('
-               'app_id TEXT PRIMARY KEY, png BLOB NOT NULL, source TEXT)')
+    """The tables, emptied when made by another ICONS_VERSION. A row with
+    png NULL: the app was looked for and the phone holds no icon of it."""
     db.execute('CREATE TABLE IF NOT EXISTS app_icons_meta (key TEXT PRIMARY KEY, value TEXT)')
-
-
-def save(case_dir: str, icons: dict) -> None:
-    from db_utils import _open_cache_db
-    with closing(_open_cache_db(case_dir)) as db:
-        _create(db)
-        db.execute('DELETE FROM app_icons')
-        db.executemany('INSERT INTO app_icons (app_id, png, source) VALUES (?, ?, ?)',
-                       [(k, png, src) for k, (png, src) in icons.items()])
+    row = db.execute('SELECT value FROM app_icons_meta WHERE key = ?',
+                     (_VERSION_KEY,)).fetchone()
+    if not row or row[0] != ICONS_VERSION:
+        db.execute('DROP TABLE IF EXISTS app_icons')
         db.execute('INSERT OR REPLACE INTO app_icons_meta (key, value) VALUES (?, ?)',
                    (_VERSION_KEY, ICONS_VERSION))
+    db.execute('CREATE TABLE IF NOT EXISTS app_icons ('
+               'app_id TEXT PRIMARY KEY, png BLOB, source TEXT)')
+
+
+def ensure(case_dir: str, android: bool, folder_map, read, app_ids) -> dict:
+    """{app id: png or None} for *app_ids* (the apps that have a report):
+    stored ones, the rest read from the archive now and stored (None too,
+    so an app without an icon is not looked for again). For a worker
+    thread."""
+    from db_utils import _open_cache_db, load_app_registry
+    wanted = {a for a in app_ids if a}
+    with closing(_open_cache_db(case_dir)) as db:
+        _create(db)
         db.commit()
-
-
-def ensure(case_dir: str, android: bool, folder_map, read) -> dict:
-    """The case's icons {app id: png}: stored ones, else read from the
-    archive now and stored. For a worker thread."""
-    got = load(case_dir)
-    if got is not None:
+        got = {a: png for a, png in db.execute('SELECT app_id, png FROM app_icons')
+               if a in wanted}
+        missing = wanted - set(got)
+        registry = load_app_registry(db) if missing and not android else []
+    if not missing:
         return got
     if android:
-        icons = android_icons(android_icon_dbs(folder_map), folder_map, read)
+        found = android_icons(android_icon_dbs(folder_map), folder_map, read, missing)
     else:
-        from db_utils import _open_cache_db, load_app_registry
-        with closing(_open_cache_db(case_dir)) as db:
-            registry = load_app_registry(db)
-        icons = ios_icons(registry, folder_map, read)
-    save(case_dir, icons)
-    return {k: png for k, (png, _src) in icons.items()}
+        found = ios_icons(registry, folder_map, read, missing)
+    rows = [(a, *(found.get(a) or (None, None))) for a in sorted(missing)]
+    with closing(_open_cache_db(case_dir)) as db:
+        _create(db)
+        db.executemany('INSERT OR REPLACE INTO app_icons (app_id, png, source) VALUES (?, ?, ?)',
+                       rows)
+        db.commit()
+    got.update((a, png) for a, png, _src in rows)
+    return got
 
 
 # ── which app a report belongs to ─────────────────────────────────────────

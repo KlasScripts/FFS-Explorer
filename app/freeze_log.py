@@ -95,6 +95,19 @@ _state = {
     'started': False, 'stopped': False,
 }
 _lock = threading.Lock()
+
+# Every frame object the watcher touches is kept in this tick's list
+# (_tick), and each tick's list is handed to the GUI thread (_release),
+# which lets go of every list but the newest in beat() (the watcher still
+# holds the newest until it starts the next tick). A frame whose function returned while the
+# watcher held it owns that function's locals; freed on the watcher, a
+# QWidget among them made PySide queue its C++ delete to the GUI thread
+# (Shiboken::BindingManager::runDeletionInMainThread), and the GUI thread
+# crashed running that queue (access violation, Keyword Search after
+# Process Case on IOS17, 2026-12-08: 16 widgets freed on this thread in
+# two runs). So nothing a sampled frame holds is freed on the watcher.
+_tick: list = []
+_release: list = []
 recent: list[dict] = []   # the last few freezes (for tests and diagnostics)
 # called as listener(seconds, text) for every freeze, logged or not (the
 # scripted freeze check, app/freeze_check.py); runs on the watcher thread
@@ -138,6 +151,10 @@ def beat() -> None:
     get the lock now and then while the watcher gets none for many seconds
     (19.5 s during Windows extraction, 2026-11-20), so several freezes can
     pass that it never sees running."""
+    # The frames the watcher sampled, freed on this thread. Never its newest
+    # list: the watcher still holds that one until it has made the next.
+    while len(_release) > 1:
+        _release.pop(0)
     now = time.monotonic()
     if now - _state['last'] >= THRESHOLD_S and not _state['in_freeze']:
         missed = _state['missed']
@@ -147,10 +164,15 @@ def beat() -> None:
 
 
 def _frames(frame, depth: int) -> tuple:
+    """*frame* and its callers as code locations; every frame object
+    reached is kept in this tick's list (_tick) before it is let go."""
     out = []
     while frame is not None and len(out) < depth:
         out.append(startup_log.code_location(frame))
-        frame = frame.f_back
+        back = frame.f_back
+        if back is not None:
+            _tick.append(back)
+        frame = back
     return tuple(out)
 
 
@@ -368,10 +390,12 @@ def _log_missed(frames, names, cpu, late: float) -> None:
 
 
 def _watch() -> None:
+    global _tick
     mine = _state       # a module reload (tests) replaces it: this watcher then ends
     t_prev = time.monotonic()
     while True:
         time.sleep(SAMPLE_S)
+        _tick = tick = []
         try:
             with _lock:
                 now = time.monotonic()
@@ -380,6 +404,7 @@ def _watch() -> None:
                 if _state is not mine or _state['stopped']:
                     return
                 frames = sys._current_frames()
+                tick.append(frames)
                 threads = threading.enumerate()
                 names = {t.ident: f'Thread {t.ident}' for t in threads}
                 cpu = _thread_cpu(threads)
@@ -403,13 +428,15 @@ def _watch() -> None:
                 del frames
         except Exception:
             pass
+        finally:
+            _release.append(tick)     # let go of on the GUI thread (beat)
 
 
 def _dump_all(gap: float) -> None:
     """Every thread's stack to crash.log, from the watcher thread while it
     holds the interpreter lock (the other threads are stopped meanwhile)."""
     startup_log.write_stack_snapshot(
-        _crash_file, f"GUI not responding for {gap:.0f} s; every thread's stack:",
+        _crash_file, f"GUI not responding for {gap:.0f} s; every thread's stack:", hold=_tick,
     )
 
 

@@ -199,6 +199,20 @@ def _discover_all_archives(
     return results
 
 
+def discover_archives(case_dir, ui_metadata: dict, ffs_adapter, unscoped: bool = False) -> list[dict]:
+    """_discover_all_archives with the case's saved header types, read here
+    (on the stage's own thread or process): read on the window's thread
+    they froze it 0.5-0.6 s on IOS17 (2026-12-08)."""
+    overrides = {}
+    if case_dir:
+        try:
+            with closing(_open_cache_db(case_dir)) as db:
+                overrides = load_header_types(db)
+        except Exception:
+            pass
+    return _discover_all_archives(ui_metadata, ffs_adapter, overrides, unscoped=unscoped)
+
+
 def _collect_nested_archive_candidates(
     ui_metadata: dict,
     ffs_adapter,

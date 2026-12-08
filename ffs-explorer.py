@@ -21,6 +21,7 @@ import zlib
 import json
 import hashlib
 import threading
+import traceback
 import struct
 import plistlib
 import xml.dom.minidom
@@ -443,6 +444,7 @@ from file_types import (  # noqa: E402
 )
 
 import process_stages
+import stage_host
 from process_stages import (  # noqa: E402  (moved there in phase 1, 2026-12-07)
     _build_cached_zip_view, _copy_metadata, _save_header_types_now,
     _EXTRACTABLE_TYPES, _is_extractable, _classify_archive,
@@ -4973,14 +4975,64 @@ class PreferencesDialog(QDialog):
         self.accept()
 
 
-class HeaderScanWorker(QThread):
+def _run_stage(host, fn: str, kwargs: dict, events: dict | None = None, cancel_check=None):
+    """process_stages.<fn>(**kwargs) in Process Case's stage process
+    (*host*, stage_host.StageHost) or, with no host or one that could not
+    start, on this thread as before (logged). *events*: the stage's
+    callbacks by keyword. stage_host.StageFailed (the stage raised, or its
+    process ended) is left to the caller: never run again here."""
+    events = dict(events or {})
+    if host is not None:
+        try:
+            return host.call(fn, kwargs, events, cancel_check)
+        except stage_host.HostUnavailable as exc:
+            startup_log.message('warning', f"Process Case: no stage process ({exc}); "
+                                           "this stage runs in the window's process")
+    if fn not in stage_host._NO_CANCEL:
+        events['cancel_check'] = cancel_check
+    return getattr(process_stages, fn)(**kwargs, **events)
+
+
+class _StageThread(QThread):
+    """A Process Case stage's thread: waits for the stage process (*host*)
+    or runs the stage itself. *failed_text* says why the stage ended
+    without its result (stage_host.StageFailed); stage_failed carries it."""
+    stage_failed = Signal(str)
+
+    def __init__(self, parent=None, host=None):
+        super().__init__(parent)
+        self._host = host
+        self.failed_text = ''
+
+    def _stage(self, fn: str, kwargs: dict, events: dict | None = None, cancel_check=None):
+        """Any error becomes StageFailed: a stage thread that raised used to
+        end without its done signal, and the dialog waited for it forever."""
+        try:
+            return _run_stage(self._host, fn, kwargs, events,
+                              cancel_check or self.isInterruptionRequested)
+        except (stage_host.StageFailed, process_stages.StageSkipped):
+            raise
+        except Exception as exc:
+            tb = traceback.extract_tb(exc.__traceback__)[-3:]
+            at = ' <- '.join(f'{os.path.basename(f.filename)}:{f.lineno} {f.name}'
+                             for f in reversed(tb))
+            raise stage_host.StageFailed(f'{type(exc).__name__} at {at}') from exc
+
+    def _stage_failed_with(self, exc) -> None:
+        self.failed_text = str(exc) or type(exc).__name__
+        startup_log.message('warning', f"Process Case stage failed: {self.failed_text}")
+        self.stage_failed.emit(self.failed_text)
+
+
+class HeaderScanWorker(_StageThread):
     """The header scan (process_stages.header_scan) on a thread: re-running
     a header scan after the case is loaded."""
     progress = Signal(int)   # remaining count
     done     = Signal(object)  # {ui_path: detected_type}, saved (object: off_window, no Qt copy)
 
-    def __init__(self, zip_path, ui_metadata, ffs_adapter, delta=None, case_dir=None, tier: int = 1):
-        super().__init__()
+    def __init__(self, zip_path, ui_metadata, ffs_adapter, delta=None, case_dir=None, tier: int = 1,
+                 host=None):
+        super().__init__(host=host)
         self._zip_path        = zip_path
         self._ui_metadata     = ui_metadata
         self._adapter         = ffs_adapter
@@ -4990,10 +5042,14 @@ class HeaderScanWorker(QThread):
         self.copies_read_once = 0
 
     def run(self):
-        results, self.copies_read_once = process_stages.header_scan(
-            self._zip_path, self._case_dir, self._ui_metadata, self._adapter,
-            delta=self._delta, tier=self.tier, progress=self.progress.emit,
-            cancel_check=self.isInterruptionRequested)
+        try:
+            results, self.copies_read_once = self._stage('header_scan', dict(
+                zip_path=self._zip_path, case_dir=self._case_dir,
+                ui_metadata=self._ui_metadata, ffs_adapter=self._adapter,
+                delta=self._delta, tier=self.tier), {'progress': self.progress.emit})
+        except stage_host.StageFailed as exc:
+            self._stage_failed_with(exc)
+            results = {}
         self.done.emit(results)
 
 
@@ -5031,7 +5087,7 @@ class SingleFileScanWorker(QThread):
         self.done.emit(results)
 
 
-class NestedArchiveWorker(QThread):
+class NestedArchiveWorker(_StageThread):
     """Unpacks Archive-type files from the FFS zip into
     case_dir/nested_archives/ and records each in casecache.db
     (process_stages.unpack_archives) on a thread."""
@@ -5043,8 +5099,8 @@ class NestedArchiveWorker(QThread):
     finished      = Signal(int, int, int)  # (success_count incl. already done, error_count, newly extracted)
 
     def __init__(self, zip_path, case_dir, candidates, ui_metadata,
-                 ffs_adapter, delta=None, parent=None):
-        super().__init__(parent)
+                 ffs_adapter, delta=None, parent=None, host=None):
+        super().__init__(parent, host=host)
         self._zip_path        = zip_path
         self._case_dir        = case_dir
         self._candidates      = candidates      # list of ui_path strings
@@ -5053,10 +5109,15 @@ class NestedArchiveWorker(QThread):
         self._delta           = delta
 
     def run(self):
-        res = process_stages.unpack_archives(
-            self._zip_path, self._case_dir, self._candidates, self._ui_metadata,
-            self._adapter, progress=self.progress.emit, item_done=self.item_done.emit,
-            item_error=self.item_error.emit, cancel_check=self.isInterruptionRequested)
+        try:
+            res = self._stage('unpack_archives', dict(
+                zip_path=self._zip_path, case_dir=self._case_dir, candidates=self._candidates,
+                ui_metadata=self._ui_metadata, ffs_adapter=self._adapter),
+                {'progress': self.progress.emit, 'item_done': self.item_done.emit,
+                 'item_error': self.item_error.emit})
+        except stage_host.StageFailed as exc:
+            self._stage_failed_with(exc)
+            res = {'ok': 0, 'err': 0, 'new': 0, 'gzip_types': {}}
         if res['gzip_types']:
             self.types_updated.emit(res['gzip_types'])
         self.finished.emit(res['ok'], res['err'], res['new'])
@@ -5173,24 +5234,28 @@ def _extract_sidecar_hashes(path: str) -> set:
     return hashes
 
 
-class IntegrityCheckWorker(QThread):
+class IntegrityCheckWorker(_StageThread):
     """Computes the SHA256 of the FFS zip in a background thread
     (process_stages.integrity_hash)."""
     # 'qint64' — a plain int signal is 32-bit in C++ and overflows past 2 GB
     progress = Signal('qint64', 'qint64')   # (bytes_done, bytes_total)
     done     = Signal(str)                  # computed hex digest, '' on cancel/error
 
-    def __init__(self, zip_path: str, parent=None):
-        super().__init__(parent)
+    def __init__(self, zip_path: str, parent=None, host=None):
+        super().__init__(parent, host=host)
         self._zip_path = zip_path
 
     def run(self):
-        self.done.emit(process_stages.integrity_hash(
-            self._zip_path, progress=self.progress.emit,
-            cancel_check=self.isInterruptionRequested))
+        try:
+            digest = self._stage('integrity_hash', dict(zip_path=self._zip_path),
+                                 {'progress': self.progress.emit})
+        except stage_host.StageFailed as exc:
+            self._stage_failed_with(exc)
+            digest = ''
+        self.done.emit(digest)
 
 
-class EmbeddedMediaScanWorker(QThread):
+class EmbeddedMediaScanWorker(_StageThread):
     """The embedded-media sweep (process_stages.embedded_media_sweep: the
     design, the processing registry and the known-noise skip list are
     described there and in app/embedded_media_scan.py) on a thread. Owns
@@ -5202,8 +5267,8 @@ class EmbeddedMediaScanWorker(QThread):
 
     def __init__(self, zip_path, case_dir, ui_metadata, header_type_overrides,
                  ffs_adapter, delta=None, scan_folders=None, skip_entries=None,
-                 guid_to_bundle=None, folder_map=None, parent=None):
-        super().__init__(parent)
+                 guid_to_bundle=None, folder_map=None, parent=None, host=None):
+        super().__init__(parent, host=host)
         self._zip_path        = zip_path
         self._case_dir        = case_dir
         self._ui_metadata     = ui_metadata
@@ -5218,15 +5283,21 @@ class EmbeddedMediaScanWorker(QThread):
         self._folder_map      = folder_map
 
     def run(self):
-        self.finished_scan.emit(process_stages.embedded_media_sweep(
-            self._zip_path, self._case_dir, self._ui_metadata, self._overrides, self._adapter,
-            delta=self._delta, scan_folders=self._scan_folders,
-            skip_entries=self._skip_entries, guid_to_bundle=self._guid_to_bundle,
-            folder_map=self._folder_map, discovery=self.discovery_done.emit,
-            progress=self.progress.emit, cancel_check=self.isInterruptionRequested))
+        try:
+            summary = self._stage('embedded_media_sweep', dict(
+                zip_path=self._zip_path, case_dir=self._case_dir,
+                ui_metadata=self._ui_metadata, overrides=self._overrides,
+                ffs_adapter=self._adapter, delta=self._delta, scan_folders=self._scan_folders,
+                skip_entries=self._skip_entries, guid_to_bundle=self._guid_to_bundle,
+                folder_map=self._folder_map),
+                {'discovery': self.discovery_done.emit, 'progress': self.progress.emit})
+        except stage_host.StageFailed as exc:
+            self._stage_failed_with(exc)
+            summary = {'error': self.failed_text}
+        self.finished_scan.emit(summary)
 
 
-class MediaMetadataScanWorker(QThread):
+class MediaMetadataScanWorker(_StageThread):
     """EXIF/video-container metadata (process_stages.media_metadata) on a
     thread: the main archive's pictures and videos in scan_folders()
     (_collect_media_metadata_candidates), plus *local_candidates*
@@ -5238,8 +5309,9 @@ class MediaMetadataScanWorker(QThread):
     done     = Signal(object)  # {ui_path: {field: value, ...}}, already saved
 
     def __init__(self, zip_path, case_dir, ui_metadata, ffs_adapter,
-                 header_type_overrides, local_candidates, delta=None, run_type=None):
-        super().__init__()
+                 header_type_overrides, local_candidates, delta=None, run_type=None,
+                 host=None):
+        super().__init__(host=host)
         self._zip_path = zip_path
         self._case_dir = case_dir
         self._ui_metadata = ui_metadata
@@ -5250,14 +5322,21 @@ class MediaMetadataScanWorker(QThread):
         self._run_type = run_type    # run_log entry; ProcessDialog's next open reads it
 
     def run(self):
-        self.done.emit(process_stages.media_metadata(
-            self._zip_path, self._case_dir, self._ui_metadata, self._adapter,
-            self._overrides, self._local_candidates, delta=self._delta,
-            run_type=self._run_type, progress=self.progress.emit,
-            cancel_check=self.isInterruptionRequested))
+        kwargs = dict(zip_path=self._zip_path, case_dir=self._case_dir,
+                      ui_metadata=self._ui_metadata, ffs_adapter=self._adapter,
+                      overrides=self._overrides, local_candidates=self._local_candidates,
+                      delta=self._delta)
+        if self._run_type is not None:
+            kwargs['run_type'] = self._run_type
+        try:
+            results = self._stage('media_metadata', kwargs, {'progress': self.progress.emit})
+        except stage_host.StageFailed as exc:
+            self._stage_failed_with(exc)
+            results = {}
+        self.done.emit(results)
 
 
-class DuplicateDetectionWorker(QThread):
+class DuplicateDetectionWorker(_StageThread):
     """Duplicate detection (process_stages.duplicates: size+CRC32, MD5 to
     confirm, A-69–A-71) on a thread. *confirm_group*: duplicate_scan's,
     None reads every group."""
@@ -5267,8 +5346,8 @@ class DuplicateDetectionWorker(QThread):
     done     = Signal(object, bool)  # {ui_path: {'md5':, 'size':, 'group_size':}} (already saved), complete
 
     def __init__(self, zip_path, case_dir, ui_metadata, ffs_adapter, run_type,
-                 confirm_group=None):
-        super().__init__()
+                 confirm_group=None, host=None):
+        super().__init__(host=host)
         self._zip_path = zip_path
         self._case_dir = case_dir
         self._ui_metadata = ui_metadata
@@ -5279,18 +5358,21 @@ class DuplicateDetectionWorker(QThread):
 
     def run(self):
         try:
-            results, complete, self.n_groups = process_stages.duplicates(
-                self._zip_path, self._case_dir, self._ui_metadata, self._adapter,
-                run_type=self._run_type, confirm_group=self._confirm_group,
-                collected=self.collected.emit, progress=self.progress.emit,
-                cancel_check=self.isInterruptionRequested)
+            results, complete, self.n_groups = self._stage('duplicates', dict(
+                zip_path=self._zip_path, case_dir=self._case_dir,
+                ui_metadata=self._ui_metadata, ffs_adapter=self._adapter,
+                run_type=self._run_type, confirm_group=self._confirm_group),
+                {'collected': self.collected.emit, 'progress': self.progress.emit})
         except process_stages.StageSkipped as exc:
             self.skipped.emit(str(exc))
             return
+        except stage_host.StageFailed as exc:
+            self._stage_failed_with(exc)
+            results, complete = {}, False
         self.done.emit(results, complete)
 
 
-class LevelDbIndexWorker(QThread):
+class LevelDbIndexWorker(_StageThread):
     """Decodes planned LevelDB/IndexedDB folders for Keyword Search and
     saves their rows (process_stages.leveldb_index) on a thread. Each job
     comes from LevelDbViewerMixin.plan_leveldb_search_index, made on the
@@ -5300,7 +5382,7 @@ class LevelDbIndexWorker(QThread):
 
     def __init__(self, case_dir: str, jobs: list, version: str,
                  failed: list | None = None, cancel_check=None, parent=None):
-        super().__init__(parent)
+        super().__init__(parent)      # on this thread: its jobs hold open archive handles
         self._case_dir = case_dir
         self._jobs = jobs
         self._version = version
@@ -5312,9 +5394,15 @@ class LevelDbIndexWorker(QThread):
             self._cancel_check and self._cancel_check())
 
     def run(self):
-        failed, cancelled = process_stages.leveldb_index(
-            self._case_dir, self._jobs, self._version, failed=self._failed,
-            progress=self.progress.emit, cancel_check=self._stopping)
+        try:
+            failed, cancelled = self._stage('leveldb_index', dict(
+                case_dir=self._case_dir, jobs=self._jobs, version=self._version,
+                failed=self._failed), {'progress': self.progress.emit}, self._stopping)
+        except stage_host.StageFailed as exc:
+            self._stage_failed_with(exc)
+            failed = list(self._failed) + [(j.get('ui_path', '?'), self.failed_text)
+                                           for j in self._jobs]
+            cancelled = False
         self.finished_index.emit(failed, cancelled)
 
 
@@ -6175,6 +6263,8 @@ class ProcessDialog(QDialog):
         self._integrity_worker: IntegrityCheckWorker | None = None
         self._embedded_media_worker: EmbeddedMediaScanWorker | None = None
         self._dedup_worker: DuplicateDetectionWorker | None = None
+        self._host = None             # the run's stage process (stage_host), while it runs
+        self._stage_failures: list[str] = []
 
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
@@ -7097,9 +7187,38 @@ class ProcessDialog(QDialog):
         self._finish_after_integrity = False
         self._dedup_beside = self._dedup_pending = self._finish_after_dedup = False
         self._dedup_label.setVisible(False)
-        _apply_worker_processes()     # the counts the stages will use, for the log
+        cpu = _apply_worker_processes()     # the counts the stages will use, for the log
         self._stage_log = stage_timing.StageLog(self._case_dir, _worker_setting_text())
+        self._stage_failures = []
+        self._start_stage_host(cpu)
         self._wait_for_case_open()
+
+    def _start_stage_host(self, cpu: int) -> None:
+        """The run's stages go to a process of their own (stage_host): in
+        this one they shared the window's interpreter lock and stalled it
+        1-6 s at a time (IOS17, 2026-12-08). Started now, its imports run
+        while the case finishes opening; if it cannot start, the stages run
+        on threads here as before."""
+        self._close_stage_host()
+        try:
+            self._host = stage_host.StageHost.start(
+                {'cpu': cpu, 'disk': process_stages.DISK_PROCESSES})
+        except stage_host.HostUnavailable as exc:
+            startup_log.message('warning', f"Process Case: no stage process ({exc})")
+            self._host = None
+
+    def _close_stage_host(self) -> None:
+        host, self._host = getattr(self, '_host', None), None
+        if host is not None:
+            host.close_later()
+
+    def _on_stage_failed(self, stage: str, text: str) -> None:
+        """A stage ended without its result (its process ended, or it
+        raised): said in the status line now and kept for the end of the
+        run, never shown as a normal finish."""
+        line = f"{stage} did not finish: {text}. What it saved before is kept; run it again."
+        self._stage_failures.append(line)
+        self._status_label.setText(line)
 
     def _stage_begin(self, name: str) -> None:
         """stage_timing: *name* starts now, the stage before it ends."""
@@ -7187,6 +7306,9 @@ class ProcessDialog(QDialog):
             self._continue_after_leveldb_indexing()
 
         self._leveldb_indexing_active = True
+        # Not in the stage process: each job holds open archive handles
+        # (ZipEntry, made by plan_leveldb_search_index), and the decoding
+        # is already on worker processes (leveldb_index_job).
         self._leveldb_index_fn(unindexed, on_progress=_progress, on_done=_done,
                               cancel_check=lambda: self._scan_cancelled)
 
@@ -7272,7 +7394,9 @@ class ProcessDialog(QDialog):
         # other stage waiting. hashlib and file reads release the GIL.
         self._integrity_label.setText("Hashing archive (SHA256)…")
         self._integrity_label.setVisible(True)
-        self._integrity_worker = IntegrityCheckWorker(self._zip_path)
+        self._integrity_worker = IntegrityCheckWorker(self._zip_path, host=self._host)
+        self._integrity_worker.stage_failed.connect(
+            lambda t: self._on_stage_failed("The data integrity hash", t))
         self._integrity_worker.progress.connect(self._on_integrity_progress)
         self._integrity_worker.done.connect(self._on_integrity_done)
         self._integrity_pending = True
@@ -7364,7 +7488,10 @@ class ProcessDialog(QDialog):
             delta=self._delta,
             case_dir=self._case_dir,
             tier=self._pending_upgrade_tier,
+            host=self._host,
         )
+        self._scan_worker.stage_failed.connect(
+            lambda t: self._on_stage_failed("The header scan", t))
         self._scan_worker.progress.connect(self._on_header_progress)
         self._scan_worker.done.connect(self._on_header_done)
         self._scan_worker.start()
@@ -7380,7 +7507,8 @@ class ProcessDialog(QDialog):
     def _on_header_done(self, results: dict):
         n_found   = len(results)
         n_total   = self._candidate_count or 0
-        cancelled = self._scan_cancelled
+        # a failed scan counts as cancelled: its tier is not reached
+        cancelled = self._scan_cancelled or bool(getattr(self._scan_worker, 'failed_text', ''))
 
         if self._case_dir:
             try:
@@ -7467,13 +7595,6 @@ class ProcessDialog(QDialog):
         guarantee this without the explicit check below, and
         _discover_all_archives's own docstring for what unscoped changes."""
         self._stage_begin('nested_archives')
-        overrides = {}
-        if self._case_dir:
-            try:
-                with closing(_open_cache_db(self._case_dir)) as db:
-                    overrides = load_header_types(db)
-            except Exception:
-                pass
 
         # The effective tier accounts for an upgrade that just completed
         # in THIS run (self._current_tier isn't refreshed from
@@ -7508,8 +7629,9 @@ class ProcessDialog(QDialog):
         found = getattr(self, '_archives_found', None)
         if found is None:
             meta, adapter = _copy_metadata(self._ui_metadata), self._adapter
-            fut = _BG_POOL.submit(_discover_all_archives, meta, adapter,
-                                  overrides, unscoped=unscoped)
+            fut = _BG_POOL.submit(_run_stage, self._host, 'discover_archives', dict(
+                case_dir=self._case_dir, ui_metadata=meta, ffs_adapter=adapter,
+                unscoped=unscoped))
             self._status_label.setText(
                 (self._status_label.text() + "\n" if self._status_label.text() else "")
                 + "Looking for archives…")
@@ -7520,9 +7642,10 @@ class ProcessDialog(QDialog):
                     return
                 try:
                     self._archives_found = fut.result()
-                except Exception:
-                    self._archives_found = _discover_all_archives(
-                        self._ui_metadata, self._adapter, overrides, unscoped=unscoped)
+                except Exception as exc:
+                    # the stage process failed: nothing unpacked this run, said so
+                    self._archives_found = []
+                    self._on_stage_failed("Looking for archives", str(exc) or type(exc).__name__)
                 self._show_archive_selection()
             QTimer.singleShot(50, _poll)
             return
@@ -7619,8 +7742,10 @@ class ProcessDialog(QDialog):
         self._nested_worker = NestedArchiveWorker(
             self._zip_path, self._case_dir, candidates,
             self._ui_metadata, self._adapter,
-            self._delta,
+            self._delta, host=self._host,
         )
+        self._nested_worker.stage_failed.connect(
+            lambda t: self._on_stage_failed("Archive unpacking", t))
         self._nested_errors: list[str] = []
         self._nested_worker.progress.connect(self._on_nested_progress)
         self._nested_worker.item_error.connect(self._on_nested_error)
@@ -7700,7 +7825,8 @@ class ProcessDialog(QDialog):
         IOS17; 0.2 s on the Mac), 2026-11-19."""
         if not self._case_dir:
             return
-        fut = _BG_POOL.submit(_gzip_archive_types, self._case_dir)
+        fut = _BG_POOL.submit(_run_stage, getattr(self, '_host', None),
+                              '_gzip_archive_types', {'case_dir': self._case_dir})
 
         def _poll():
             if not fut.done():
@@ -7855,8 +7981,10 @@ class ProcessDialog(QDialog):
             self._zip_path, self._case_dir, self._ui_metadata,
             None, self._adapter,     # header types read on the worker
             self._delta, scan_folders, skip_entries,
-            self._guid_to_bundle, self._folder_map,
+            self._guid_to_bundle, self._folder_map, host=self._host,
         )
+        self._embedded_media_worker.stage_failed.connect(
+            lambda t: self._on_stage_failed("The embedded-media sweep", t))
         self._embedded_media_worker.discovery_done.connect(self._on_embedded_media_discovery)
         self._embedded_media_worker.progress.connect(self._on_embedded_media_progress)
         self._embedded_media_worker.finished_scan.connect(self._on_embedded_media_finished)
@@ -7954,7 +8082,10 @@ class ProcessDialog(QDialog):
         self._status_label.setText("Media metadata: finding Picture/Graphic/Video files…")
         self._media_metadata_worker = MediaMetadataScanWorker(
             self._zip_path, self._case_dir, self._ui_metadata, self._adapter,
-            None, None, delta=self._delta, run_type=self._RUN_TYPE_MEDIA_METADATA)
+            None, None, delta=self._delta, run_type=self._RUN_TYPE_MEDIA_METADATA,
+            host=self._host)
+        self._media_metadata_worker.stage_failed.connect(
+            lambda t: self._on_stage_failed("The EXIF/video metadata stage", t))
         self._media_metadata_worker.progress.connect(self._on_media_metadata_progress)
         self._media_metadata_worker.done.connect(self._on_media_metadata_done)
         self._media_metadata_worker.start()
@@ -8021,7 +8152,9 @@ class ProcessDialog(QDialog):
             confirm = process_stages.MediaGroupConfirmer(case_dir=self._case_dir)
         self._dedup_worker = DuplicateDetectionWorker(
             self._zip_path, self._case_dir, self._ui_metadata, self._adapter,
-            self._RUN_TYPE_DEDUP, confirm_group=confirm)
+            self._RUN_TYPE_DEDUP, confirm_group=confirm, host=self._host)
+        self._dedup_worker.stage_failed.connect(
+            lambda t: self._on_stage_failed("Duplicate detection", t))
         self._dedup_worker.collected.connect(lambda n: self._dedup_text(
             f"Duplicate detection: checking {n:,} file(s) for size+CRC32 matches…"))
         self._dedup_worker.skipped.connect(self._on_dedup_skipped)
@@ -8089,6 +8222,13 @@ class ProcessDialog(QDialog):
         if getattr(self, '_stage_log', None) is not None:
             log, self._stage_log = self._stage_log, None
             log.close()
+        self._close_stage_host()
+        failures = getattr(self, '_stage_failures', None)
+        if failures:
+            text = self._status_label.text()
+            self._status_label.setText(
+                (text + "\n" if text and text not in failures else "") + "\n".join(failures))
+            self._stage_failures = []
         if getattr(self, '_leveldb_index_failed', None):
             # Later stages replace the status line; keep this one visible.
             self._status_label.setText(

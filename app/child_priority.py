@@ -13,8 +13,14 @@ def lower_this_process() -> None:
     try:
         if sys.platform == 'win32':
             import ctypes
+            from ctypes import wintypes
             BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
-            kernel32 = ctypes.windll.kernel32
+            # Typed: untyped, GetCurrentProcess's pseudo handle (-1) came
+            # back as a 32-bit int and SetPriorityClass failed on 64-bit
+            # Windows, so no child was ever lowered (found 2026-12-08).
+            kernel32 = ctypes.WinDLL('kernel32')
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            kernel32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
             kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS)
         else:
             os.nice(5)

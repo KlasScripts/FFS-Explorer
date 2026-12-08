@@ -60,7 +60,12 @@ later opens are quick.
 
 Run from Process Case. They run in this order; the integrity check and the
 duplicate detection run beside the others. Each stage can be ticked or
-unticked and run again later.
+unticked and run again later. All of them but LevelDB indexing (whose
+decoding already runs in worker processes) run in a process of their own,
+started when you press Run and ended when the run ends, so the window
+stays responsive; if that process cannot start they run in the window's
+process as before, and a stage whose process ends mid-run is reported as
+not finished.
 
 | Stage | What it does |
 |---|---|

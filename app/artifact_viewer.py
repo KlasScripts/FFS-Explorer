@@ -4070,7 +4070,7 @@ class ArtifactViewerMixin:
             f"Show Unified Logs ±{UNIFIED_LOG_WINDOW_MINUTES:g} minutes on the Timeline"
         )
         raw_action.triggered.connect(lambda _=False: self._timeline_show_unified_window(
-            round(timestamp * 1000), "AirDrop"
+            round(timestamp * 1000), self._art_current_mod.name
         ))
         action = menu.addAction("Show selected Unified Logs around this time (±1 minute)")
         action.setToolTip("Open records retained by the case's Unified Log scan near this timestamp.")

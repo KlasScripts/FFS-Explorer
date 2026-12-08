@@ -12,6 +12,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 
 from airdrop_log_summary import summarize_airdrop
+from unified_log_activity import ACTIVITY_FILTERS, activity_fields
 from db_utils import open_unified_log_db
 from unified_log_events import RESULT_TABLES, iter_logarchive, save_log_rows
 
@@ -219,8 +220,9 @@ def window_records(zip_path, case_dir, adapter, start_ms, end_ms, cancelled=lamb
 
 
 def report_rows(paths, rule):
-    """Populate the parent report or read AirDrop rows from its shared scan."""
+    """Populate the parent report or read a focused report from the shared scan."""
     airdrop = rule == "airdrop"
+    readonly = airdrop or rule in ACTIVITY_FILTERS
     table = RESULT_TABLES["shared"]
     binary = _require_helper()
     version = sha256(binary.read_bytes()).hexdigest()
@@ -229,10 +231,10 @@ def report_rows(paths, rule):
     rows = []
     found = False
     database = Path(paths["_case_dir"]) / "unified_log_events.sqlite"
-    if airdrop and not database.is_file():
-        raise RuntimeError("Run Unified Logs — Selected Records before the AirDrop report")
-    with closing(open_unified_log_db(database, readonly=airdrop)) as db:
-        if not airdrop:
+    if readonly and not database.is_file():
+        raise RuntimeError("Run Unified Logs — Selected Records before this report")
+    with closing(open_unified_log_db(database, readonly=readonly)) as db:
+        if not readonly:
             db.execute("CREATE TABLE IF NOT EXISTS unified_log_scans (capture TEXT PRIMARY KEY)")
         for source, entries in sorted(captures.items()):
             capture = _shared_capture(version, source)
@@ -240,8 +242,8 @@ def report_rows(paths, rule):
                 "SELECT 1 FROM unified_log_scans WHERE capture = ?", (capture,)
             ).fetchone()
             if not completed:
-                if airdrop:
-                    raise RuntimeError("Run Unified Logs — Selected Records before the AirDrop report")
+                if readonly:
+                    raise RuntimeError("Run Unified Logs — Selected Records before this report")
                 with db:
                     # Recheck after acquiring the write lock so simultaneous runs
                     # cannot stage and decode the same capture twice.
@@ -257,7 +259,7 @@ def report_rows(paths, rule):
                 subsystem = 'com.apple.sharing' AND (
                     category LIKE 'AirDrop%' OR (category = 'Daemon' AND message LIKE 'Everyone mode expired%')
                 )
-            ))""" if airdrop else ""
+            ))""" if airdrop else ACTIVITY_FILTERS.get(rule, "")
             for decoder_row, timestamp, process, pid, subsystem, category, message, evidence, labels, stages in db.execute(f"""
                 SELECT decoder_row, timestamp, process, pid, subsystem, category, message,
                        evidence, labels, stages
@@ -287,6 +289,11 @@ def report_rows(paths, rule):
                     row["event_stages"] = ", ".join(
                         stage.replace("_", " ").capitalize() for stage in json.loads(stages)
                     ) if stages else ""
+                elif readonly:
+                    fields = activity_fields(rule, row)
+                    if fields is None:
+                        continue
+                    row = {"timestamp": row.pop("timestamp"), **fields, **row}
                 rows.append(row)
     if not found:
         raise ValueError("No readable Unified Log capture was found")

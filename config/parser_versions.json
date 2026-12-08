@@ -581,6 +581,11 @@
       "hash": "60e9288611b3455f",
       "version": 4
     },
+    "ios:biome_app_focus": {
+      "changelog": {},
+      "hash": "d665c950f99d8e4b",
+      "version": 2
+    },
     "ios:biome_photos": {
       "changelog": {},
       "hash": "7a6ccfa85784e3ce",
@@ -767,6 +772,11 @@
       "hash": "4e375465396fc7a4",
       "version": 1
     },
+    "ios:unified_log_app_launches": {
+      "changelog": {},
+      "hash": "b1dd489564a5ffc8",
+      "version": 1
+    },
     "ios:unified_log_important": {
       "changelog": {
         "2": "Stores the union of the pinned iLEAPP and AirDrop rules in one scan so AirDrop can read the case database.",
@@ -774,6 +784,11 @@
       },
       "hash": "e1cf28aa2f7a0a9e",
       "version": 3
+    },
+    "ios:unified_log_link_opens": {
+      "changelog": {},
+      "hash": "f40c59d61bfa113f",
+      "version": 1
     },
     "ios:whatsapp": {
       "changelog": {

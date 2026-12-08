@@ -459,6 +459,21 @@ def test_file_and_folder_names_are_searched():
     got = run('bl\u00e5b\u00e6r')                  # composed keyword, decomposed name
     assert list(got) == [f'fs/mobile/Documents/{nfd}.txt']
     assert set(run('trips')) == {'fs/mobile/Trips'}   # the folder, not the files in it
+    # the folder list may be given as a callable, built on the worker (the
+    # case's list is rebuilt after Process Case: 1.7 s on the window thread)
+    built_on = []
+
+    def folder_list():
+        import threading
+        built_on.append(threading.current_thread())
+        return folders
+    w = keyword_search.NameSearchWorker('trips', files, folder_list, lambda p: 'fs/' + p)
+    found.clear()
+    w.results_found.connect(lambda n, h: found.setdefault(n, []).extend(h))
+    assert not built_on and w.total == len(files)
+    w.run()
+    assert set(found) == {'fs/mobile/Trips'} and len(built_on) == 1
+    assert w.total == len(files) + len(folders)
 
 
 def test_keyword_hit_displays_highlight_without_marker_brackets():

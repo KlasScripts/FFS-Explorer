@@ -634,7 +634,12 @@ class NameSearchWorker(QThread):
         self._display_path = display_path
         self._stop = threading.Event()
         self.visited = 0
-        self.total = len(files) + len(folders)
+        # *folders* may be a callable giving the list, called here in run():
+        # the case's folder list (FastZipBrowser._all_folder_names) is
+        # rebuilt after Process Case adds folders, 1.7 s on IOS17's 475k
+        # folders, which froze the window at every first search after it
+        # (v0.50.132 exe, 2026-12-08).
+        self.total = len(files) + (0 if callable(folders) else len(folders))
 
     @property
     def was_stopped(self):
@@ -646,6 +651,9 @@ class NameSearchWorker(QThread):
     def run(self):
         hits = 0
         batch = []
+        if callable(self._folders):
+            self._folders = self._folders()
+            self.total = len(self._files) + len(self._folders)
         for label, paths in (('file name', self._files), ('folder name', self._folders)):
             for i, ui_path in enumerate(paths):
                 if not (i & 0x3FFF) and self._stop.is_set():
@@ -3715,7 +3723,7 @@ class KeywordSearchMixin:
             else:
                 files = self.full_metadata.copy() if hasattr(self.full_metadata, 'table') \
                     else list(self.full_metadata)
-                folders = self._all_folder_names() if hasattr(self, '_all_folder_names') \
+                folders = self._all_folder_names if hasattr(self, '_all_folder_names') \
                     else list(self.folder_map)
             app_scope = worker_scope == 'app_data'
             system_entry = self._ios_system_entry_check()

@@ -128,3 +128,51 @@ def test_context_menu_requires_resolved_time(monkeypatch):
     record["timestamp"] = "2023-06-09T17:00:12Z"
     uls.UnifiedLogSearchMixin._ul_context_menu(host, None)
     assert any("Timeline" in action for action in actions)
+
+
+def test_search_button_uses_the_window_case_directory(monkeypatch, tmp_path):
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtWidgets import QApplication, QWidget
+    from keyword_search import KeywordSearchMixin
+    import unified_log_case
+
+    app = QApplication.instance() or QApplication([])
+    calls = []
+
+    def search(archive, case_dir, adapter, term, **kwargs):
+        calls.append((archive, case_dir, adapter, term))
+        yield {"timestamp": "2026-12-02T20:53:57Z", "message": "test photo was trashed"}
+
+    monkeypatch.setattr(unified_log_case, "search_records", search)
+
+    class Host(QWidget, KeywordSearchMixin):
+        pass
+
+    host = Host()
+    host.zip_path = str(tmp_path / "test.zip")
+    host._case_dir = None
+    host._adapter = object()
+    tab = host._setup_search_tab()
+    host.search_mode_combo.setCurrentIndex(host.search_mode_combo.findData("unified_log"))
+    host.search_field.setText("test photo")
+    host.search_btn.click()
+    assert host.search_status.text() == "Open an FFS case to search the Unified Log."
+    assert not calls
+
+    host._case_dir = str(tmp_path)
+    host.search_btn.click()
+    worker = host._ul_worker
+    assert worker is not None
+    loop = QEventLoop()
+    worker.finished.connect(loop.quit)
+    if worker.isRunning():
+        QTimer.singleShot(3000, loop.quit)
+        loop.exec()
+    worker.wait()
+    app.processEvents()
+
+    assert calls == [(host.zip_path, host._case_dir, host._adapter, "test photo")]
+    assert host._ul_model.rowCount() == 1
+    assert "1 log records" in host.search_status.text()
+    tab.close()
+    host.close()

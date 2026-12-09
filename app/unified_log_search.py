@@ -133,13 +133,15 @@ class UnifiedLogSearchMixin:
             "Name, GUID, bundle id or words in a log message…" if active else "Enter keyword…")
 
     def _ul_start(self, term):
-        if not getattr(self, "case_dir", None):
+        case_dir = getattr(self, "_case_dir", None)
+        if not case_dir:
+            self.search_status.setText("Open an FFS case to search the Unified Log.")
             return
         self._ul_stop(wait=True)
         self._ul_model.removeRows(0, self._ul_model.rowCount())
         self._ul_term = term
         exact = self.search_ul_exact.isChecked()
-        worker = UnifiedLogSearchWorker(self.zip_path, self.case_dir, self._adapter, term, exact, parent=self)
+        worker = UnifiedLogSearchWorker(self.zip_path, case_dir, self._adapter, term, exact, parent=self)
         self._ul_worker = worker
         worker.rows_found.connect(lambda rows, w=worker: self._ul_add_rows(rows) if w is self._ul_worker else None)
         worker.stage.connect(lambda text, w=worker: self.search_status.setText(text) if w is self._ul_worker else None)

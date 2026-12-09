@@ -1,5 +1,6 @@
 mod candidate;
 mod json_rules;
+mod search;
 
 use chrono::SecondsFormat;
 use macos_unifiedlogs::filesystem::{LogarchiveProvider, collect_tracev3_paths};
@@ -32,7 +33,7 @@ const IMPORTANT_QUERY: &str = concat!(
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().collect();
     if !(3..=7).contains(&args.len()) {
-        return Err("usage: ffs-unified-log ARCHIVE WORKERS [airdrop|airdrop-exact|shared [RANGE_INDEX]|important|important-exact|json RULES|json-exact RULES|window START_MS END_MS [EXCLUDED_TRACES]]".into());
+        return Err("usage: ffs-unified-log ARCHIVE WORKERS [airdrop|airdrop-exact|shared [RANGE_INDEX]|important|important-exact|json RULES|json-exact RULES|window START_MS END_MS [EXCLUDED_TRACES]|search TERM [exact]]".into());
     }
     let rule = args.get(3).and_then(|argument| argument.to_str()).unwrap_or("airdrop");
     let window = if rule == "window" && args.len() >= 6 {
@@ -43,7 +44,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Some(start..=end)
     } else {
-        if args.len() > 5 || rule == "window" {
+        if (args.len() > 5 && rule != "search") || rule == "window" || (rule == "search" && args.len() > 6) {
             return Err("Unified Log window requires start and end UTC milliseconds".into());
         }
         None
@@ -56,7 +57,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("json" | "json-exact", Some(path)) => {
             Some(json_rules::Rules::compile(&std::fs::read_to_string(path)?)?)
         }
-        ("window", _) => None,
+        ("window" | "search", _) => None,
         ("airdrop-exact" | "important" | "important-exact", None) => None,
         _ => return Err("unknown Unified Log mode or missing JSON rule file".into()),
     };
@@ -68,6 +69,18 @@ fn main() -> Result<(), Box<dyn Error>> {
             return Err(format!("SQLite memory configuration failed ({status})").into());
         }
     }
+    let search = if rule == "search" {
+        let term = args.get(4).and_then(|term| term.to_str()).filter(|term| !term.trim().is_empty())
+            .ok_or("Unified Log search needs a non-empty UTF-8 term")?;
+        let exact = match args.get(5).and_then(|flag| flag.to_str()) {
+            None => false,
+            Some("exact") => true,
+            Some(_) => return Err("Unified Log search accepts only 'exact' after the term".into()),
+        };
+        Some((search::Search::new(term)?, exact))
+    } else {
+        None
+    };
     let archive = Path::new(&args[1]).canonicalize()?;
     let timesync = load_timesync_data(&LogarchiveProvider::new(&archive))?;
     let mut files = collect_tracev3_paths(&archive);
@@ -80,7 +93,30 @@ fn main() -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
     }
-    let workers = args[2].to_string_lossy().parse::<usize>()?.min(files.len());
+    let requested_workers = args[2].to_string_lossy().parse::<usize>()?;
+    let mut value_files: Option<HashSet<PathBuf>> = None;
+    if let Some((term, exact)) = &search {
+        let started = std::time::Instant::now();
+        let total = files.len();
+        let wording = !exact && term.in_wording(&archive, requested_workers);
+        let mut linked = 0;
+        if !exact && !wording {
+            (files, linked) = term.prescan(&files, requested_workers);
+        } else if wording {
+            // Every file is decoded, but a message is built only where the file
+            // holds the term as a value or the record's template contains it.
+            let (hits, _) = term.prescan(&files, requested_workers);
+            value_files = Some(hits.into_iter().collect());
+        }
+        eprintln!("{}", json!({"search": {
+            "trace_files": total, "decoded_files": files.len(), "exact": exact, "oversize_linked_files": linked,
+            "in_format_strings": wording, "prescan_ms": started.elapsed().as_millis() as u64,
+        }}));
+        if files.is_empty() {
+            return Ok(());
+        }
+    }
+    let workers = requested_workers.min(files.len());
     if workers == 0 {
         return Err("at least one trace file and worker are required".into());
     }
@@ -107,6 +143,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             let candidate = &candidate;
             let rules = &rules;
             let window = &window;
+            let search = &search;
+            let value_files = &value_files;
             scope.spawn(move || -> io::Result<(Vec<Value>, TraceRanges)> {
                 let mut matches = Vec::new();
                 let mut ranges = TraceRanges::new();
@@ -118,7 +156,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 // Each worker can resolve oversize payloads anywhere in the archive.
                 visit_logarchive_tracev3_files(archive, files, |_, entry| {
                     let relative = entry.evidence.strip_prefix(archive).unwrap_or(entry.evidence.as_path());
-                    let timestamp = ((window.is_some() || range_index.is_some())
+                    let timestamp = ((window.is_some() || search.is_some() || range_index.is_some())
                         && timesync.contains_key(&entry.boot_uuid)).then(|| entry.timestamp());
                     if let Some(timestamp) = timestamp.filter(|_| range_index.is_some()) {
                         let stamp = timestamp.timestamp_millis();
@@ -133,6 +171,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let selected_by_airdrop = labels.as_ref().is_some_and(|results| !results.is_empty());
                     let selected = if let Some(window) = window {
                         timestamp.is_some_and(|stamp| window.contains(&stamp.timestamp_millis()))
+                    } else if let Some((term, _)) = search {
+                        let build = value_files.as_ref().is_none_or(|values| {
+                            values.contains(entry.evidence.as_path())
+                                || entry.format_string.is_none_or(|template| term.message_matches(template))
+                        });
+                        build && term.message_matches(&entry.message())
                     } else if selected_by_airdrop {
                         true
                     } else if uses_sql || labels.is_none() {
@@ -170,10 +214,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                             "message": message.as_str(),
                             "evidence": relative,
                         });
-                        if window.is_some() {
+                        if window.is_some() || search.is_some() {
                             row["event_type"] = json!(format!("{:?}", entry.event_type));
                             row["log_type"] = json!(format!("{:?}", entry.log_type));
-                            row["timestamp_ms"] = json!(entry.timestamp().timestamp_millis());
+                            row["timestamp_ms"] = json!(timestamp.map(|value| value.timestamp_millis()));
                         }
                         if let Some(labels) = labels {
                             let mut names = Vec::new();

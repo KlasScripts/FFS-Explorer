@@ -90,22 +90,31 @@ def extract_airdrop(records, db, capture_id, *, prefiltered=False):
 
 
 def iter_logarchive(binary, archive, workers=None, rule="airdrop", window=None, index_path=None,
-                    cancelled=None):
-    """Stream the reference decoder's JSONL without creating a decoded copy."""
+                    cancelled=None, arguments=(), on_stderr=None):
+    """Stream the reference decoder's JSONL without creating a decoded copy.
+
+    *arguments* follow the mode (the search term); *on_stderr* gets each line
+    the helper writes to stderr (its search summary), read on its own thread."""
     command = [
         str(binary), "--mode", "log-archive", "--input", str(archive),
         "--format", "jsonl",
     ]
     if workers is not None:
-        command = [str(binary), str(archive), str(workers), rule]
+        command = [str(binary), str(archive), str(workers), rule, *map(str, arguments)]
     if window is not None:
         command.extend(map(str, window))
     if index_path is not None:
         command.append(str(index_path))
     with subprocess.Popen(
         command, stdout=subprocess.PIPE, encoding="utf-8",
+        stderr=subprocess.PIPE if on_stderr is not None else None,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ) as process:
+        if on_stderr is not None:
+            def drain():
+                for line in process.stderr:
+                    on_stderr(line.rstrip("\n"))
+            Thread(target=drain, daemon=True).start()
         stop = Event()
         watcher = None
         if cancelled is not None:

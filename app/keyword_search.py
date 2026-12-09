@@ -20,6 +20,7 @@ from db_utils import (_open_cache_db, _open_results_db, OldSchemaError,
                       load_case_setting)
 from highlight_delegate import HighlightDelegate
 import keyword_scan
+from unified_log_search import UnifiedLogSearchMixin
 import off_window
 from zip_cd_cache import CachedZipView, load as _zcd_load, compute_data_offsets as _compute_data_offsets
 from zip_cd_cache import open_index as _open_zip_index, _local_data_offset
@@ -1588,7 +1589,7 @@ class SearchProgressDialog(QDialog):
 
 # ── Mixin ─────────────────────────────────────────────────────────────────────
 
-class KeywordSearchMixin:
+class KeywordSearchMixin(UnifiedLogSearchMixin):
     """Methods and setup for the keyword-search tab.
 
     Designed to be mixed into FastZipBrowser (QMainWindow).
@@ -1669,9 +1670,11 @@ class KeywordSearchMixin:
         self.search_mode_combo = QComboBox()
         self.search_mode_combo.addItem("Keyword", userData="keyword")
         self.search_mode_combo.addItem("Names & Paths", userData="names")
+        self.search_mode_combo.addItem("Unified Log", userData="unified_log")
         self.search_mode_combo.setToolTip(
             "Keyword searches file contents and names. Names & Paths looks up files "
-            "and folders without reading their contents. Use either / or \\ for a partial path.")
+            "and folders without reading their contents. Use either / or \\ for a partial path. "
+            "Unified Log searches the decoded log messages (names, GUIDs, bundle ids, words).")
         self.search_mode_combo.currentIndexChanged.connect(self._on_search_mode_changed)
         search_ctrl.addWidget(QLabel("Recent:"))
         search_ctrl.addWidget(self.search_recent_combo)
@@ -1746,6 +1749,7 @@ class KeywordSearchMixin:
         self.search_results_view.customContextMenuRequested.connect(
             self._on_search_results_context_menu)
         search_tab_layout.addWidget(self.search_results_view, stretch=1)
+        self._ul_build_widgets(search_ctrl, search_tab_layout)
 
         self._refresh_search_recent_combo()
         self.search_recent_combo.activated.connect(self._on_search_recent_selected)
@@ -1754,6 +1758,7 @@ class KeywordSearchMixin:
     # ── Scope combo ──────────────────────────────────────────────────────────
 
     def _on_search_mode_changed(self, _index):
+        self._ul_mode_changed(self.search_mode_combo.currentData() == 'unified_log')
         scope = 'all' if self.search_mode_combo.currentData() == 'names' else 'user_data'
         self.search_scope_combo.setCurrentIndex(self.search_scope_combo.findData(scope))
 
@@ -3448,6 +3453,8 @@ class KeywordSearchMixin:
             return
         if self.search_mode_combo.currentData() == 'names':
             return self._start_keyword_search_run(term)
+        if self.search_mode_combo.currentData() == 'unified_log':
+            return self._ul_start(term)
         skip_once = getattr(self, '_skip_search_reminder_once', False)
         self._skip_search_reminder_once = False
         # What Process Case has not done yet. Counting the archives not
@@ -3787,6 +3794,7 @@ class KeywordSearchMixin:
             self._search_progress_dlg.exec()
 
     def _cancel_keyword_search(self):
+        self._ul_stop()
         names = getattr(self, '_name_search_worker', None)
         if names and names.isRunning():
             names.stop()
@@ -3798,6 +3806,7 @@ class KeywordSearchMixin:
             self._leveldb_search_worker.stop()
 
     def _stop_keyword_search(self):
+        self._ul_stop(wait=True)
         names = getattr(self, '_name_search_worker', None)
         if names and names.isRunning():
             names.stop()

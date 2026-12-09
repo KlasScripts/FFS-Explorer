@@ -219,6 +219,78 @@ def window_records(zip_path, case_dir, adapter, start_ms, end_ms, cancelled=lamb
         raise ValueError("No readable Unified Log capture was found")
 
 
+def _kept_capture(case_dir, source, entries, open_entry, cancelled):
+    """The capture's log files copied once into the case folder and reused by
+    every search (a copy per search cost 5.5 s on the CTF23 image). Written
+    to a .partial folder and renamed when complete."""
+    root = Path(case_dir) / "unified_log_inputs" / sha256(source.encode()).hexdigest()[:16]
+    if (root / ".complete").is_file():
+        return root
+    partial = root.with_name(root.name + ".partial")
+    shutil.rmtree(partial, ignore_errors=True)
+    partial.mkdir(parents=True)
+    if not _stage_capture(source, entries, open_entry, partial, cancelled) or cancelled():
+        shutil.rmtree(partial, ignore_errors=True)
+        return None
+    (partial / ".complete").write_text(source, encoding="utf-8")
+    shutil.rmtree(root, ignore_errors=True)
+    partial.rename(root)
+    return root
+
+
+def search_records(zip_path, case_dir, adapter, term, exact=False, cancelled=lambda: False,
+                   on_summary=None, on_stage=None):
+    """Records whose decoded message contains *term*, from every capture in the
+    archive (F-185). The helper pre-scans the trace blocks and decodes only the
+    files that may hold the term; *exact* decodes every file. *on_summary* gets
+    the helper's summary per capture, *on_stage* a short status text."""
+    from artifact_runner import _make_zip_entry_opener
+    from zip_cd_cache import CachedZipView, load
+
+    infos = load(zip_path, case_dir)
+    if infos is None:
+        raise RuntimeError("The case archive index is unavailable")
+    view = CachedZipView(zip_path, infos)
+    captures = _captures(view.namelist())
+    if not captures:
+        raise ValueError("No Unified Log capture was found")
+    binary = _require_helper()
+    open_entry = _make_zip_entry_opener(zip_path, view)
+    workers = os.cpu_count() or 1
+    found = False
+    for number, (source, entries) in enumerate(sorted(captures.items()), 1):
+        if cancelled():
+            return
+        if on_stage:
+            on_stage(f"Preparing log capture {number} of {len(captures)}…")
+        folder = _kept_capture(case_dir, source, entries, open_entry, cancelled)
+        if cancelled():
+            return
+        if folder is None:
+            continue
+        found = True
+        if on_stage:
+            on_stage(f"Searching log capture {number} of {len(captures)}…")
+
+        def summary(line, source=source):
+            if on_summary and line.startswith('{"search"'):
+                on_summary(source, json.loads(line)["search"])
+
+        with closing(iter_logarchive(
+            binary, folder, workers=workers, rule="search",
+            arguments=[term, "exact"] if exact else [term],
+            cancelled=cancelled, on_stderr=summary,
+        )) as records:
+            for record in records:
+                trace = record.get("evidence", "").replace("\\", "/")
+                physical = source if entries is None else entries.get(trace)
+                record["source_path"] = adapter.ui_path_from_physical(physical) if physical else None
+                record["capture"] = source
+                yield record
+    if not found:
+        raise ValueError("No readable Unified Log capture was found")
+
+
 def report_rows(paths, rule):
     """Populate the parent report or read a focused report from the shared scan."""
     airdrop = rule == "airdrop"

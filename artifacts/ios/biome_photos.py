@@ -1,17 +1,17 @@
 """Written local Biome Photos records and their current library state."""
-import io
 import logging
 import sqlite3
 import struct
 from contextlib import closing
 from datetime import timezone
+from functools import partial
 
 import blackboxprotobuf
 from google.protobuf.message import DecodeError
 
 from artifact_runner import open_db_readonly
-from ccl_segb.ccl_segb import read_segb_stream
 from ccl_segb.ccl_segb_common import EntryState
+from segb_records import read_biome_rows
 from segb_schemas import PHOTOS_TYPES, get_schema, local_biome_stream
 
 name = "Photos — Biome Activity"
@@ -57,8 +57,13 @@ def _library(db_path):
         }
 
 
+def _stream(path):
+    stream = local_biome_stream(path)
+    return stream if stream in PHOTOS_TYPES else None
+
+
 def matches_archive_entry(path):
-    return local_biome_stream(path) in PHOTOS_TYPES
+    return _stream(path) is not None
 
 
 def _text(value):
@@ -67,8 +72,7 @@ def _text(value):
     return value if isinstance(value, str) else None
 
 
-def _report_rows(data, stream, path, adapter, library):
-    version, records = read_segb_stream(io.BytesIO(data))
+def _report_rows(records, version, path, stream, adapter, *, library):
     schema = get_schema(stream)
     for record in records:
         if record.state != EntryState.Written:
@@ -114,17 +118,5 @@ def run(paths):
     except sqlite3.Error as error:
         _LOG.warning("Could not read Photos.sqlite for Biome correlation: %s", error)
         library = None
-    rows = []
-    read = paths["_read_zip_bytes"]
-    for path in paths["_zip_names"]:
-        stream = local_biome_stream(path)
-        if stream not in PHOTOS_TYPES:
-            continue
-        data = read(path)
-        if not data:
-            continue
-        try:
-            rows.extend(_report_rows(data, stream, path, paths["_adapter"], library))
-        except (OSError, OverflowError, ValueError, struct.error) as error:
-            _LOG.warning("Could not read remaining SEGB records in %s: %s", path, error)
+    rows = read_biome_rows(paths, _stream, partial(_report_rows, library=library))
     return sorted(rows, key=lambda row: row["segb_timestamp"], reverse=True)

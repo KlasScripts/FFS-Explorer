@@ -34,6 +34,8 @@ Each name these change is recorded with the name older versions gave it
 Paths stored more than once (ASSUMPTIONS.md A-72) get the same names
 zip_cd_cache._name_repeated_captures gave them: every copy but the last
 becomes "<name> [capture k of n]", unless a real entry already has that name.
+Identical GrayKey copies can be omitted from listings while their old names
+still resolve to the retained entry.
 
 Qt-free. zip_cd_cache.load() returns this index's entries, so every caller
 of the sidecar sees the same names and fields as before.
@@ -50,7 +52,7 @@ from array import array
 from functools import partial
 from itertools import accumulate
 
-_MAGIC = b"FFSIDX\x00\x04"   # 4: stored-file data offsets
+_MAGIC = b"FFSIDX\x00\x07"   # 7: use acquisition hashes for GrayKey capture sets
 _HEADER = struct.Struct("<8sQ")              # magic, number of sections
 _SECTION = struct.Struct("<16sQQ")           # name, offset, length
 _CD_RECORD = struct.Struct("<4s6H3L5H2L")
@@ -330,8 +332,9 @@ def parse_directory(payload: bytes, zcd_path: str | None = None, payload_file_of
     # `by_name[name] = i` gives, built in C
     by_name: dict[str, int] = dict(zip(final_names, range(len(final_names))))
     repeated: set = set()
+    capture_groups: dict[str, list[int]] = {}
     if len(by_name) != len(final_names):      # some name is stored more than once
-        repeated = _name_repeated_captures(final_names, cols["header_offset"], by_name)
+        repeated = _name_repeated_captures(final_names, cols["header_offset"], by_name, capture_groups)
     renames = (_renames(base_names, old, final_names, by_name, cols["header_offset"],
                         repeated=repeated) if old else [])
     # The names pool and each entry's place in it, and zipfile's orig names
@@ -365,7 +368,7 @@ def parse_directory(payload: bytes, zcd_path: str | None = None, payload_file_of
         cols["orig_start"], cols["orig_len"], cols["orig_in_names"] = o_start, o_len, o_in
     return {"cols": cols, "names": names, "origs": bytes(origs), "extras": bytes(extras),
             "table": _hash_table(by_name), "order": array("I", by_name.values()),
-            "renames": renames}
+            "renames": renames, "capture_groups": capture_groups}
 
 
 def _renames_fast(base_names, old, final_names, by_name, repeated):
@@ -446,7 +449,8 @@ def _with_folders(was: str, now: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def _name_repeated_captures(names: list[str], header_offsets, by_name: dict) -> set:
+def _name_repeated_captures(names: list[str], header_offsets, by_name: dict,
+                            capture_groups: dict | None = None) -> set:
     """zip_cd_cache._name_repeated_captures, on names and a {name: index}
     dict instead of ZipInfo objects (see A-72). Returns the names stored
     more than once (folders aside)."""
@@ -464,6 +468,7 @@ def _name_repeated_captures(names: list[str], header_offsets, by_name: dict) -> 
     for name, group in copies.items():
         group.sort(key=lambda i: header_offsets[i])
         n = len(group)
+        visible = []
         for k, i in enumerate(group, 1):
             if k == n:
                 break
@@ -472,7 +477,10 @@ def _name_repeated_captures(names: list[str], header_offsets, by_name: dict) -> 
                 continue
             names[i] = alias
             by_name[alias] = i
+            visible.append(i)
         by_name[name] = group[-1]
+        if capture_groups is not None and visible:
+            capture_groups[name] = [*visible, group[-1]]
     return repeated
 
 
@@ -506,7 +514,8 @@ def write(parsed: dict, path: str, cd_sha256: str) -> None:
                 ("cd_sha256", cd_sha256.encode("ascii")), ("names", parsed["names"]),
                 ("origs", parsed["origs"]), ("extras", parsed["extras"]),
                 ("table", parsed["table"].tobytes()), ("order", parsed["order"].tobytes()),
-                ("renames", json.dumps(parsed["renames"], ensure_ascii=False).encode("utf-8"))]
+                ("renames", json.dumps(parsed["renames"], ensure_ascii=False).encode("utf-8")),
+                ("capture_links", json.dumps(parsed.get("capture_links", {})).encode("ascii"))]
     sections += [(name, parsed["cols"][name].tobytes()) for name, _code in _COLUMNS]
     offsets = parsed.get("data_offsets")
     if offsets is None:
@@ -573,6 +582,7 @@ class ZipIndex:
         self._table = sec["table"].cast("i")
         self.order = sec["order"].cast("I")     # namelist order: zipfile's, then captures
         self._renames = bytes(sec["renames"])
+        self._capture_links = json.loads(bytes(sec["capture_links"]))
         self._mask = len(self._table) - 1
         self._n = len(self.header_offset)
 
@@ -630,7 +640,7 @@ class ZipIndex:
         while True:
             i = table[h]
             if i == -1:
-                return -1
+                return self._capture_links.get(name, -1)
             s = starts[i]
             if lens[i] == len(nb) and pool[s:s + lens[i]] == nb:
                 return i

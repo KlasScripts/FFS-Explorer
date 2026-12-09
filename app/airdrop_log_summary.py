@@ -40,6 +40,49 @@ _PREFIX_EVENTS = (
 )
 
 
+_PEER_FIELDS = re.compile(
+    r'^[ \t]*(ReceiverComputerName|SenderComputerName|ReceiverID|SenderID)[ \t]*='
+    r'[ \t]*(?:"((?:[^"\\\r\n]|\\.)*)"|([^;\r\n]+?))[ \t]*;[ \t]*\r?$',
+    re.M,
+)
+_OUTBOUND_PROPERTIES = re.compile(r'^startSending(?: to: "[^"\r\n]*")?, validated\b', re.I)
+_INBOUND_PROPERTIES = re.compile(
+    r'^(?:\[Transfer: [^\r\n\]]+\]: )?(?:New incoming transfer\b|Incoming transfer\b'
+    r'|(?:AirDrop )?Received ASK request\b)',
+    re.I,
+)
+_UNKNOWN_PEER = {"", "<private>", "<redacted>", "<null>", "(null)", "<missing message data>"}
+
+
+def airdrop_peer(process, subsystem, category, message):
+    """Return explicitly named remote fields from one scoped transfer record."""
+    if ((process or "").rsplit("/", 1)[-1] != "sharingd"
+            or subsystem != "com.apple.sharing"
+            or not (category or "").casefold().startswith("airdrop")):
+        return {}
+    text = (message or "").partition("\0")[0]
+    if _OUTBOUND_PROPERTIES.match(text):
+        role = "Receiver"
+    elif _INBOUND_PROPERTIES.match(text):
+        role = "Sender"
+    else:
+        return {}
+    fields = {}
+    for key, quoted, bare in _PEER_FIELDS.findall(text):
+        value = (quoted or bare).strip()
+        if value.casefold() not in _UNKNOWN_PEER:
+            fields.setdefault(key, set()).add(value)
+    names = fields.get(role + "ComputerName", set())
+    if len(names) != 1:
+        return {}
+    identifiers = fields.get(role + "ID", set())
+    return {
+        "peer_role": role,
+        "peer_device_name": next(iter(names)),
+        "peer_airdrop_id": next(iter(identifiers)) if len(identifiers) == 1 else None,
+    }
+
+
 def summarize_airdrop(process, subsystem, category, message, labels):
     """Return a description and rule label when the evidence supports one."""
     if not message:

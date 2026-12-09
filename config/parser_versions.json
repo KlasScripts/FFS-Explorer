@@ -566,8 +566,8 @@
         "3": "Combined Photos imports, Biome shares and AirDrop events from the case\u2019s shared Unified Log database. Rows retain their original evidence source.",
         "5": "Shows one chronological set of plain-language AirDrop observations with fewer default columns, raw evidence available through All columns, and a right-click Unified Log context view."
       },
-      "hash": "ddd2325835e4a920",
-      "version": 6
+      "hash": "b7d997178e27de5a",
+      "version": 7
     },
     "ios:airdrop_unified_logs": {
       "changelog": {},
@@ -583,13 +583,13 @@
     },
     "ios:biome_app_focus": {
       "changelog": {},
-      "hash": "d665c950f99d8e4b",
-      "version": 2
+      "hash": "fc13ebb53cd0dc7d",
+      "version": 3
     },
     "ios:biome_photos": {
       "changelog": {},
-      "hash": "7a6ccfa85784e3ce",
-      "version": 3
+      "hash": "9cf8982e0ac42090",
+      "version": 4
     },
     "ios:device_info": {
       "changelog": {
@@ -720,8 +720,8 @@
     },
     "ios:safari_page_activity": {
       "changelog": {},
-      "hash": "d9b4e5118e627562",
-      "version": 2
+      "hash": "f9db1e297f3205ec",
+      "version": 3
     },
     "ios:safari_recent_searches": {
       "changelog": {},

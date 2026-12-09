@@ -11,9 +11,9 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
-from airdrop_log_summary import summarize_airdrop
-from unified_log_activity import ACTIVITY_FILTERS, activity_fields
+from airdrop_log_summary import airdrop_peer, summarize_airdrop
 from db_utils import open_unified_log_db
+from unified_log_activity import ACTIVITY_FILTERS, activity_fields
 from unified_log_events import RESULT_TABLES, iter_logarchive, save_log_rows
 
 _TRACE_DIRS = {"HighVolume", "Persist", "Signpost", "Special"}
@@ -349,15 +349,22 @@ def report_rows(paths, rule):
                 if airdrop:
                     matched = json.loads(labels) if labels else []
                     event = summarize_airdrop(process, subsystem, category, message, matched)
-                    if event is None and not matched:
+                    peer = airdrop_peer(process, subsystem, category, message)
+                    if event is None and not matched and not peer:
                         continue
                     row["raw_message"] = message
                     row["matched_rule_labels"] = ", ".join(matched)
                     if event:
                         row["message"], row["rule_labels"] = event
+                    elif peer:
+                        row["message"] = "AirDrop logged peer details for a transfer request"
+                        row["rule_labels"] = "Peer details recorded"
                     else:
                         row["message"] = "AirDrop-related text recorded"
                         row["rule_labels"] = "Text match: " + row["matched_rule_labels"]
+                    if peer:
+                        row.update(peer)
+                        row["message"] += f" · {peer['peer_role']} device name: {peer['peer_device_name']}"
                     row["event_stages"] = ", ".join(
                         stage.replace("_", " ").capitalize() for stage in json.loads(stages)
                     ) if stages else ""

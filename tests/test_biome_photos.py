@@ -73,3 +73,58 @@ def test_biome_photos_archive_report_with_optional_library(tmp_path):
             "shareMenu", "Extension", share,
         )
         assert shared["library_state"] is None
+
+
+def test_graykey_biome_capture_rows_prefer_latest_matching_values():
+    from types import SimpleNamespace
+
+    from segb_records import biome_capture_rows
+    from zip_cd_cache import capture_alias
+
+    latest = "/private/var/mobile/Library/Biome/streams/restricted/Photos.Engagement/local/123"
+    earlier = capture_alias(latest, 1, 2)
+    other = latest + "4"
+
+    def row(source, timestamp, value, offset):
+        return {"source_path": source, "archive_entry": source, "offset": offset,
+                "record_time": timestamp, "type_code": value}
+
+    shared_latest = row(latest, 100, 1, 32)
+    changed_latest = row(latest, 101, 2, 65)
+    shared_earlier = row(earlier, 100, 1, 45)
+    changed_earlier = row(earlier, 101, 3, 65)
+    only_earlier = row(earlier, 102, 4, 91)
+    independent = row(other, 100, 1, 32)
+    inputs = {
+        earlier: [shared_earlier, changed_earlier, only_earlier],
+        latest: [shared_latest, shared_latest.copy(), changed_latest],
+        other: [independent],
+    }
+    assert biome_capture_rows(inputs, SimpleNamespace(format="graykey")) == [
+        shared_latest, shared_latest, changed_latest, changed_earlier, only_earlier, independent,
+    ]
+    assert len(biome_capture_rows(inputs, SimpleNamespace(format="cellebrite"))) == 7
+
+
+def test_graykey_earlier_capture_keeps_extra_repeat_and_different_time_or_state():
+    from types import SimpleNamespace
+
+    from segb_records import biome_capture_rows
+    from zip_cd_cache import capture_alias
+
+    latest = "/private/var/mobile/Library/Biome/streams/restricted/Photos.Engagement/local/123"
+    earlier = capture_alias(latest, 1, 2)
+
+    def row(source, timestamp, value, offset, state="Written"):
+        return {"source_path": source, "archive_entry": source, "offset": offset,
+                "record_time": timestamp, "type_code": value, "record_state": state}
+
+    shared_latest = row(latest, 100, 1, 32)
+    shared_earlier = row(earlier, 100, 1, 45)
+    extra_earlier = row(earlier, 100, 1, 46)
+    other_time = row(earlier, 250, 1, 70)
+    deleted = row(earlier, 100, 1, 80, "Deleted")
+    assert biome_capture_rows(
+        {earlier: [shared_earlier, extra_earlier, other_time, deleted], latest: [shared_latest]},
+        SimpleNamespace(format="graykey"),
+    ) == [shared_latest, extra_earlier, other_time, deleted]

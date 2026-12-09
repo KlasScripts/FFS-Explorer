@@ -1,5 +1,4 @@
 """Safari page records in the Biome App.Activity stream, matched to History.db."""
-import io
 import logging
 import re
 import sqlite3
@@ -10,9 +9,9 @@ from urllib.parse import unquote, urlsplit
 import blackboxprotobuf
 from google.protobuf.message import DecodeError
 
-from ccl_segb.ccl_segb import read_segb_stream
 from ccl_segb.ccl_segb_common import EntryState
 from safari_shared import history_visits
+from segb_records import read_biome_rows
 
 name = "Safari — Page Activity (Biome)"
 app_group_label = "Safari"
@@ -87,8 +86,7 @@ def parse_payload(payload):
     return m.group(1), unquote(m.group(2)), unquote(m.group(3))
 
 
-def _records(data, path, kind, adapter):
-    version, records = read_segb_stream(io.BytesIO(data))
+def _records(records, version, path, kind, adapter):
     for record in records:
         if not record.data or SAFARI.encode() not in record.data:
             continue
@@ -151,19 +149,7 @@ def _match(row, by_url):
 
 
 def run(paths):
-    rows = []
-    read = paths["_read_zip_bytes"]
-    for path in paths["_zip_names"]:
-        kind = segment_kind(path)
-        if kind is None:
-            continue
-        data = read(path)
-        if not data:
-            continue
-        try:
-            rows.extend(_records(data, path, kind, paths["_adapter"]))
-        except (OSError, OverflowError, ValueError, struct.error) as error:
-            _LOG.warning("Could not read remaining SEGB records in %s: %s", path, error)
+    rows = read_biome_rows(paths, segment_kind, _records)
     by_url = _history(paths.get("history"))
     for row in rows:
         _match(row, by_url)

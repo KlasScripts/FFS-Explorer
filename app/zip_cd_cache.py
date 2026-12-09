@@ -23,6 +23,7 @@ import os
 import re
 import struct
 import zipfile
+import zlib
 from array import array
 from collections.abc import Mapping, Sequence
 from bisect import bisect_right
@@ -414,6 +415,7 @@ def _open_index(zip_path: str, case_dir: str, zcd_path: str, *, retry_offsets: b
         parsed = zip_index.parse_directory(payload, zcd_path=zcd_path, payload_file_off=len(_MAGIC),
                                            processes=_index_processes())
         parsed["data_offsets"], parsed["offsets_ready"] = _build_data_offset_column(zip_path, parsed)
+        _suppress_identical_graykey_captures(zip_path, parsed)
         zip_index.write(parsed, path, hashlib.sha256(payload).hexdigest())
         return zip_index.ZipIndex(path)
     except (OSError, zip_index.IndexError_, UnicodeDecodeError):
@@ -554,6 +556,95 @@ def _name_repeated_captures(infos: list, by_name: dict) -> None:
             info.filename = alias
             by_name[alias] = info
         by_name[name] = group[-1]
+
+
+def _suppress_identical_graykey_captures(zip_path, parsed):
+    """Show one copy of each GrayKey file or matched SQLite capture set."""
+    from adapters.graykey import _find_gk_block, recorded_sha256
+    from zip_entry import ZipEntry
+    from zip_index import _hash_table
+
+    capture_groups = parsed["capture_groups"]
+    if not capture_groups:
+        return
+    index = _OffsetColumns(parsed)
+    if not any(_find_gk_block(index.extra(i)) for i in range(min(20, len(index)))):
+        return
+    cols = parsed["cols"]
+    pool = parsed["names"]
+    order = parsed["order"]
+
+    def name_at(i):
+        start = cols["name_start"][i]
+        return pool[start:start + cols["name_len"][i]].decode("utf-8", "surrogatepass")
+
+    sidecars = {}
+    for i in order:
+        name = name_at(i)
+        if name.endswith(_SIDECAR_SUFFIXES):
+            database = name.rsplit('-', 1)[0]
+            if database in capture_groups:
+                sidecars.setdefault(database, set()).add(name)
+
+    def digest_at(i):
+        recorded = recorded_sha256(index.extra(i))
+        if recorded is not None:
+            return recorded
+        info = zipfile.ZipInfo(name_at(i))
+        info.header_offset = cols["header_offset"][i]
+        info.file_size = cols["file_size"][i]
+        info.compress_size = cols["compress_size"][i]
+        info.compress_type = cols["compress_type"][i]
+        info.flag_bits = cols["flag_bits"][i]
+        info.CRC = cols["crc"][i]
+        with ZipEntry(zip_path, info.filename, info).open() as source:
+            return hashlib.file_digest(source, "sha256").digest()
+
+    suppressed = {}
+    for base, copies in capture_groups.items():
+        if base.endswith(_SIDECAR_SUFFIXES):
+            continue
+        companion_paths = sorted(sidecars.get(base, ()))
+        companions = [capture_groups.get(name, []) for name in companion_paths]
+        db_names = [name_at(i) for i in copies]
+        # A singleton sidecar or different capture counts don't establish a
+        # one-to-one pairing. Keep those entries available for examination.
+        if any([name_at(i) for i in members] != [db_name + path[len(base):] for db_name in db_names]
+               for path, members in zip(companion_paths, companions, strict=True)):
+            continue
+        captures = list(zip(copies, *companions, strict=True))
+        candidates = {}
+        for capture in reversed(captures):
+            signature = tuple((cols["file_size"][i], cols["crc"][i]) for i in capture)
+            candidates.setdefault(signature, []).append(capture)
+        for group in candidates.values():
+            if len(group) < 2:
+                continue
+            seen = {}
+            for capture in group:
+                try:
+                    signature = tuple(digest_at(i) for i in capture)
+                except (OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error):
+                    continue
+                if signature in seen:
+                    suppressed.update(zip(capture, seen[signature], strict=True))
+                else:
+                    seen[signature] = capture
+    if not suppressed:
+        return
+
+    # Resolve data offsets before removing entries: the layout estimator needs
+    # all physical neighbours, including copies that will be hidden.
+    keep = [i for i in range(len(index)) if i not in suppressed]
+    remap = {i: new for new, i in enumerate(keep)}
+    by_name = {name_at(i): remap[i] for i in order if i in remap}
+    parsed["capture_links"] = {name_at(i): remap[target] for i, target in suppressed.items()}
+    parsed["order"] = array("I", by_name.values())
+    parsed["table"] = _hash_table(by_name)
+    for name, column in parsed["cols"].items():
+        parsed["cols"][name] = array(column.typecode, (column[i] for i in keep))
+    offsets = parsed["data_offsets"]
+    parsed["data_offsets"] = array("Q", (offsets[i] for i in keep))
 
 
 def _name_index(infos: list[zipfile.ZipInfo]) -> dict:

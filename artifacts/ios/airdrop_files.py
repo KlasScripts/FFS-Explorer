@@ -1,5 +1,4 @@
 """AirDrop evidence from Photos, Biome and Unified Logs."""
-import io
 import logging
 from math import isfinite
 import sqlite3
@@ -12,8 +11,8 @@ import blackboxprotobuf
 from google.protobuf.message import DecodeError
 
 from artifact_runner import open_db_readonly
-from ccl_segb.ccl_segb import read_segb_stream
 from ccl_segb.ccl_segb_common import EntryState
+from segb_records import read_biome_rows
 from segb_schemas import get_schema, local_biome_stream
 from timeline import to_unix_seconds
 from unified_log_case import matches_archive_entry as matches_unified_log, report_rows
@@ -34,6 +33,8 @@ core_fields = ["timestamp", "source", "message", "rule_labels"]
 column_labels = {
     "timestamp": "Timestamp", "source": "Source",
     "message": "Message", "rule_labels": "Rule Labels",
+    "peer_device_name": "Peer Device Name as Logged",
+    "peer_role": "Peer Role", "peer_airdrop_id": "Peer AirDrop ID",
 }
 hidden_fields = ["log_record_id"]
 unified_log_context = True
@@ -58,9 +59,14 @@ _STREAMS = {_LEGACY_STREAM, _MODERN_STREAM}
 _LOG = logging.getLogger(__name__)
 
 
+def _share_stream(path):
+    stream = local_biome_stream(path)
+    return stream if stream in _STREAMS else None
+
+
 def matches_archive_entry(path):
     return (("/" + path.lstrip("/")).endswith("/mobile/Media/PhotoData/Photos.sqlite")
-            or local_biome_stream(path) in _STREAMS
+            or _share_stream(path) is not None
             or matches_unified_log(path))
 
 
@@ -113,8 +119,7 @@ def _share_uuid(stream, data):
     return str(UUID(identifier)).upper() if isinstance(identifier, str) else None
 
 
-def _shares(data, stream, entry, adapter):
-    _, records = read_segb_stream(io.BytesIO(data))
+def _shares(records, _version, entry, stream, adapter):
     for record in records:
         if record.state != EntryState.Written:
             continue
@@ -139,7 +144,7 @@ def run(paths):
     except sqlite3.Error as error:
         _LOG.warning("Could not read AirDrop import evidence: %s", error)
         assets = {}
-    read, adapter = paths["_read_zip_bytes"], paths["_adapter"]
+    adapter = paths["_adapter"]
     names = set(paths["_zip_names"])
     database = paths.get("_ui_paths", {}).get("photos_db")
     rows = [
@@ -147,16 +152,7 @@ def run(paths):
          "asset_uuid": uuid, "imported_at": asset[2], "source_path": database}
         for uuid, asset in assets.items() if asset[4] == "com.apple.sharingd"
     ]
-    for entry in sorted(names):
-        stream = local_biome_stream(entry)
-        if stream not in _STREAMS:
-            continue
-        data = read(entry)
-        if data:
-            try:
-                rows.extend(_shares(data, stream, entry, adapter))
-            except (OSError, OverflowError, ValueError, struct.error) as error:
-                _LOG.warning("Could not read remaining AirDrop records in %s: %s", entry, error)
+    rows.extend(read_biome_rows(paths, _share_stream, _shares, entries=sorted(names)))
 
     media_root = paths["_ui_path_for"]("mobile/Media")
     for row in rows:

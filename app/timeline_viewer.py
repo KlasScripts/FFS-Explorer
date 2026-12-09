@@ -9,13 +9,14 @@ Nothing is corrected: times are as each source stored them.
 """
 import re
 from contextlib import closing
+from heapq import merge
 
 from PySide6.QtCore import (Qt, QAbstractTableModel, QModelIndex, QThread, Signal,
                             QDateTime, QTimeZone)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                                QTableView, QComboBox, QLineEdit, QCheckBox, QSpinBox,
                                QDateTimeEdit, QMenu, QDialog, QTableWidget,
-                               QTableWidgetItem, QHeaderView, QAbstractItemView)
+                               QTableWidgetItem, QHeaderView, QAbstractItemView, QMessageBox)
 
 import timeline
 from db_utils import _open_cache_db, _open_results_db
@@ -50,9 +51,58 @@ def _unified_window_rows(records, start, end):
          record.get("source_path") or "")
         for record in records
     ]
-    count = len(rows)
-    rows.extend((before, after))
-    return rows, count
+    rows.sort(key=lambda row: row[0])
+    return rows, (before, after)
+
+
+def _filter_unified_rows(rows, params):
+    if params['scripts'] and _LOG_WINDOW not in params['scripts']:
+        return []
+    text = params['text']
+    pattern = (re.compile(re.escape(text).replace('%', '.*').replace('_', '.'),
+                          re.I | re.ASCII | re.S) if text else None)
+    searchable = ('meaning', 'app', 'event', 'detail', 'source', 'record', 'path', 'caution')
+    start, end, app = params['start'], params['end'], params['app']
+    return [
+        row for row in rows
+        if (start is None or row[0] >= start)
+        and (end is None or row[0] <= end)
+        and (not app or row[_IDX['app']] == app)
+        and (not pattern or any(pattern.search(row[_IDX[key]]) for key in searchable))
+    ]
+
+
+class TimelineLogWindowWorker(QThread):
+    done = Signal(object, object, str)
+
+    def __init__(self, case_dir, zip_path, adapter, center, description):
+        super().__init__()
+        self.case_dir = case_dir
+        self.zip_path = zip_path
+        self.adapter = adapter
+        self.center = center
+        self.description = description
+        radius = round(timeline.UNIFIED_LOG_WINDOW_MINUTES * 60_000)
+        self.bounds = (center - radius, center + radius)
+
+    def run(self):
+        from unified_log_case import window_records
+
+        try:
+            with closing(window_records(
+                self.zip_path, self.case_dir, self.adapter, *self.bounds,
+                cancelled=self.isInterruptionRequested,
+            )) as records:
+                rows, boundaries = _unified_window_rows(records, *self.bounds)
+        except Exception as exc:
+            if not self.isInterruptionRequested():
+                self.done.emit(self, None, str(exc))
+            return
+        if not self.isInterruptionRequested():
+            window = dict(case_dir=self.case_dir, center=self.center, description=self.description,
+                          bounds=self.bounds, rows=rows, boundaries=boundaries,
+                          apps={row[_IDX['app']] for row in rows if row[_IDX['app']]})
+            self.done.emit(self, window, '')
 
 
 class TimelineBuildWorker(QThread):
@@ -95,7 +145,7 @@ class TimelineQueryWorker(QThread):
     """Runs one Timeline query (and, with *fill*, the Source/App lists) off
     the window thread: on a large case the sorted query alone took 0.45 s,
     which froze the window (freeze check, 2026-12-05). Own connection."""
-    done = Signal(dict)
+    done = Signal(object)
 
     def __init__(self, case_dir: str, seq: int, params: dict, fill: bool = False):
         super().__init__()
@@ -106,7 +156,8 @@ class TimelineQueryWorker(QThread):
 
     def run(self):
         p = self._p
-        out = {'seq': self.seq, 'case_dir': self.case_dir, 'params': p}
+        out = {'seq': self.seq, 'case_dir': self.case_dir,
+               'center_ms': p['center_ms'], 'log_window_id': id(p.get('log_window'))}
         try:
             with closing(_open_cache_db(self.case_dir)) as cache:
                 if self._fill:
@@ -124,27 +175,18 @@ class TimelineQueryWorker(QThread):
                                              limit=p['limit'], offset=offset)
                 out.update(rows=rows, total=total, offset=offset, n_all=cache.execute(
                     'SELECT COUNT(*) FROM timeline_events').fetchone()[0])
-            if p.get('log_window'):
-                from unified_log_case import window_records
-                start, end = p['start'], p['end']
-                try:
-                    records = window_records(
-                        *p['log_window'], start, end, cancelled=self.isInterruptionRequested
-                    )
-                    with closing(records):
-                        log_rows, count = _unified_window_rows(records, start, end)
-                    if self.isInterruptionRequested():
-                        return
-                    out['log_count'] = count
-                    out['rows'] = sorted(
-                        (*out['rows'], *log_rows),
-                        key=lambda row: (row[0], (
-                            -1 if row == log_rows[-2] else 1 if row == log_rows[-1] else 0
-                        )),
-                        reverse=p['desc'],
-                    )
-                except Exception as exc:
-                    out['log_error'] = str(exc)
+            window = p.get('log_window')
+            if window is not None:
+                matches = _filter_unified_rows(window['rows'], p)
+                out['log_count'] = len(matches)
+                before, after = window['boundaries']
+                descending = p['desc']
+                out['rows'] = list(merge(
+                    rows, reversed(matches) if descending else matches,
+                    (after, before) if descending else (before, after),
+                    key=lambda row: (row[0], -1 if row is before else 1 if row is after else 0),
+                    reverse=descending,
+                ))
         except Exception as exc:     # shown to the examiner, never swallowed
             out['error'] = f"{type(exc).__name__}: {exc}"
         self.done.emit(out)
@@ -284,6 +326,17 @@ class TimelineViewerMixin:
         self._tl_around_label.setStyleSheet("color: #e07b00;")
         self._tl_around_label.setVisible(False)
         lay.addWidget(self._tl_around_label)
+        log_bar = QHBoxLayout()
+        self._tl_log_label = QLabel()
+        self._tl_log_label.setWordWrap(True)
+        self._tl_log_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._tl_log_label.hide()
+        log_bar.addWidget(self._tl_log_label, 1)
+        self._tl_log_remove = QPushButton("Remove log window")
+        self._tl_log_remove.clicked.connect(self._timeline_remove_log_window)
+        self._tl_log_remove.hide()
+        log_bar.addWidget(self._tl_log_remove)
+        lay.addLayout(log_bar)
 
         note = QLabel(
             "Times are as each source stored them; nothing is corrected. "
@@ -315,6 +368,8 @@ class TimelineViewerMixin:
         self._tl_worker = None
         self._tl_after_build = []
         self._tl_built_for = None
+        self._tl_log_window = None
+        self._tl_log_worker = None
         return tab
 
     # ── formatting ───────────────────────────────────────────────────────
@@ -336,6 +391,12 @@ class TimelineViewerMixin:
         if not hasattr(self, '_tl_model'):
             return
         self._tl_built_for = None
+        if self._tl_log_worker and self._tl_log_worker.case_dir != self._case_dir:
+            self._tl_log_worker.requestInterruption()
+            self._tl_log_worker = None
+        if self._tl_log_window and self._tl_log_window['case_dir'] != self._case_dir:
+            self._tl_log_window = None
+        self._timeline_update_log_label()
         # Never leave another case's (or an older run's) rows on screen: a
         # double-click would open a row number in the wrong report.
         self._tl_model.set_rows([])
@@ -521,7 +582,11 @@ class TimelineViewerMixin:
         fell_back = False
         on = sorted({(s[1], s[0]) for s in sources
                      if s[3] in timeline.HAS_EVENTS and s[4]})
-        for combo, items in ((self._tl_source, [(lbl, sn) for lbl, sn in on]),
+        sources = [(lbl, sn) for lbl, sn in on]
+        if self._tl_log_window is not None:
+            sources.append(("Unified Log", _LOG_WINDOW))
+            apps = sorted(set(apps) | self._tl_log_window['apps'])
+        for combo, items in ((self._tl_source, sources),
                              (self._tl_app, [(a, a) for a in apps])):
             keep = combo.currentData()
             combo.blockSignals(True)
@@ -548,7 +613,7 @@ class TimelineViewerMixin:
         self._tl_around_label.setVisible(False)
         self._timeline_load()
 
-    def _timeline_load(self, center_ms=None, then=None, log_window=None) -> None:
+    def _timeline_load(self, center_ms=None, then=None) -> None:
         """Query and show the events the filters select, on a worker thread
         (TimelineQueryWorker); *then* runs once the rows are shown. Only the
         latest load is shown: an older one finishing later is dropped. With
@@ -562,7 +627,7 @@ class TimelineViewerMixin:
                   'app': self._tl_app.currentData(),
                   'text': self._tl_text.text().strip() or None,
                   'desc': self._tl_desc.isChecked(), 'limit': 100_000,
-                  'center_ms': center_ms, 'log_window': log_window}
+                  'center_ms': center_ms, 'log_window': self._tl_log_window}
         self._tl_query_seq = getattr(self, '_tl_query_seq', 0) + 1
         for previous in getattr(self, '_tl_old_workers', ()):
             if isinstance(previous, TimelineQueryWorker) and previous.isRunning():
@@ -574,12 +639,13 @@ class TimelineViewerMixin:
         # Kept referenced until the thread has really finished.
         self._tl_old_workers = [w for w in getattr(self, '_tl_old_workers', [])
                                 if w.isRunning()] + [worker]
-        self._tl_status.setText("Reading original Unified Logs…" if log_window else "Loading events…")
+        self._tl_status.setText("Filtering Timeline…")
         worker.start()
 
     def _timeline_on_query(self, out: dict) -> None:
         if (out['seq'] != getattr(self, '_tl_query_seq', 0)
-                or out['case_dir'] != getattr(self, '_case_dir', None)):
+                or out['case_dir'] != getattr(self, '_case_dir', None)
+                or out['log_window_id'] != id(self._tl_log_window)):
             return      # a newer load is on its way, or another case is open
         if 'error' in out:
             self._tl_status.setText(f"The Timeline could not be read: {out['error']}")
@@ -588,9 +654,7 @@ class TimelineViewerMixin:
             self._tl_fill_pending = False
             if self._timeline_fill_combos(out['sources'], out['apps']):
                 # The chosen Source/App is gone: load again with All.
-                self._timeline_load(
-                    out['params']['center_ms'], self._tl_query_then, out['params'].get('log_window')
-                )
+                self._timeline_load(out['center_ms'], self._tl_query_then)
                 return
         rows, total, offset, n_all = out['rows'], out['total'], out['offset'], out['n_all']
         self._tl_model.set_rows(rows)
@@ -614,10 +678,9 @@ class TimelineViewerMixin:
             if total != n_all:
                 status += f" (of {n_all:,} on the Timeline)"
         if 'log_count' in out:
-            status = (f"{out['log_count']:,} Unified Log records within "
-                      f"±{timeline.UNIFIED_LOG_WINDOW_MINUTES:g} minutes · {status}")
-        elif 'log_error' in out:
-            status = f"Unified Logs unavailable for this window: {out['log_error']} · {status}"
+            self._tl_log_window['matching'] = out['log_count']
+            self._timeline_update_log_label()
+            status = f"{artifact_count:,} of {total:,} matching file and artifact events shown" if total > artifact_count else f"{artifact_count:,} matching file and artifact events"
         self._tl_status.setText(status + f" · times shown as {self._timestamp_mode_text()}")
         then, self._tl_query_then = self._tl_query_then, None
         if then is not None:
@@ -715,22 +778,88 @@ class TimelineViewerMixin:
                                QAbstractItemView.ScrollHint.PositionAtCenter)
         return self._tl_model.row(best)[_IDX['utc_ms']]
 
+    def _timeline_update_log_label(self) -> None:
+        window = self._tl_log_window
+        worker = self._tl_log_worker
+        self._tl_log_remove.setVisible(window is not None or worker is not None)
+        self._tl_log_label.setVisible(window is not None or worker is not None)
+        parts = []
+        if window is not None:
+            start, end = map(self._timeline_fmt_ms, window['bounds'])
+            count = len(window['rows'])
+            matching = window.get('matching')
+            shown = (f"{matching:,} of {count:,} log records match"
+                     if matching is not None else f"{count:,} log records loaded")
+            description = f" ({window['description']})" if window['description'] else ""
+            parts.append(f"Selected time {self._timeline_fmt_ms(window['center'])}{description}"
+                         f" · {start} to {end} · {shown}")
+        if worker is not None:
+            parts.append(f"Loading Unified Logs around {self._timeline_fmt_ms(worker.center)}…")
+        self._tl_log_label.setText("\n".join(parts))
+
+    def _timeline_remove_log_window(self) -> None:
+        if self._tl_log_worker:
+            self._tl_log_worker.requestInterruption()
+            self._tl_log_worker = None
+        self._tl_log_window = None
+        self._timeline_update_log_label()
+        self._tl_fill_pending = True
+        if self._tl_source.currentData() == _LOG_WINDOW:
+            self._tl_source.blockSignals(True)
+            self._tl_source.setCurrentIndex(0)
+            self._tl_source.blockSignals(False)
+        self._timeline_load()
+
+    def _timeline_focus_log_window(self, window) -> None:
+        self._timeline_reset_filters(window['bounds'])
+        self._timeline_update_log_label()
+        self._tl_fill_pending = True
+        self._timeline_load(center_ms=window['center'])
+
     def _timeline_show_unified_window(self, utc_ms: int, what: str = "") -> None:
         case_dir = self._case_dir
 
         def show():
             if self._case_dir != case_dir:
                 return
-            minutes = timeline.UNIFIED_LOG_WINDOW_MINUTES
-            radius_ms = round(minutes * 60_000)
-            self._timeline_reset_filters((utc_ms - radius_ms, utc_ms + radius_ms))
-            self._tl_marker = {'kind': 'around', 'ms': utc_ms, 'what': what, 'minutes': minutes}
-            self._timeline_load(
-                center_ms=utc_ms, then=lambda: self._timeline_mark_nearest(utc_ms),
-                log_window=(self.zip_path, case_dir, self._adapter),
-            )
+            previous = self._tl_log_window
+            worker = self._tl_log_worker
+            if worker and worker.center == utc_ms:
+                return
+            if previous and previous['center'] == utc_ms and worker is None:
+                self._timeline_focus_log_window(previous)
+                return
+            if previous or worker:
+                answer = QMessageBox.question(
+                    self, "Replace Unified Log window?",
+                    "Load logs around a different time and replace the current window?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer != QMessageBox.StandardButton.Yes or self._case_dir != case_dir:
+                    return
+            if worker:
+                worker.requestInterruption()
+            worker = TimelineLogWindowWorker(case_dir, self.zip_path, self._adapter, utc_ms, what)
+            worker.done.connect(self._timeline_on_log_window)
+            self._tl_old_workers = [w for w in getattr(self, '_tl_old_workers', ()) if w.isRunning()]
+            self._tl_old_workers.append(worker)
+            self._tl_log_worker = worker
+            self._timeline_update_log_label()
+            worker.start()
 
         self._timeline_when_ready(show)
+
+    def _timeline_on_log_window(self, worker, window, error) -> None:
+        if self._tl_log_worker is not worker or self._case_dir != worker.case_dir:
+            return
+        self._tl_log_worker = None
+        if error:
+            self._timeline_update_log_label()
+            self._tl_status.setText(f"Could not load Unified Logs: {error}")
+            return
+        self._tl_log_window = window
+        self._timeline_focus_log_window(window)
 
     def _timeline_show_around(self, utc_ms: int, what: str = "", minutes=None) -> None:
         """Switch to the Timeline with a window of ±*minutes* (default: the
@@ -810,6 +939,7 @@ class TimelineViewerMixin:
             return
         self._tl_model.layoutChanged.emit()
         self._timeline_set_around_label()
+        self._timeline_update_log_label()
         if getattr(self, '_case_dir', None) and self._tl_built_for == self._case_dir:
             mk = getattr(self, '_tl_marker', None)
             self._timeline_load(center_ms=mk['ms'] if mk else None)

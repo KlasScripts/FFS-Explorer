@@ -97,7 +97,7 @@ For each report chosen:
 
 ## 6. Using the case
 
-**Unified Log context on the Timeline.** A timestamp on an iOS file, report or Timeline row can open a Unified Log window spanning two minutes and thirty seconds on each side. The decoder reads the acquired logs on demand and interleaves dated records with file and artifact events. Red boundary rows mark the limits of the displayed log window. The case database retains selected report records and observed trace time ranges. Raw window records are held only for display.
+**Unified Log context on the Timeline.** A timestamp on an iOS file, report or Timeline row can open a Unified Log window spanning two minutes and thirty seconds on each side. The decoder reads the acquired logs on demand and interleaves dated records with file and artifact events. Red boundary rows mark the limits of the displayed log window. The case database retains selected report records and observed trace time ranges. The loaded window stays in memory while Timeline filters change. The selected time, loaded and matching log counts, and matching file and artifact count remain visible. Choose Unified Log as the source for a log-only view. Remove the window to release it, or confirm replacement when requesting a different time.
 
 
 | Stage | What it does |

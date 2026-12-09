@@ -26,6 +26,9 @@ import io
 import json
 from contextlib import closing
 
+from google.protobuf.internal.decoder import _DecodeVarint
+from google.protobuf.message import DecodeError
+
 from PySide6.QtWidgets import (
     QWidget, QLabel, QVBoxLayout, QHBoxLayout, QSplitter, QTableView,
     QTreeView, QPushButton, QFileDialog, QHeaderView, QAbstractItemView,
@@ -38,6 +41,9 @@ from ccl_segb.ccl_segb import read_segb_stream
 from ccl_segb.ccl_segb_common import EntryState
 from segb_schemas import stream_key_for_path, get_schema
 from dialog_helpers import error_label
+
+_PLIST_ROLE = Qt.ItemDataRole.UserRole + 1
+_BPLIST = b'bplist'
 
 _DELETED_BG = QColor(198, 40, 40, 70)   # red-ish, matches the SQLite diff view
 
@@ -145,6 +151,91 @@ def _json_default(o):
     return str(o)
 
 
+def _plist_typedef(data, typedef=None, depth=0):
+    """Use the actual wire lengths to preserve plist blobs before protobuf guessing."""
+    if _BPLIST not in data or depth >= 32:
+        return typedef
+    corrected = dict(typedef or {})
+    pos = 0
+    try:
+        while pos < len(data):
+            tag, pos = _DecodeVarint(data, pos)
+            field, wire = str(tag >> 3), tag & 7
+            if field == '0':
+                return typedef
+            if wire == 0:
+                _, pos = _DecodeVarint(data, pos)
+            elif wire == 1:
+                pos += 8
+            elif wire == 5:
+                pos += 4
+            elif wire == 2:
+                size, start = _DecodeVarint(data, pos)
+                pos = start + size
+                if pos > len(data):
+                    return typedef
+                raw = data[start:pos]
+                current = corrected.get(field, {})
+                if raw.startswith(_BPLIST):
+                    corrected[field] = {'type': 'bytes', 'name': current.get('name', '')}
+                elif current.get('type') not in ('bytes', 'str', 'string'):
+                    nested = current.get('message_typedef')
+                    updated = _plist_typedef(raw, nested, depth + 1)
+                    if updated is not nested:
+                        corrected[field] = {
+                            'type': 'message', 'name': current.get('name', ''),
+                            'message_typedef': updated,
+                        }
+            else:
+                return typedef
+            if pos > len(data):
+                return typedef
+    except (DecodeError, IndexError, ValueError):
+        return typedef
+    return corrected if corrected != (typedef or {}) else typedef
+
+
+def _decode_segb_message(bbp, data, typedef=None):
+    corrected = _plist_typedef(data, typedef)
+    if corrected is not typedef:
+        try:
+            return bbp.decode_message(data, corrected)
+        except Exception:
+            # Keep the regular protobuf preview if a guessed nested type fails.
+            pass
+    return bbp.decode_message(data, typedef)
+
+
+def _export_plist_value(value):
+    """Open a binary plist so JSON export contains the values the tree shows."""
+    if isinstance(value, (bytes, bytearray)):
+        raw = bytes(value)
+        if raw.startswith(_BPLIST):
+            from artifact_runner import decode_plist_blob
+            content = decode_plist_blob(raw)
+            if content is None:
+                return {"binary_plist": "decode failed", "hex": raw.hex()}
+            return _export_plist_value(content)
+        return value
+    if isinstance(value, dict):
+        return {str(key): _export_plist_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_export_plist_value(item) for item in value]
+    return value
+
+
+def _export_segb_protobuf(bbp, data, typedef):
+    """The tree's decoder, with any binary plist opened for JSON."""
+    attempts = (typedef, None) if typedef else (None,)
+    for attempt in attempts:
+        try:
+            decoded, _ = _decode_segb_message(bbp, data, attempt)
+            return _export_plist_value(decoded)
+        except Exception:
+            continue
+    return None
+
+
 class SegbViewerMixin:
 
     # ── Setup ──────────────────────────────────────────────────────────────────
@@ -204,6 +295,8 @@ class SegbViewerMixin:
         self._segb_tree_model.setHorizontalHeaderLabels(['Field', 'Type', 'Value'])
         self._segb_tree_view = QTreeView()
         self._segb_tree_view.setModel(self._segb_tree_model)
+        self._segb_tree_view.expanded.connect(self._segb_open_plist)
+        self._segb_tree_view.activated.connect(self._segb_activate_plist)
         self._segb_tree_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._segb_tree_view.header().setSectionResizeMode(
             0, QHeaderView.ResizeMode.ResizeToContents)
@@ -358,12 +451,12 @@ class SegbViewerMixin:
         decoded = None
         if typedef:
             try:
-                decoded, _ = bbp.decode_message(data, typedef)
+                decoded, _ = _decode_segb_message(bbp, data, typedef)
             except Exception:
                 decoded = None          # bad/edited typedef → fall back to auto
         if decoded is None:
             try:
-                decoded, auto_td = bbp.decode_message(data)
+                decoded, auto_td = _decode_segb_message(bbp, data)
             except Exception:
                 self._segb_add_row(root, '(payload)', 'not protobuf', f'{len(data)} bytes')
                 self._segb_add_row(root, '(hex)', '', _hex_preview(data))
@@ -402,6 +495,9 @@ class SegbViewerMixin:
                 self._segb_add_value(node, f'[{i}]', v, None)
         elif isinstance(value, (bytes, bytearray)):
             b = bytes(value)
+            if b.startswith(_BPLIST):
+                self._segb_add_plist(parent, disp, b)
+                return
             if hint == 'text':
                 self._segb_add_row(parent, disp, 'text', b.decode('utf-8', 'replace'))
                 return
@@ -428,6 +524,46 @@ class SegbViewerMixin:
         else:
             self._segb_add_row(parent, disp, type(value).__name__, str(value))
 
+    def _segb_add_plist(self, parent, field, data):
+        node = self._segb_add_row(parent, field, 'Binary plist', f'{len(data)} bytes · Expand to open')
+        node.setData(data, _PLIST_ROLE)
+        self._segb_add_row(node, '', '', '')
+
+    def _segb_activate_plist(self, index):
+        field = index.siblingAtColumn(0)
+        if field.data(_PLIST_ROLE) is not None:
+            self._segb_tree_view.expand(field)
+
+    def _segb_open_plist(self, index):
+        node = self._segb_tree_model.itemFromIndex(index)
+        if node is None or (data := node.data(_PLIST_ROLE)) is None:
+            return
+        from artifact_runner import decode_plist_blob
+
+        node.setData(None, _PLIST_ROLE)
+        node.removeRows(0, node.rowCount())
+        content = decode_plist_blob(data)
+        if content is None:
+            self._segb_add_row(node, '(hex)', 'Decode failed', _hex_preview(data))
+        else:
+            self._segb_add_plist_value(node, '(root)', content, set())
+
+    def _segb_add_plist_value(self, parent, field, value, ancestors):
+        if isinstance(value, (bytes, bytearray)) and value.startswith(_BPLIST):
+            self._segb_add_plist(parent, str(field), bytes(value))
+        elif isinstance(value, (dict, list, tuple)):
+            node = self._segb_add_row(parent, str(field), type(value).__name__, f'{len(value)} items')
+            if id(value) in ancestors:
+                self._segb_add_row(node, '(recursive reference)', '', '')
+                return
+            children = value.items() if isinstance(value, dict) else enumerate(value)
+            ancestors.add(id(value))
+            for key, child in children:
+                self._segb_add_plist_value(node, key, child, ancestors)
+            ancestors.remove(id(value))
+        else:
+            self._segb_add_value(parent, str(field), value, None)
+
     def _segb_try_decode(self, b: bytes):
         if len(b) < 2:
             return None
@@ -435,7 +571,7 @@ class SegbViewerMixin:
         if bbp is None:
             return None
         try:
-            decoded, _ = bbp.decode_message(b)
+            decoded, _ = _decode_segb_message(bbp, b)
             return decoded or None
         except Exception:
             return None
@@ -581,18 +717,7 @@ class SegbViewerMixin:
                 'size': len(rec.data),
                 'crc_passed': bool(rec.crc_passed),
             }
-            decoded = None
-            if bbp is not None:
-                if typedef:
-                    try:
-                        decoded, _ = bbp.decode_message(rec.data, typedef)
-                    except Exception:
-                        decoded = None
-                if decoded is None:
-                    try:
-                        decoded, _ = bbp.decode_message(rec.data)
-                    except Exception:
-                        decoded = None
+            decoded = _export_segb_protobuf(bbp, rec.data, typedef) if bbp is not None else None
             if decoded is not None:
                 entry['protobuf'] = decoded
             else:

@@ -10,6 +10,8 @@ import sys
 import zipfile
 import zlib
 
+import pytest
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "app"))
 
@@ -208,3 +210,93 @@ def test_all_names_in_chunks_match_name_by_name(tmp_path):
     import array
     ix.name_start, ix.name_len = array.array("Q", ix.name_start), array.array("I", ix.name_len)
     assert ix.all_names(4) == [ix.name(i) for i in range(len(ix))]
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_graykey_same_path_same_hash_is_listed_once(tmp_path, monkeypatch, recorded):
+    from adapters.graykey import _TAG_GK, _TAG_S2
+    import hashlib
+    import warnings
+
+    archive = tmp_path / "graykey.zip"
+    source = "/private/var/mobile/Library/Biome/streams/restricted/Example/local/1"
+    other = source + "0"
+    db = "/private/var/mobile/Library/example.db"
+    identical = db + ".identical"
+    uncertain = db + ".uncertain"
+    changed = db + ".changed"
+    entries = [
+        (source, b"old"), (source, b"old"), (source, b"new"), (source, b"new"),
+        (other, b"new"),
+        (db, b"same-db"), (db + "-wal", b"old-wal"),
+        (db, b"same-db"), (db + "-wal", b"new-wal"),
+        (identical, b"db"), (identical + "-wal", b"wal"), (identical + "-shm", b"shm"),
+        (identical, b"db"), (identical + "-wal", b"wal"), (identical + "-shm", b"shm"),
+        (uncertain, b"db"), (uncertain, b"db"), (uncertain + "-wal", b"only-wal"),
+        (changed, b"db1"), (changed + "-wal", b"wal"),
+        (changed, b"db2"), (changed + "-wal", b"wal"),
+    ]
+    with warnings.catch_warnings(), zipfile.ZipFile(archive, "w") as z:
+        warnings.filterwarnings("ignore", "Duplicate name:", UserWarning)
+        for number, (name, content) in enumerate(entries):
+            info = zipfile.ZipInfo(name)
+            info.extra = struct.pack("<HHBB", _TAG_GK, 2, 1, 0)
+            if recorded:
+                info.extra += struct.pack("<HH", _TAG_S2, 32) + hashlib.sha256(content).digest()
+            info.compress_type = zipfile.ZIP_DEFLATED if number % 2 else zipfile.ZIP_STORED
+            z.writestr(info, content)
+
+    if recorded:
+        def unexpected_hash(*args):
+            pytest.fail("GrayKey already supplied every SHA-256 hash")
+        monkeypatch.setattr(zc.hashlib, "file_digest", unexpected_hash)
+
+    assert zc.save(str(archive), str(tmp_path))
+    infos = zc.load(str(archive), str(tmp_path))
+    view = zc.CachedZipView(str(archive), infos)
+    old = zc.capture_alias(source, 2, 4)
+    assert set(view.namelist()) == {
+        source, old, other, db, db + "-wal",
+        zc.capture_alias(db, 1, 2), zc.capture_alias(db + "-wal", 1, 2),
+        identical, identical + "-wal", identical + "-shm",
+        uncertain, uncertain + "-wal", zc.capture_alias(uncertain, 1, 2),
+        changed, changed + "-wal", zc.capture_alias(changed, 1, 2),
+        zc.capture_alias(changed + "-wal", 1, 2),
+    }
+    assert len(view.infolist()) == 17
+    with view.open(zc.capture_alias(identical + "-wal", 1, 2)) as saved_wal:
+        assert saved_wal.read() == b"wal"
+    with view.open(zc.capture_alias(source, 1, 4)) as saved_source:
+        assert saved_source.read() == b"old"
+    with view.open(source) as entry, view.open(old) as earlier:
+        assert entry.read() == b"new"
+        assert earlier.read() == b"old"
+    assert zc.compute_data_offsets(str(archive), infos)[other] > 0
+
+
+def test_graykey_zero_recorded_hash_reads_the_payload(tmp_path, monkeypatch):
+    from adapters.graykey import _TAG_GK, _TAG_S2
+    import hashlib
+    import warnings
+
+    archive = tmp_path / "graykey-zero-hash.zip"
+    name = "/private/var/mobile/Library/Biome/streams/restricted/Example/local/9"
+    calls = []
+    real_digest = hashlib.file_digest
+
+    def counting_digest(source, algorithm):
+        calls.append(algorithm)
+        return real_digest(source, algorithm)
+
+    monkeypatch.setattr(zc.hashlib, "file_digest", counting_digest)
+    with warnings.catch_warnings(), zipfile.ZipFile(archive, "w") as z:
+        warnings.filterwarnings("ignore", "Duplicate name:", UserWarning)
+        for content in (b"same-bytes", b"same-bytes"):
+            info = zipfile.ZipInfo(name)
+            info.extra = struct.pack("<HHBB", _TAG_GK, 2, 1, 0) + struct.pack("<HH", _TAG_S2, 32) + bytes(32)
+            z.writestr(info, content)
+
+    assert zc.save(str(archive), str(tmp_path))
+    infos = zc.load(str(archive), str(tmp_path))
+    assert calls, "an all-zero recorded SHA-256 must be ignored and the payload read"
+    assert [info.filename for info in infos if not info.filename.endswith("/")] == [name]

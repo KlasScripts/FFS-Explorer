@@ -1,5 +1,4 @@
 """Local App.InFocus events using the existing SEGB reader and schema."""
-import io
 import logging
 import math
 import struct
@@ -8,8 +7,8 @@ from datetime import timezone
 import blackboxprotobuf
 from google.protobuf.message import DecodeError
 
-from ccl_segb.ccl_segb import read_segb_stream
 from ccl_segb.ccl_segb_common import EntryState
+from segb_records import read_biome_rows
 from segb_schemas import get_schema, local_biome_stream
 
 name = "App Focus — Biome"
@@ -41,8 +40,7 @@ def matches_archive_entry(path):
     return local_biome_stream(path) == _STREAM
 
 
-def _rows(data, path, adapter):
-    _, records = read_segb_stream(io.BytesIO(data))
+def _rows(records, _version, path, _kind, adapter):
     schema = get_schema(_STREAM)["typedef"]
     for record in records:
         fields = {}
@@ -73,16 +71,5 @@ def _rows(data, path, adapter):
 
 
 def run(paths):
-    rows = []
-    for path in paths["_zip_names"]:
-        if not matches_archive_entry(path):
-            continue
-        data = paths["_read_zip_bytes"](path)
-        if not data:
-            continue
-        try:
-            rows.extend(_rows(data, path, paths["_adapter"]))
-        except (OSError, OverflowError, ValueError, struct.error) as error:
-            _LOG.warning("Could not read remaining App.InFocus records in %s: %s",
-                         path, type(error).__name__)
+    rows = read_biome_rows(paths, matches_archive_entry, _rows)
     return sorted(rows, key=lambda row: row["record_time"], reverse=True)

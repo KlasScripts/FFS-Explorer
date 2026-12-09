@@ -81,6 +81,16 @@ def _find_block(extra: bytes, tag: int) -> bytes | None:
     return None
 
 
+def _valid_recorded_hash(value: bytes | None, size: int) -> bool:
+    return value is not None and len(value) == size and bool(value.strip(b'\0'))
+
+
+def recorded_sha256(extra: bytes) -> bytes | None:
+    """Read the acquisition hash from a GrayKey central-directory extra field."""
+    value = _find_block(extra, _TAG_S2)
+    return value if _valid_recorded_hash(value, 32) else None
+
+
 def _find_gk_block(extra: bytes) -> bytes | None:
     """Return the Graykey block data, checking both the new and old tag."""
     return _find_block(extra, _TAG_GK) or _find_block(extra, _TAG_GK_OLD)
@@ -134,7 +144,7 @@ def _parse_entry(f: zipfile.ZipInfo, extra: bytes | None = None) -> dict:
             key, want = _HASH_TAGS[t]
             value = extra[off:off + length]
             # Wrong length or an all-zero placeholder = not recorded.
-            if length == want and value.strip(b'\0'):
+            if length == want and _valid_recorded_hash(value, want):
                 hashes[key] = value.hex()
         off += length
 

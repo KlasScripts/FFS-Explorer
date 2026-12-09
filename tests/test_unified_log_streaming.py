@@ -102,6 +102,7 @@ def test_parent_scan_retains_airdrop_rows_for_read_only_child(tmp_path, monkeypa
             return path
 
     scans = []
+    inbound = 'Received ASK request\n    SenderComputerName = Sample Mac;\n    SenderID = f0d17cdfe123;'
 
     def decode(binary, folder, workers, rule, index_path):
         scans.append(rule)
@@ -112,6 +113,9 @@ def test_parent_scan_retains_airdrop_rows_for_read_only_child(tmp_path, monkeypa
             "evidence": "Persist/example.tracev3",
             "labels": ["AirDrop identifier"],
         }
+        yield {"message": inbound, "evidence": "Persist/example.tracev3",
+               "process": "/usr/libexec/sharingd", "subsystem": "com.apple.sharing",
+               "category": "AirDrop"}
 
     monkeypatch.setattr(unified_log_case, "iter_logarchive", decode)
     paths = {
@@ -127,10 +131,14 @@ def test_parent_scan_retains_airdrop_rows_for_read_only_child(tmp_path, monkeypa
                                                "data/db")
     assert unified_log_case._excluded_traces(tmp_path, capture, 21, 30) == ["Persist/example.tracev3"]
     assert unified_log_case._excluded_traces(tmp_path, capture, 20, 30) == []
-    assert [row["message"] for row in parent] == ["ordinary selected event", "AirDrop ID"]
+    assert [row["message"] for row in parent] == ["ordinary selected event", "AirDrop ID", inbound]
     assert [(row["raw_message"], row["source_path"], row["rule_labels"]) for row in child] == [
         ("AirDrop ID", trace, "AirDrop identifier"),
+        (inbound, trace, "Peer details recorded"),
     ]
+    assert child[1]["peer_device_name"] == "Sample Mac"
+    assert child[1]["peer_airdrop_id"] == "f0d17cdfe123"
+    assert "Sender device name: Sample Mac" in child[1]["message"]
 
 def test_airdrop_interprets_only_scoped_milestones():
     from airdrop_log_summary import summarize_airdrop
@@ -164,3 +172,32 @@ def test_airdrop_scanning_mode_preserves_recorded_value():
     assert summarize("Scanning mode is <private>") == ("AirDrop scanning mode unavailable in log", "Scanning mode")
     assert summarize("Scanning modeSomething") is None
     assert summarize("Scanning mode: Continuous", category="Other") is None
+
+
+def test_peer_extraction_scopes_device_name_to_transfer_and_role():
+    from airdrop_log_summary import airdrop_peer
+
+    outbound = (
+        'startSending, validated airdrop items. properties: {\n'
+        '    ReceiverComputerName = "Sample iPhone";\n'
+        '    ReceiverID = 0122aab707f0;\n}'
+    )
+    inbound = (
+        'New incoming transfer X with items: {\n'
+        '    SenderComputerName = Sample Mac;\n'
+        '    SenderID = f0d17cdfe123;\n}'
+    )
+
+    def peer(text, category="AirDrop"):
+        return airdrop_peer("/usr/libexec/sharingd", "com.apple.sharing", category, text)
+
+    assert peer(outbound) == {
+        "peer_role": "Receiver", "peer_device_name": "Sample iPhone", "peer_airdrop_id": "0122aab707f0",
+    }
+    assert peer(inbound)["peer_device_name"] == "Sample Mac"
+    assert peer(inbound)["peer_role"] == "Sender"
+    assert peer(outbound, "Other") == {}
+    assert peer(inbound.replace("Sample Mac", "<private>")) == {}
+    assert peer(inbound.replace("New incoming transfer X with items:", "Discovered device:")) == {}
+    assert peer(inbound.replace("SenderID", "ReceiverID"))["peer_airdrop_id"] is None
+    assert peer(outbound.replace("validated", "did NOT validate")) == {}

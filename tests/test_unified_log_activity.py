@@ -12,8 +12,10 @@ def test_generic_orientation_transition_does_not_identify_a_launch():
         "observation": "SpringBoard received an app open request",
         "app_bundle": "com.apple.Preferences",
     }
+    # The shared scan does not keep "eventLabel: OpenApplication(" transitions,
+    # so the report does not classify them (no row could ever reach it).
     row["message"] = "eventLabel: OpenApplication(sceneID:lab.gtlab.launchlinkhost-default)ForRequester(bridge)"
-    assert activity_fields("app_launches", row)["app_bundle"] == "lab.gtlab.launchlinkhost"
+    assert activity_fields("app_launches", row) is None
     row["message"] = "Launching application com.example.app from icon ABC, location: HomeScreen"
     assert activity_fields("app_launches", row)["icon_location"] == "HomeScreen"
     row["process"] = "notSpringBoard"

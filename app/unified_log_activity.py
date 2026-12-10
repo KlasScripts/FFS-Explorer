@@ -10,7 +10,6 @@ ACTIVITY_FILTERS = {
         message LIKE '%Allowing tap for icon view%'
         OR message LIKE '%Launching application%'
         OR message LIKE '%Received trusted open application request%'
-        OR message LIKE '%eventLabel: OpenApplication(%'
         OR (subsystem LIKE '%com.apple.UserNotifications%' AND message LIKE '%Launch application%')
     )""",
     "link_opens": """AND (
@@ -52,9 +51,6 @@ def _app_launch(row):
                         app_bundle=match[1], icon_location=match[2])
         if match := _TRUSTED_OPEN.match(message):
             return dict(observation="SpringBoard received an app open request", app_bundle=match[1])
-        if "eventLabel: OpenApplication(" in message:
-            return dict(observation="SpringBoard recorded an app open transition",
-                        app_bundle=_scene_bundle(message.partition("eventLabel: OpenApplication(")[2]))
     if "com.apple.usernotifications" in (row["subsystem"] or "").lower() and "launch application" in message.lower():
         return dict(observation="UserNotifications logged an application launch message")
     return None

@@ -198,7 +198,7 @@ class UnifiedLogSearchMixin:
             return
         decoded = sum(s.get("decoded_files", 0) for s in summaries)
         total = sum(s.get("trace_files", 0) for s in summaries)
-        parts = [f"{count:,} log records for “{self._ul_term}”"]
+        parts = [f"{count:,} log record{'' if count == 1 else 's'} for “{self._ul_term}”"]
         if total:
             parts.append(f"decoded {decoded:,} of {total:,} trace files")
         if any(s.get("in_format_strings") for s in summaries):

@@ -602,13 +602,19 @@ def _suppress_identical_graykey_captures(zip_path, parsed):
 
     suppressed = {}
     for base, copies in capture_groups.items():
-        if base.endswith(_SIDECAR_SUFFIXES):
+        # A repeated -wal/-shm/-journal is compared with its database's
+        # captures; one whose database was stored once is a file on its own.
+        if base.endswith(_SIDECAR_SUFFIXES) and base.rsplit('-', 1)[0] in capture_groups:
             continue
-        companion_paths = sorted(sidecars.get(base, ()))
-        companions = [capture_groups.get(name, []) for name in companion_paths]
+        # Only the sidecars stored more than once take part. One stored once
+        # (GrayKey writes most -shm files only in its second pass, A-72) keeps
+        # its real name and stays; hiding identical earlier copies of the
+        # others loses no bytes.
+        companion_paths = sorted(p for p in sidecars.get(base, ()) if p in capture_groups)
+        companions = [capture_groups[name] for name in companion_paths]
         db_names = [name_at(i) for i in copies]
-        # A singleton sidecar or different capture counts don't establish a
-        # one-to-one pairing. Keep those entries available for examination.
+        # Repeated sidecars must pair one to one with the database's captures
+        # (same count, same capture numbers); otherwise keep every copy.
         if any([name_at(i) for i in members] != [db_name + path[len(base):] for db_name in db_names]
                for path, members in zip(companion_paths, companions, strict=True)):
             continue

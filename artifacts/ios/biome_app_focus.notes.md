@@ -6,9 +6,9 @@ and existing schema. Remote streams and tombstone directories are outside the
 report. Deleted entries inside local segments retain their record timestamp,
 state and source offset.
 
-[iLEAPP's Biome In Focus artifact](https://github.com/abrignoni/iLEAPP/blob/main/scripts/artifacts/biomeInfocus.py)
+[iLEAPP's Biome In Focus artifact at commit bcf0e2d](https://github.com/abrignoni/iLEAPP/blob/bcf0e2dde31ef6fa93267cae960e5d284aa56627/scripts/artifacts/biomeInfocus.py#L118-L121)
 uses field 3 for action, field 4 for the Cocoa start time and field 6 for the
-bundle ID. It describes the 0/1 background/foreground mapping as an interpretation.
+bundle ID. It describes the 0/1 background/foreground mapping as an interpretation ([line 13](https://github.com/abrignoni/iLEAPP/blob/bcf0e2dde31ef6fa93267cae960e5d284aa56627/scripts/artifacts/biomeInfocus.py#L13)).
 FFS retains the numeric action and exposes unmapped fields 2, 9 and 10 in the full
 column view. The timeline uses the payload start time. The SEGB header time is
 also shown for comparison.

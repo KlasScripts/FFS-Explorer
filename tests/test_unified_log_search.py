@@ -173,6 +173,6 @@ def test_search_button_uses_the_window_case_directory(monkeypatch, tmp_path):
 
     assert calls == [(host.zip_path, host._case_dir, host._adapter, "test photo")]
     assert host._ul_model.rowCount() == 1
-    assert "1 log records" in host.search_status.text()
+    assert "1 log record for" in host.search_status.text()
     tab.close()
     host.close()

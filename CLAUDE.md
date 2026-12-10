@@ -102,7 +102,10 @@ Details and decisions for each are in `ASSUMPTIONS.md` (section in brackets).
 - **Paths stored twice** (A-72): `zip_cd_cache._name_repeated_captures`
   renames every earlier copy via `capture_alias` ("sms [capture 1 of 2].db");
   `info.orig_filename` keeps the stored name for offsets; parsers skip
-  `is_capture_alias` names.
+  `is_capture_alias` names. An earlier GrayKey copy identical to the last is
+  not listed (`_suppress_identical_graykey_captures`, decided when the index
+  is built; its name still opens the retained copy); saved duplicate rows
+  drop it at case open (`_without_hidden_captures` in `ffs-explorer.py`).
 - **Review features** (§10): Media Browser buckets and presets
   (`file_browser_presets.py`, shared with the File Browser), hover-scrub,
   "(EXIF)" columns, "Linked Report" column.

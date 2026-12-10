@@ -774,8 +774,8 @@
     },
     "ios:unified_log_app_launches": {
       "changelog": {},
-      "hash": "b1dd489564a5ffc8",
-      "version": 1
+      "hash": "7b0b1123d24b2859",
+      "version": 2
     },
     "ios:unified_log_important": {
       "changelog": {

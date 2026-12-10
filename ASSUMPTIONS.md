@@ -318,11 +318,11 @@ real.** *Confirmed (real), 2026-10-16.*
   GrayKey never records it. Named "Link Count" to avoid confusion with
   "Linked Report".
 
-**A-72. A zip can store the same path twice; the app shows one copy.**
-*Confirmed (real), 2026-10-20.*
+**A-72. A zip can store the same path twice; identical copies are listed once.**
+*Confirmed (real), 2026-10-20; changed by owner decision 2026-12-10.*
 - GrayKey zips do this: CTF26 has 37 repeated paths (20 files, 17 folders),
   IOS18 has 85 repeated file paths. Cellebrite archives had none.
-- Most copies are identical (same size and CRC). One is not: IOS18's
+- Most copies are identical. One is not: IOS18's
   `private/var/mobile/Library/Mail/Envelope Index-wal` was captured twice,
   54 s apart (1,256,632 vs 1,268,992 bytes), because the WAL changed during
   acquisition.
@@ -330,11 +330,37 @@ real.** *Confirmed (real), 2026-10-16.*
   again in its full file-system walk. On IOS18, 18 database families have
   the database and WAL in both passes and the SHM only in the second;
   the keychain's WAL and SHM were written once, next to its first copy.
-- *Decision (owner), 2026-10-20:* show every copy. `zip_cd_cache` gives each
-  earlier copy its own name, e.g. `sms [capture 1 of 2].db`,
-  `Envelope Index [capture 1 of 2]-wal`; the last copy keeps the real name
-  (what the app always showed). A "Capture" column ("1 of 2"/"2 of 2")
-  appears on archives that have repeats.
+- *Decision (owner), 2026-10-20:* earlier copies get their own name, e.g.
+  `sms [capture 1 of 2].db`, `Envelope Index [capture 1 of 2]-wal`; the last
+  copy keeps the real name. A "Capture" column ("1 of 2"/"2 of 2") appears
+  on archives that have repeats.
+- *Decision (owner), 2026-12-10:* an earlier copy that is identical to the
+  last copy is not listed: a second identical copy has no value to the
+  examiner. Only differing copies are shown with their capture name.
+  - Identical means the same size and CRC-32, then the same SHA-256: GrayKey's
+    recorded hash (its S2 block) when present, else read from the file. A
+    file that cannot be read is kept.
+  - A database is compared with its -wal/-shm/-journal as a set: an earlier
+    database is hidden only when every file of the set that was stored more
+    than once is identical too. A sidecar stored once (most -shm files, the
+    keychain's WAL) is not part of the comparison and stays listed, so no
+    bytes are lost. A repeated sidecar whose database was stored once is
+    compared on its own. Repeated sidecars that do not pair one to one with
+    the database's captures keep every copy.
+  - The hidden copy's name still opens the retained copy (same bytes), so a
+    bookmark or a saved path that names it keeps working. That copy's own
+    zip metadata (its timestamps and entry offset) is no longer shown.
+  - Capture numbers count every capture GrayKey stored, hidden ones
+    included: on a path stored three times with only the first hidden, the
+    list shows "2 of 3" and "3 of 3".
+  - Done once when the case's archive index is built (`zip_cd_cache.
+    _suppress_identical_graykey_captures`, stored in the index file), so the
+    window and every child process (Process Case, name search) list the
+    same files. Duplicate results saved before the change drop the hidden
+    copies at case open (`_without_hidden_captures`).
+  - Verified 2026-12-10: IOS18 hides 83 of 85 earlier copies; the two still
+    listed are `Envelope Index` and its WAL, whose WAL differs. CTF26 hides
+    all 20. Building the index took 0.8 s on each.
 - *Decision (owner):* a database copy uses the WAL/SHM from its own capture,
   never another's. The shared base name does this in the SQLite viewer; a
   sidecar written once keeps its real name, so the main database still uses
@@ -347,6 +373,11 @@ real.** *Confirmed (real), 2026-10-16.*
   -journal — that has an earlier capture, naming the copy to review.
   Verified: SMS parser on IOS18 warns for sms.db and sms.db-wal; on IOS17
   (Cellebrite) no warning.
+- Exception since 2026-12-09: the Biome/SEGB reports that read every
+  matching segment in the archive (`segb_records.read_biome_rows`) also read
+  an earlier capture that differs, and keep only the records the latest
+  capture does not repeat. Before, they listed every record of both
+  captures, so a segment stored twice was counted twice.
 - Verified on IOS18 and CTF26: every renamed copy reads at the right offset
   with a matching CRC; no file path is repeated after renaming; the four
   Cellebrite archives are unchanged.

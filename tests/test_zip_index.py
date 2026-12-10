@@ -225,6 +225,7 @@ def test_graykey_same_path_same_hash_is_listed_once(tmp_path, monkeypatch, recor
     identical = db + ".identical"
     uncertain = db + ".uncertain"
     changed = db + ".changed"
+    family = db + ".family"          # the iOS pattern: db and WAL twice, SHM once (A-72)
     entries = [
         (source, b"old"), (source, b"old"), (source, b"new"), (source, b"new"),
         (other, b"new"),
@@ -235,6 +236,8 @@ def test_graykey_same_path_same_hash_is_listed_once(tmp_path, monkeypatch, recor
         (uncertain, b"db"), (uncertain, b"db"), (uncertain + "-wal", b"only-wal"),
         (changed, b"db1"), (changed + "-wal", b"wal"),
         (changed, b"db2"), (changed + "-wal", b"wal"),
+        (family, b"db"), (family + "-wal", b"wal"),
+        (family, b"db"), (family + "-wal", b"wal"), (family + "-shm", b"shm"),
     ]
     with warnings.catch_warnings(), zipfile.ZipFile(archive, "w") as z:
         warnings.filterwarnings("ignore", "Duplicate name:", UserWarning)
@@ -259,11 +262,18 @@ def test_graykey_same_path_same_hash_is_listed_once(tmp_path, monkeypatch, recor
         source, old, other, db, db + "-wal",
         zc.capture_alias(db, 1, 2), zc.capture_alias(db + "-wal", 1, 2),
         identical, identical + "-wal", identical + "-shm",
-        uncertain, uncertain + "-wal", zc.capture_alias(uncertain, 1, 2),
+        uncertain, uncertain + "-wal",
         changed, changed + "-wal", zc.capture_alias(changed, 1, 2),
         zc.capture_alias(changed + "-wal", 1, 2),
+        family, family + "-wal", family + "-shm",
     }
-    assert len(view.infolist()) == 17
+    assert len(view.infolist()) == 19
+    # an identical database family is listed once even though its SHM was
+    # stored once, and its earlier names still open the retained copy
+    with view.open(zc.capture_alias(family + "-wal", 1, 2)) as earlier_wal:
+        assert earlier_wal.read() == b"wal"
+    with view.open(zc.capture_alias(uncertain, 1, 2)) as earlier_db:
+        assert earlier_db.read() == b"db"
     with view.open(zc.capture_alias(identical + "-wal", 1, 2)) as saved_wal:
         assert saved_wal.read() == b"wal"
     with view.open(zc.capture_alias(source, 1, 4)) as saved_source:

@@ -1598,6 +1598,23 @@ def _duplicate_groups_for(duplicate_files: dict) -> dict:
     return {m: sorted(ps) for m, ps in groups.items()}
 
 
+def _without_hidden_captures(duplicates: dict, listed) -> dict:
+    """Saved duplicate rows without the earlier GrayKey captures the index no
+    longer lists (identical copies, A-72), each group's size recounted and a
+    group left with one file dropped. Rows saved before the hiding still
+    name those copies. Only earlier-capture names are checked: an unpacked
+    or carved file may join the list after this runs. Qt-free."""
+    from zip_cd_cache import is_capture_alias
+    gone = {p for p in duplicates if is_capture_alias(p) and p not in listed}
+    if not gone:
+        return duplicates
+    kept = {p: v for p, v in duplicates.items() if p not in gone}
+    sizes: dict[str, int] = {}
+    for v in kept.values():
+        sizes[v['md5']] = sizes.get(v['md5'], 0) + 1
+    return {p: {**v, 'group_size': sizes[v['md5']]} for p, v in kept.items() if sizes[v['md5']] > 1}
+
+
 def _split_duplicate_results(results: dict) -> tuple[dict, dict, dict]:
     """(confirmed, possible, groups) from a duplicate run's whole table:
     confirmed duplicates for every feature, possible ones (same size + CRC32,
@@ -13523,6 +13540,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         rules    = self._photo_flag_rules
         zip_path = self.zip_path
         adapter  = self._adapter
+        listed   = self.full_metadata
         self._case_meta_seq = getattr(self, '_case_meta_seq', 0) + 1
         my_seq = self._case_meta_seq
 
@@ -13539,8 +13557,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                     for p_, cell in load_media_metadata_other(db).items():
                         if p_ in media_exif:
                             media_exif[p_]['_other'] = cell
-                    duplicates = load_duplicate_files(db)
-                    possible = load_possible_duplicates(db)
+                    duplicates = _without_hidden_captures(load_duplicate_files(db), listed)
+                    possible = _without_hidden_captures(load_possible_duplicates(db), listed)
             except Exception:
                 pass
             # artifact_attachment_links lives in caseresults.db, not
@@ -18657,6 +18675,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         except Exception:
             pass
         self._timeline_stop_worker()
+        # Keyword Search's workers, the Unified Log search among them: a
+        # running QThread destroyed with the window aborts Qt, and a search's
+        # ffs-unified-log process would be left running (B-100).
+        try:
+            self._stop_keyword_search()
+        except Exception:
+            pass
         _stop(getattr(self, 'ex_worker', None), method='cancel')
         _stop(getattr(self, '_sql_preview_worker', None), method='requestInterruption')
         _stop(getattr(self, '_single_file_embedded_worker', None))

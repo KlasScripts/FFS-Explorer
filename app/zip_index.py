@@ -47,12 +47,13 @@ import json
 import mmap
 import os
 import struct
+import threading
 import zlib
 from array import array
 from functools import partial
 from itertools import accumulate
 
-_MAGIC = b"FFSIDX\x00\x07"   # 7: use acquisition hashes for GrayKey capture sets
+_MAGIC = b"FFSIDX\x00\x08"   # 7: identical GrayKey captures hidden; 8: families with a once-stored sidecar too (A-72)
 _HEADER = struct.Struct("<8sQ")              # magic, number of sections
 _SECTION = struct.Struct("<16sQQ")           # name, offset, length
 _CD_RECORD = struct.Struct("<4s6H3L5H2L")
@@ -529,13 +530,20 @@ def write(parsed: dict, path: str, cd_sha256: str) -> None:
         pad = (-len(blob)) & 7                # keep every section 8-byte aligned
         blobs.append(blob + b"\x00" * pad)
         offset += len(blob) + pad
-    tmp = path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(_HEADER.pack(_MAGIC, len(sections)))
-        f.writelines(table)
-        f.write(b"\x00" * (((head + 7) & ~7) - head))
-        f.writelines(blobs)
-    os.replace(tmp, path)
+    # A temporary name of its own per process and thread: two builders (the
+    # window, Process Case's process, the name-search process) writing one
+    # shared ".tmp" could interleave and leave a damaged index behind.
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(_HEADER.pack(_MAGIC, len(sections)))
+            f.writelines(table)
+            f.write(b"\x00" * (((head + 7) & ~7) - head))
+            f.writelines(blobs)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def is_current(path: str, *, require_offsets: bool = False) -> bool:

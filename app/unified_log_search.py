@@ -7,16 +7,21 @@ so the result equals a full decode for a term inside one value or inside the
 fixed wording. "Decode all" decodes every file (for a term that spans
 wording and a value). Results are a table of records; double-click shows
 the whole record, the menu opens the Timeline around it or the trace file.
+Finished searches are stored under Recent searches in caseresults.db
+(`search_index` + `unified_log_search_results`) so the same rows can be
+opened again without re-decoding.
 """
 
+import json
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 
 from PySide6.QtCore import QSortFilterProxyModel, Qt, QThread, Signal
 from PySide6.QtGui import QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QMenu,
-    QPlainTextEdit, QTableView, QVBoxLayout,
+    QMessageBox, QPlainTextEdit, QTableView, QVBoxLayout,
 )
 
 COLUMNS = ("Time (UTC)", "Process", "PID", "Type", "Subsystem", "Category", "Message", "Trace File")
@@ -24,6 +29,22 @@ SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 RECORD_ROLE = Qt.ItemDataRole.UserRole + 2
 SHOW_LIMIT = 50_000          # rows put in the table; the status says when more were found
 BATCH = 500
+# Scope labels in search_index (same \x00 encoding as keyword_search._SCOPE_SEP).
+SCOPE = "Unified Log"
+SCOPE_DECODE_ALL = "Unified Log, decode all"
+_SCOPE_SEP = "\x00"
+
+
+def scope_label(exact: bool) -> str:
+    return SCOPE_DECODE_ALL if exact else SCOPE
+
+
+def is_ul_scope(label: str) -> bool:
+    return label == SCOPE or label == SCOPE_DECODE_ALL
+
+
+def encode_search_key(term: str, exact: bool) -> str:
+    return f"{term}{_SCOPE_SEP}{scope_label(exact)}"
 
 
 def record_utc_ms(record):
@@ -48,6 +69,33 @@ def record_type(record):
     kind = record.get("event_type") or ""
     level = record.get("log_type") or ""
     return f"{kind} {level}".strip() if level and level != kind else kind
+
+
+def _clear_ul_results(db, db_key: str) -> None:
+    """Drop saved Unified Log rows for *db_key* (search_index row stays)."""
+    row = db.execute("SELECT id FROM search_index WHERE keyword=?", (db_key,)).fetchone()
+    if row:
+        db.execute("DELETE FROM unified_log_search_results WHERE term_id=?", (row[0],))
+
+
+def _save_ul_results(db, db_key: str, records: list,
+                     decoded: int, total_files: int, stopped: bool) -> None:
+    """Write shown Unified Log rows and mark the search_index entry complete."""
+    db.execute(
+        "UPDATE search_index SET complete=?, files_searched=?, total_files=? WHERE keyword=?",
+        (0 if stopped else 1, decoded, total_files, db_key),
+    )
+    term_row = db.execute("SELECT id FROM search_index WHERE keyword=?", (db_key,)).fetchone()
+    if not term_row:
+        return
+    term_id = term_row[0]
+    db.execute("DELETE FROM unified_log_search_results WHERE term_id=?", (term_id,))
+    if records:
+        db.executemany(
+            "INSERT INTO unified_log_search_results (term_id, sort_ord, record_json) VALUES (?,?,?)",
+            ((term_id, i, json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+             for i, record in enumerate(records)),
+        )
 
 
 class UnifiedLogSearchWorker(QThread):
@@ -122,6 +170,8 @@ class UnifiedLogSearchMixin:
         layout.addWidget(self._ul_view, stretch=1)
         self._ul_worker = None
         self._ul_term = ""
+        self._ul_db_key = ""
+        self._ul_pending_records = []
 
     def _ul_mode_changed(self, active):
         self.search_ul_exact.setVisible(active)
@@ -140,7 +190,16 @@ class UnifiedLogSearchMixin:
         self._ul_stop(wait=True)
         self._ul_model.removeRows(0, self._ul_model.rowCount())
         self._ul_term = term
+        self._ul_pending_records = []
         exact = self.search_ul_exact.isChecked()
+        db_key = encode_search_key(term, exact)
+        self._ul_db_key = db_key
+        self._current_search_db_key = db_key
+        if hasattr(self, "_save_recent_search"):
+            self._save_recent_search(db_key)
+        # Clear any prior saved rows for this key before the new run writes.
+        from keyword_search import _write_results_db
+        _write_results_db(case_dir, lambda db: _clear_ul_results(db, db_key))
         worker = UnifiedLogSearchWorker(self.zip_path, case_dir, self._adapter, term, exact, parent=self)
         self._ul_worker = worker
         worker.rows_found.connect(lambda rows, w=worker: self._ul_add_rows(rows) if w is self._ul_worker else None)
@@ -162,6 +221,7 @@ class UnifiedLogSearchMixin:
         # Sorting stays off while rows arrive (a re-sort per batch paused the
         # window 258 ms at 20,000 rows) and is switched on when the search ends.
         self._ul_view.setSortingEnabled(False)
+        self._ul_pending_records.extend(records)
         for record in records:
             ms = record_utc_ms(record)
             process = record.get("process") or ""
@@ -209,6 +269,86 @@ class UnifiedLogSearchMixin:
         if stopped:
             parts.insert(0, "Stopped")
         self.search_status.setText(" · ".join(parts))
+        case_dir = getattr(self, "_case_dir", None)
+        db_key = getattr(self, "_ul_db_key", "") or encode_search_key(
+            self._ul_term, self.search_ul_exact.isChecked())
+        if case_dir and db_key:
+            pending = list(self._ul_pending_records)
+            from keyword_search import _write_results_db
+            _write_results_db(
+                case_dir,
+                lambda db, key=db_key, rows=pending, dec=decoded, tot=total, stop=stopped:
+                    _save_ul_results(db, key, rows, dec, tot, stop))
+
+    def _ul_load_from_db(self, db_key: str) -> bool:
+        """Restore a Unified Log search from caseresults.db. True if loaded."""
+        case_dir = getattr(self, "_case_dir", None)
+        if not case_dir or not db_key:
+            return False
+        from keyword_search import _wait_results_db_writes, _decode_search_key
+        from db_utils import _open_results_db
+        _wait_results_db_writes()
+        try:
+            with closing(_open_results_db(case_dir)) as db:
+                row = db.execute(
+                    "SELECT id, complete, files_searched, total_files "
+                    "FROM search_index WHERE keyword=?",
+                    (db_key,),
+                ).fetchone()
+                if row is None:
+                    return False
+                term_id, complete, decoded, total_files = row
+                records = [
+                    json.loads(blob)
+                    for blob, in db.execute(
+                        "SELECT record_json FROM unified_log_search_results "
+                        "WHERE term_id=? ORDER BY sort_ord",
+                        (term_id,),
+                    )
+                ]
+                (saved_count,) = db.execute(
+                    "SELECT COUNT(*) FROM unified_log_search_results WHERE term_id=?",
+                    (term_id,),
+                ).fetchone()
+        except Exception:
+            return False
+
+        term, label = _decode_search_key(db_key)
+        if not complete:
+            msg = QMessageBox(self)
+            msg.setWindowTitle("Incomplete Unified Log search")
+            msg.setText(
+                f"The previous Unified Log search for “{term}” was stopped.\n\n"
+                f"{saved_count:,} record{'s' if saved_count != 1 else ''} were kept. "
+                f"Redo the search from the beginning?"
+            )
+            redo = msg.addButton("Redo Search", QMessageBox.ButtonRole.AcceptRole)
+            msg.addButton("View Incomplete Results", QMessageBox.ButtonRole.RejectRole)
+            msg.setDefaultButton(redo)
+            msg.exec()
+            if msg.clickedButton() == redo:
+                self.search_ul_exact.setChecked(label == SCOPE_DECODE_ALL)
+                self._ul_start(term)
+                return True
+
+        self._ul_stop(wait=True)
+        self._ul_model.removeRows(0, self._ul_model.rowCount())
+        self._ul_term = term
+        self._ul_db_key = db_key
+        self._ul_pending_records = []
+        self._current_search_db_key = db_key
+        if records:
+            self._ul_add_rows(records)
+        self._ul_view.setSortingEnabled(True)
+        self.search_btn.setEnabled(True)
+        self.search_stop_btn.setEnabled(False)
+        parts = [f"{saved_count:,} log records for “{term}” (from cache)"]
+        if total_files:
+            parts.append(f"decoded {decoded:,} of {total_files:,} trace files")
+        if not complete:
+            parts.insert(0, "Incomplete")
+        self.search_status.setText(" · ".join(parts))
+        return True
 
     def _ul_record(self, index):
         source = self._ul_proxy.mapToSource(index)

@@ -434,7 +434,7 @@ def _open_results_db(cache_dir: str) -> sqlite3.Connection:
     Precious results — raises OldSchemaError on schema mismatch, never
     auto-deletes.  Artifact tables (artifact_*) are written dynamically by
     artifact_db.py and are not declared here.
-    Tables: search_index, search_results, device_info.
+    Tables: search_index, search_results, unified_log_search_results, device_info.
 
     Raises ValueError if cache_dir is falsy.
     Raises OldSchemaError if caseresults.db has an incompatible schema.
@@ -754,6 +754,23 @@ def _open_results_db(cache_dir: str) -> sqlite3.Connection:
     conn.execute('''
         CREATE INDEX IF NOT EXISTS idx_artifact_attachment_links_ui_path
         ON artifact_attachment_links (ui_path)
+    ''')
+
+    # Keyword Search ▸ Unified Log results: same recent-search list as file
+    # keyword hits (`search_index`), but the row shape is a decoded log
+    # record, not (filename, offset, context). Kept as precious examiner
+    # work in caseresults.db. Additive (CREATE TABLE IF NOT EXISTS) — no
+    # _RESULTS_SCHEMA_VERSION bump.
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS unified_log_search_results (
+            term_id     INTEGER NOT NULL REFERENCES search_index(id) ON DELETE CASCADE,
+            sort_ord    INTEGER NOT NULL,
+            record_json TEXT    NOT NULL
+        )
+    ''')
+    conn.execute('''
+        CREATE INDEX IF NOT EXISTS idx_ul_search_results_term
+        ON unified_log_search_results (term_id)
     ''')
 
     conn.execute(f'PRAGMA user_version = {_RESULTS_SCHEMA_VERSION}')

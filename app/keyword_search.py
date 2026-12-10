@@ -1993,9 +1993,22 @@ class KeywordSearchMixin(UnifiedLogSearchMixin):
             db_key = self.search_recent_combo.itemText(index)  # fallback for old entries
         term, scope_label = _decode_search_key(db_key)
         self.search_field.setText(term)
-        self._set_search_scope_by_label(scope_label)
         self._search_scope_files_btn.setVisible(False)
         self._current_scope_ui_paths = None
+        # Unified Log searches share the Recent list but restore into the
+        # log-record table, not the file-hit tree.
+        from unified_log_search import is_ul_scope, SCOPE_DECODE_ALL
+        if is_ul_scope(scope_label):
+            mode = self.search_mode_combo.findData("unified_log")
+            if mode >= 0:
+                self.search_mode_combo.setCurrentIndex(mode)
+            self.search_ul_exact.setChecked(scope_label == SCOPE_DECODE_ALL)
+            if self._ul_load_from_db(db_key):
+                self._current_search_db_key = db_key
+                return
+            self._ul_start(term)
+            return
+        self._set_search_scope_by_label(scope_label)
         if self._load_search_from_db(db_key):
             self._current_search_db_key = db_key
             self._update_search_status_bar()
@@ -3421,6 +3434,12 @@ class KeywordSearchMixin(UnifiedLogSearchMixin):
         self.search_field.clear()
         self.search_status.setText("")
         self._search_scope_files_btn.setVisible(False)
+        if getattr(self, "_ul_model", None) is not None:
+            self._ul_stop(wait=True)
+            self._ul_model.removeRows(0, self._ul_model.rowCount())
+            self._ul_term = ""
+            self._ul_db_key = ""
+            self._ul_pending_records = []
 
     def _current_header_scan_tier(self) -> tuple[int, int]:
         """(complete_tier, requested_tier) for the current case.

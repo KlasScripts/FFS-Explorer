@@ -176,3 +176,82 @@ def test_search_button_uses_the_window_case_directory(monkeypatch, tmp_path):
     assert "1 log records" in host.search_status.text()
     tab.close()
     host.close()
+
+
+def test_unified_log_search_is_stored_as_a_recent_search(monkeypatch, tmp_path):
+    """A finished Unified Log search appears under Recent searches and reloads."""
+    from contextlib import closing
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtWidgets import QApplication, QWidget
+    from db_utils import _open_results_db
+    from keyword_search import KeywordSearchMixin, _decode_search_key, _wait_results_db_writes
+    import unified_log_case
+
+    app = QApplication.instance() or QApplication([])
+    record = {
+        "timestamp": "2026-12-02T20:53:57Z",
+        "process": "/usr/libexec/sharingd",
+        "pid": 42,
+        "event_type": "Log",
+        "log_type": "Info",
+        "subsystem": "com.apple.sharing",
+        "category": "AirDrop",
+        "message": "test photo was trashed",
+        "source_path": "Persist/example.tracev3",
+    }
+
+    def search(archive, case_dir, adapter, term, **kwargs):
+        yield record
+
+    monkeypatch.setattr(unified_log_case, "search_records", search)
+
+    class Host(QWidget, KeywordSearchMixin):
+        pass
+
+    host = Host()
+    host.zip_path = str(tmp_path / "test.zip")
+    host._case_dir = str(tmp_path)
+    host._adapter = object()
+    tab = host._setup_search_tab()
+    host.search_mode_combo.setCurrentIndex(host.search_mode_combo.findData("unified_log"))
+    host.search_field.setText("test photo")
+    host.search_btn.click()
+    worker = host._ul_worker
+    loop = QEventLoop()
+    worker.finished.connect(loop.quit)
+    if worker.isRunning():
+        QTimer.singleShot(3000, loop.quit)
+        loop.exec()
+    worker.wait()
+    app.processEvents()
+    _wait_results_db_writes()
+
+    with closing(_open_results_db(host._case_dir)) as db:
+        keys = [row[0] for row in db.execute(
+            "SELECT keyword FROM search_index ORDER BY used_at DESC")]
+        assert keys, "search_index should hold the Unified Log term"
+        term, scope = _decode_search_key(keys[0])
+        assert term == "test photo"
+        assert scope == uls.SCOPE
+        (n,) = db.execute(
+            "SELECT COUNT(*) FROM unified_log_search_results "
+            "WHERE term_id=(SELECT id FROM search_index WHERE keyword=?)",
+            (keys[0],),
+        ).fetchone()
+        assert n == 1
+
+    host._refresh_search_recent_combo()
+    assert any(
+        host.search_recent_combo.itemData(i) == keys[0]
+        for i in range(1, host.search_recent_combo.count())
+    )
+
+    host._ul_model.removeRows(0, host._ul_model.rowCount())
+    assert host._ul_model.rowCount() == 0
+    assert host._ul_load_from_db(keys[0]) is True
+    assert host._ul_model.rowCount() == 1
+    assert host._ul_record(host._ul_proxy.index(0, 0))["message"] == record["message"]
+    assert "from cache" in host.search_status.text()
+
+    tab.close()
+    host.close()

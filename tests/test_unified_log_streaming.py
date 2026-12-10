@@ -140,6 +140,15 @@ def test_parent_scan_retains_airdrop_rows_for_read_only_child(tmp_path, monkeypa
     assert child[1]["peer_airdrop_id"] == "f0d17cdfe123"
     assert "Sender device name: Sample Mac" in child[1]["message"]
 
+@pytest.mark.parametrize("rule", ["airdrop", "app_launches", "link_opens", "shared"])
+def test_no_capture_says_so_instead_of_run_selected_records_first(tmp_path, rule):
+    paths = {"_adapter": None, "_case_dir": tmp_path,
+             "_zip_names": ["data/mobile/Library/Biome/streams/restricted/App.InFocus/local/1"],
+             "_open_zip_entry": lambda _: io.BytesIO()}
+    with pytest.raises(ValueError, match="No Unified Log capture in this extraction"):
+        unified_log_case.report_rows(paths, rule)
+
+
 def test_airdrop_interprets_only_scoped_milestones():
     from airdrop_log_summary import summarize_airdrop
 

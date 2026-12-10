@@ -296,10 +296,16 @@ def report_rows(paths, rule):
     airdrop = rule == "airdrop"
     readonly = airdrop or rule in ACTIVITY_FILTERS
     table = RESULT_TABLES["shared"]
+    captures = _captures(paths["_zip_names"])
+    if not captures:
+        # Said first: with no capture, Selected Records is not run at all
+        # (its matches_archive_entry finds nothing), and "run it first" sent
+        # the examiner to a report that cannot help (IOS17, v0.50.137).
+        raise ValueError("No Unified Log capture in this extraction "
+                         "(no .tracev3 log files and no sysdiagnose archive)")
     binary = _require_helper()
     version = sha256(binary.read_bytes()).hexdigest()
     adapter = paths["_adapter"]
-    captures = _captures(paths["_zip_names"])
     rows = []
     found = False
     database = Path(paths["_case_dir"]) / "unified_log_events.sqlite"

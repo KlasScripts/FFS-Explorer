@@ -176,3 +176,71 @@ def test_search_button_uses_the_window_case_directory(monkeypatch, tmp_path):
     assert "1 log record for" in host.search_status.text()
     tab.close()
     host.close()
+
+
+def test_a_search_is_kept_and_reopened(monkeypatch, tmp_path):
+    """Every Unified Log search is kept in caseresults.db and listed under
+    Recent in this mode; choosing it shows the kept records without running
+    the search again, and a new run of the same term and mode replaces it."""
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtWidgets import QApplication, QWidget
+    from keyword_search import KeywordSearchMixin
+    import unified_log_case
+
+    app = QApplication.instance() or QApplication([])
+    runs = []
+
+    def search(archive, case_dir, adapter, term, **kwargs):
+        runs.append(term)
+        yield {"timestamp": "2026-12-02T20:53:57.250Z", "timestamp_ms": 1764708837250,
+               "process": "/usr/libexec/sharingd", "pid": 7, "event_type": "Log", "log_type": "Default",
+               "message": f"Sending to Bob’s iPhone (run {len(runs)})", "source_path": "a/b.tracev3"}
+        yield {"timestamp": None, "process": "/usr/libexec/sharingd", "message": "second"}
+
+    monkeypatch.setattr(unified_log_case, "search_records", search)
+
+    class Host(QWidget, KeywordSearchMixin):
+        pass
+
+    host = Host()
+    host.zip_path, host._case_dir, host._adapter = str(tmp_path / "t.zip"), str(tmp_path), object()
+    tab = host._setup_search_tab()
+    host.search_mode_combo.setCurrentIndex(host.search_mode_combo.findData("unified_log"))
+
+    def run(term):
+        host.search_field.setText(term)
+        host.search_btn.click()
+        worker = host._ul_worker
+        loop = QEventLoop()
+        worker.finished.connect(loop.quit)
+        if worker.isRunning():
+            QTimer.singleShot(5000, loop.quit)
+            loop.exec()
+        worker.wait()
+        app.processEvents()
+
+    def settle(until):
+        for _ in range(200):
+            app.processEvents()
+            if until():
+                return
+            import time
+            time.sleep(0.01)
+
+    run("bob’s iphone")
+    run("bob’s iphone")                      # the same term and mode: replaces the first
+    kept = uls.list_searches(host._case_dir)
+    assert [(k["term"], k["record_count"], k["saved_count"], k["complete"]) for k in kept] == [
+        ("bob’s iphone", 2, 2, 1)]
+    settle(lambda: host.search_recent_combo.count() == 2)
+    assert host.search_recent_combo.itemText(1) == "bob’s iphone · 2"
+
+    host._ul_model.removeRows(0, host._ul_model.rowCount())
+    host._on_search_recent_selected(1)
+    settle(lambda: host._ul_model.rowCount() == 2 and "Kept search" in host.search_status.text())
+    assert runs == ["bob’s iphone", "bob’s iphone"]        # opened, not run again
+    messages = sorted(host._ul_model.item(r, 6).text() for r in range(2))
+    assert messages == ["Sending to Bob’s iPhone (run 2)", "second"]
+    assert "2 log records for “bob’s iphone”" in host.search_status.text()
+    tab.close()
+    host.close()

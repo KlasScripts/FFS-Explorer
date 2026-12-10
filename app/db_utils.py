@@ -434,7 +434,8 @@ def _open_results_db(cache_dir: str) -> sqlite3.Connection:
     Precious results — raises OldSchemaError on schema mismatch, never
     auto-deletes.  Artifact tables (artifact_*) are written dynamically by
     artifact_db.py and are not declared here.
-    Tables: search_index, search_results, device_info.
+    Tables: search_index, search_results, unified_log_searches,
+    unified_log_search_hits, device_info.
 
     Raises ValueError if cache_dir is falsy.
     Raises OldSchemaError if caseresults.db has an incompatible schema.
@@ -493,6 +494,47 @@ def _open_results_db(cache_dir: str) -> sqlite3.Connection:
     conn.execute('''
         CREATE INDEX IF NOT EXISTS idx_search_results_term
         ON search_results (term_id)
+    ''')
+
+    # Keyword Search ▸ Unified Log (F-185): each search kept so it can be
+    # reviewed again without decoding the log again. One row per term and
+    # mode ("Decode all" or not); a new run replaces the old one's records.
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS unified_log_searches (
+            id               INTEGER PRIMARY KEY,
+            term             TEXT    NOT NULL,
+            exact            INTEGER NOT NULL,
+            run_at           INTEGER NOT NULL,
+            complete         INTEGER NOT NULL,
+            record_count     INTEGER NOT NULL,
+            saved_count      INTEGER NOT NULL,
+            decoded_files    INTEGER,
+            trace_files      INTEGER,
+            in_format_strings INTEGER,
+            seconds          REAL,
+            UNIQUE (term, exact)
+        )
+    ''')
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS unified_log_search_hits (
+            search_id    INTEGER NOT NULL REFERENCES unified_log_searches(id) ON DELETE CASCADE,
+            timestamp    TEXT,
+            timestamp_ms INTEGER,
+            process      TEXT,
+            pid          INTEGER,
+            event_type   TEXT,
+            log_type     TEXT,
+            subsystem    TEXT,
+            category     TEXT,
+            message      TEXT,
+            evidence     TEXT,
+            source_path  TEXT,
+            capture      TEXT
+        )
+    ''')
+    conn.execute('''
+        CREATE INDEX IF NOT EXISTS idx_unified_log_search_hits
+        ON unified_log_search_hits (search_id)
     ''')
 
     conn.execute('''

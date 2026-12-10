@@ -7,12 +7,18 @@ so the result equals a full decode for a term inside one value or inside the
 fixed wording. "Decode all" decodes every file (for a term that spans
 wording and a value). Results are a table of records; double-click shows
 the whole record, the menu opens the Timeline around it or the trace file.
+
+Every search is kept in the case's caseresults.db (unified_log_searches,
+unified_log_search_hits) and listed under Recent in this mode, so it can be
+reviewed again without decoding the log again; a new run of the same term
+and mode replaces it.
 """
 
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QSortFilterProxyModel, Qt, QThread, Signal
+from PySide6.QtCore import QSortFilterProxyModel, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QMenu,
@@ -24,6 +30,72 @@ SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 RECORD_ROLE = Qt.ItemDataRole.UserRole + 2
 SHOW_LIMIT = 50_000          # rows put in the table; the status says when more were found
 BATCH = 500
+
+
+HIT_FIELDS = ("timestamp", "timestamp_ms", "process", "pid", "event_type", "log_type",
+              "subsystem", "category", "message", "evidence", "source_path", "capture")
+
+
+def save_search(case_dir, term, exact, records, *, record_count, complete, summaries, seconds):
+    """Keep a search's records in caseresults.db, replacing an earlier run of
+    the same term and mode. Qt-free (run on the search worker). Returns its id."""
+    from db_utils import _open_results_db
+    with closing(_open_results_db(case_dir)) as db, db:
+        db.execute("DELETE FROM unified_log_searches WHERE term = ? AND exact = ?", (term, int(exact)))
+        search_id = db.execute(
+            """INSERT INTO unified_log_searches (term, exact, run_at, complete, record_count,
+               saved_count, decoded_files, trace_files, in_format_strings, seconds)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (term, int(exact), int(time.time()), int(complete), record_count, len(records),
+             sum(s.get("decoded_files", 0) for s in summaries) if summaries else None,
+             sum(s.get("trace_files", 0) for s in summaries) if summaries else None,
+             int(any(s.get("in_format_strings") for s in summaries)) if summaries else None,
+             seconds)).lastrowid
+        db.executemany(
+            f"INSERT INTO unified_log_search_hits (search_id, {', '.join(HIT_FIELDS)}) "
+            f"VALUES (?{', ?' * len(HIT_FIELDS)})",
+            ((search_id, *(record.get(field) for field in HIT_FIELDS)) for record in records))
+    return search_id
+
+
+def list_searches(case_dir, limit=30):
+    """The case's kept Unified Log searches, newest first. Qt-free."""
+    from db_utils import _open_results_db
+    with closing(_open_results_db(case_dir)) as db:
+        db.row_factory = __import__("sqlite3").Row
+        return [dict(row) for row in db.execute(
+            "SELECT * FROM unified_log_searches ORDER BY run_at DESC, id DESC LIMIT ?", (limit,))]
+
+
+def load_search(case_dir, search_id):
+    """(the search's row, its records in time order) or None. Qt-free."""
+    from db_utils import _open_results_db
+    with closing(_open_results_db(case_dir)) as db:
+        db.row_factory = __import__("sqlite3").Row
+        meta = db.execute("SELECT * FROM unified_log_searches WHERE id = ?", (search_id,)).fetchone()
+        if meta is None:
+            return None
+        records = [dict(row) for row in db.execute(
+            f"SELECT {', '.join(HIT_FIELDS)} FROM unified_log_search_hits WHERE search_id = ? "
+            "ORDER BY rowid", (search_id,))]
+    return dict(meta), records
+
+
+def summary_text(meta):
+    """The status line for a search: live or kept (same wording)."""
+    count, term = meta["record_count"], meta["term"]
+    parts = [f"{count:,} log record{'' if count == 1 else 's'} for “{term}”"]
+    if meta.get("trace_files"):
+        parts.append(f"decoded {meta.get('decoded_files') or 0:,} of {meta['trace_files']:,} trace files")
+    if meta.get("in_format_strings"):
+        parts.append("the term is also in message templates, so every file was decoded")
+    if meta["saved_count"] < count:
+        parts.append(f"showing the first {meta['saved_count']:,}: use a longer term")
+    if meta.get("seconds") is not None:
+        parts.append(f"{meta['seconds']:.1f} s")
+    if not meta["complete"]:
+        parts.insert(0, "Stopped")
+    return " · ".join(parts)
 
 
 def record_utc_ms(record):
@@ -53,7 +125,7 @@ def record_type(record):
 class UnifiedLogSearchWorker(QThread):
     rows_found = Signal(list)
     stage = Signal(str)
-    done = Signal(int, str, list, bool, float)      # count, error, summaries, stopped, seconds
+    done = Signal(int, str, list, bool, float, str)  # count, error, summaries, stopped, seconds, save note
 
     def __init__(self, zip_path, case_dir, adapter, term, exact, parent=None):
         super().__init__(parent)
@@ -66,7 +138,7 @@ class UnifiedLogSearchWorker(QThread):
     def run(self):
         import unified_log_case
         zip_path, case_dir, adapter, term, exact = self._args
-        summaries, batch, count, error = [], [], 0, ""
+        summaries, batch, kept, count, error = [], [], [], 0, ""
         started = time.monotonic()
         try:
             for record in unified_log_case.search_records(
@@ -77,6 +149,7 @@ class UnifiedLogSearchWorker(QThread):
                 count += 1
                 if count <= SHOW_LIMIT:
                     batch.append(record)
+                    kept.append(record)
                     if len(batch) >= BATCH:
                         self.rows_found.emit(batch)
                         batch = []
@@ -84,7 +157,15 @@ class UnifiedLogSearchWorker(QThread):
             error = str(exc) or type(exc).__name__
         if batch:
             self.rows_found.emit(batch)
-        self.done.emit(count, error, summaries, self._stopped, time.monotonic() - started)
+        seconds = time.monotonic() - started
+        note = ""
+        if not error:
+            try:
+                save_search(case_dir, term, exact, kept, record_count=count, complete=not self._stopped,
+                            summaries=summaries, seconds=seconds)
+            except Exception as exc:      # the results stay on screen; say they were not kept
+                note = f"not kept for later review ({exc})"
+        self.done.emit(count, error, summaries, self._stopped, seconds, note)
 
 
 class UnifiedLogSearchMixin:
@@ -122,6 +203,7 @@ class UnifiedLogSearchMixin:
         layout.addWidget(self._ul_view, stretch=1)
         self._ul_worker = None
         self._ul_term = ""
+        self._ul_feed = []
 
     def _ul_mode_changed(self, active):
         self.search_ul_exact.setVisible(active)
@@ -146,6 +228,7 @@ class UnifiedLogSearchMixin:
         worker.rows_found.connect(lambda rows, w=worker: self._ul_add_rows(rows) if w is self._ul_worker else None)
         worker.stage.connect(lambda text, w=worker: self.search_status.setText(text) if w is self._ul_worker else None)
         worker.done.connect(lambda *result, w=worker: self._ul_done(*result) if w is self._ul_worker else None)
+        self._ul_feed = []
         self.search_btn.setEnabled(False)
         self.search_stop_btn.setEnabled(True)
         self.search_status.setText("Unified Log: preparing…")
@@ -189,26 +272,103 @@ class UnifiedLogSearchMixin:
             self._ul_model.appendRow(row)
         self.search_status.setText(f"Unified Log: {self._ul_model.rowCount():,} records so far…")
 
-    def _ul_done(self, count, error, summaries, stopped, seconds):
+    def _ul_done(self, count, error, summaries, stopped, seconds, save_note=""):
         self._ul_view.setSortingEnabled(True)
         self.search_btn.setEnabled(True)
         self.search_stop_btn.setEnabled(False)
         if error:
             self.search_status.setText(f"Unified Log search failed: {error}")
             return
-        decoded = sum(s.get("decoded_files", 0) for s in summaries)
-        total = sum(s.get("trace_files", 0) for s in summaries)
-        parts = [f"{count:,} log record{'' if count == 1 else 's'} for “{self._ul_term}”"]
-        if total:
-            parts.append(f"decoded {decoded:,} of {total:,} trace files")
-        if any(s.get("in_format_strings") for s in summaries):
-            parts.append("the term is also in message templates, so every file was decoded")
-        if count > SHOW_LIMIT:
-            parts.append(f"showing the first {SHOW_LIMIT:,}: use a longer term")
-        parts.append(f"{seconds:.1f} s")
-        if stopped:
-            parts.insert(0, "Stopped")
-        self.search_status.setText(" · ".join(parts))
+        meta = {"term": self._ul_term, "record_count": count, "saved_count": min(count, SHOW_LIMIT),
+                "complete": not stopped, "seconds": seconds,
+                "decoded_files": sum(s.get("decoded_files", 0) for s in summaries),
+                "trace_files": sum(s.get("trace_files", 0) for s in summaries),
+                "in_format_strings": any(s.get("in_format_strings") for s in summaries)}
+        text = summary_text(meta)
+        self.search_status.setText(f"{text} · {save_note}" if save_note else text)
+        if hasattr(self, "_refresh_search_recent_combo"):
+            self._refresh_search_recent_combo()
+
+    # ── kept searches (Recent, in this mode) ─────────────────────────────────
+
+    def _ul_refresh_recent(self):
+        """Fill the Recent list with this case's kept Unified Log searches."""
+        import off_window
+        combo = self.search_recent_combo
+        case_dir = getattr(self, "_case_dir", None)
+
+        def fill(searches):
+            if getattr(self, "_case_dir", None) != case_dir or not self._ul_mode_active():
+                return
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem("Recent Unified Log searches…")
+            first = combo.model().item(0)
+            first.setFlags(first.flags() & ~(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled))
+            for search in searches:
+                label = f"{search['term']}{' · Decode all' if search['exact'] else ''} · {search['record_count']:,}"
+                combo.addItem(label, userData=("unified_log", search["id"]))
+            combo.blockSignals(False)
+
+        fill([])
+        if case_dir:
+            off_window.run("unified log recent", list_searches, case_dir, done=fill,
+                           failed=lambda _message: None)
+
+    def _ul_mode_active(self):
+        return self.search_mode_combo.currentData() == "unified_log"
+
+    def _ul_clear(self):
+        """A new case: no rows or kept search of the previous one stay on screen."""
+        if not hasattr(self, "_ul_model"):
+            return
+        self._ul_stop(wait=True)
+        self._ul_model.removeRows(0, self._ul_model.rowCount())
+        self._ul_term = ""
+        self._ul_feed = []
+
+    def _ul_open_saved(self, search_id):
+        import off_window
+        case_dir = getattr(self, "_case_dir", None)
+        if not case_dir:
+            return
+        self._ul_stop(wait=True)
+        self._ul_feed = []
+        self._ul_model.removeRows(0, self._ul_model.rowCount())
+        self.search_status.setText("Opening a kept Unified Log search…")
+        off_window.run("unified log open", load_search, case_dir, search_id,
+                       done=lambda result: self._ul_show_saved(case_dir, result),
+                       failed=lambda message: self.search_status.setText(
+                           f"Could not open the kept search: {message}"))
+
+    def _ul_show_saved(self, case_dir, result):
+        if getattr(self, "_case_dir", None) != case_dir:
+            return
+        if result is None:
+            self.search_status.setText("That kept search is no longer in this case.")
+            return
+        meta, records = result
+        self._ul_term = meta["term"]
+        self.search_field.setText(meta["term"])
+        self.search_ul_exact.setChecked(bool(meta["exact"]))
+        run_at = datetime.fromtimestamp(meta["run_at"]).astimezone()
+        note = (f"Kept search, run {run_at.strftime('%Y-%m-%d %H:%M')} "
+                f"(this computer's time, UTC{run_at.strftime('%z')[:3]}:{run_at.strftime('%z')[3:]}): "
+                f"{summary_text(meta)} · press Search to run it again")
+        # in pieces, so a large kept search does not hold the window
+        self._ul_feed = list(records)
+        self._ul_feed_note = note
+
+        def feed():
+            if not self._ul_feed:
+                self._ul_view.setSortingEnabled(True)
+                self.search_status.setText(self._ul_feed_note)
+                return
+            chunk, self._ul_feed = self._ul_feed[:BATCH], self._ul_feed[BATCH:]
+            self._ul_add_rows(chunk)
+            QTimer.singleShot(0, feed)
+
+        feed()
 
     def _ul_record(self, index):
         source = self._ul_proxy.mapToSource(index)

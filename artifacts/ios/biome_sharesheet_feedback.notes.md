@@ -29,6 +29,10 @@ what was attached when that was recorded.
 - It is **not** the same as Photos — Biome Activity (`Photos.Share` / `Photos.Engagement`) or the AirDrop Unified Log report. Those are separate streams and sources.
 - Tombstone folders and SEGB entries marked deleted are omitted.
 
+## Open review
+
+- **Photo UUIDs in the attachments bplist:** are `photoLocalIdentifier` values only assets the user had selected for that share, or can they also include images that were merely shown as selectable options when the share was started? Field naming (`_PSAttachment`) points to session attachments, but that distinction is unproven. Controlled checks to run: share one photo; multi-select several; open the sheet then abandon; leave photos visible without selecting. Until then, do not word a UUID as “chosen to send” or as “only offered.” Tracked as **I-43** in ffs-notes.
+
 ## Sources
 
 Field names and engagement labels follow iLEAPP’s Biome Share Sheet Feedback

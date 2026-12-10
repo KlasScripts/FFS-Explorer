@@ -234,6 +234,10 @@
     "app_report": {
       "category": "Device & App Info"
     },
+    "biome_sharesheet_feedback": {
+      "category": "Usage & Activity",
+      "app": "Share Sheet"
+    },
     "device_info": {
       "category": "Device & App Info"
     },

@@ -16,6 +16,17 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app"))
 
+# One full QApplication for the whole run, made before any test: a test
+# that makes a bare QCoreApplication first (worker-signal tests) would
+# otherwise leave a later window test aborting ("Fatal Python error:
+# Aborted" on its first QWidget), depending only on the order tests run in.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from PySide6.QtWidgets import QApplication as _QApplication
+    _QT_APP = _QApplication.instance() or _QApplication([])
+except ImportError:          # a run without PySide6: the Qt-free tests still go
+    _QT_APP = None
+
 
 @pytest.fixture
 def basic_db_raw(tmp_path) -> bytes:

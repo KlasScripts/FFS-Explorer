@@ -359,6 +359,7 @@ class UnifiedLogSearchMixin:
             return
         if result is None:
             self.search_status.setText("That kept search is no longer in this case.")
+            self._ul_saved_shown(False)
             return
         meta, records = result
         self._ul_term = meta["term"]
@@ -376,12 +377,16 @@ class UnifiedLogSearchMixin:
             if not self._ul_feed:
                 self._ul_view.setSortingEnabled(True)
                 self.search_status.setText(self._ul_feed_note)
+                self._ul_saved_shown(True)
                 return
             chunk, self._ul_feed = self._ul_feed[:BATCH], self._ul_feed[BATCH:]
             self._ul_add_rows(chunk)
             QTimer.singleShot(0, feed)
 
         feed()
+
+    def _ul_saved_shown(self, ok):
+        """A kept search has been shown (or was gone); Search All listens."""
 
     def _ul_record(self, index):
         source = self._ul_proxy.mapToSource(index)

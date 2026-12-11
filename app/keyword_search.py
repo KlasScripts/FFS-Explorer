@@ -23,6 +23,7 @@ import keyword_scan
 from unified_log_search import UnifiedLogSearchMixin
 from report_search import ReportSearchMixin
 from bookmark_record_ui import RecordBookmarkMixin
+from search_all import SearchAllMixin
 import off_window
 from zip_cd_cache import CachedZipView, load as _zcd_load, compute_data_offsets as _compute_data_offsets
 from zip_cd_cache import open_index as _open_zip_index, _local_data_offset
@@ -1591,7 +1592,7 @@ class SearchProgressDialog(QDialog):
 
 # ── Mixin ─────────────────────────────────────────────────────────────────────
 
-class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmarkMixin):
+class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmarkMixin):
     """Methods and setup for the keyword-search tab.
 
     Designed to be mixed into FastZipBrowser (QMainWindow).
@@ -1674,11 +1675,13 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
         self.search_mode_combo.addItem("Names & Paths", userData="names")
         self.search_mode_combo.addItem("Unified Log", userData="unified_log")
         self.search_mode_combo.addItem("Reports", userData="reports")
+        self.search_mode_combo.addItem("Search All", userData="all")
         self.search_mode_combo.setToolTip(
-            "Keyword searches file contents and names. Names & Paths looks up files "
+            "Keyword searches file contents. Names & Paths looks up files "
             "and folders without reading their contents. Use either / or \\ for a partial path. "
             "Unified Log searches the decoded log messages (names, GUIDs, bundle ids, words). "
-            "Reports searches the rows of every report already run in this case.")
+            "Reports searches the rows of every report already run in this case. "
+            "Search All runs names, content, Unified Log and Reports together.")
         self.search_mode_combo.currentIndexChanged.connect(self._on_search_mode_changed)
         search_ctrl.addWidget(QLabel("Recent:"))
         search_ctrl.addWidget(self.search_recent_combo)
@@ -1752,9 +1755,22 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
         self.search_results_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.search_results_view.customContextMenuRequested.connect(
             self._on_search_results_context_menu)
-        search_tab_layout.addWidget(self.search_results_view, stretch=1)
-        self._ul_build_widgets(search_ctrl, search_tab_layout)
-        self._rs_build_widgets(search_tab_layout)
+        # The results: the Search All parts tree on the left (Search All
+        # mode only), every mode's table on the right.
+        from PySide6.QtWidgets import QSplitter, QVBoxLayout as _VBox
+        results_split = QSplitter(Qt.Orientation.Horizontal)
+        results_box = QWidget()
+        results_layout = _VBox(results_box)
+        results_layout.setContentsMargins(0, 0, 0, 0)
+        results_layout.addWidget(self.search_results_view, stretch=1)
+        self._ul_build_widgets(search_ctrl, results_layout)
+        self._rs_build_widgets(results_layout)
+        self._sa_build_widgets(results_layout)
+        results_split.addWidget(self._sa_tree)
+        results_split.addWidget(results_box)
+        results_split.setStretchFactor(1, 1)
+        results_split.setSizes([260, 1000])
+        search_tab_layout.addWidget(results_split, stretch=1)
 
         self._refresh_search_recent_combo()
         self.search_recent_combo.activated.connect(self._on_search_recent_selected)
@@ -1765,6 +1781,7 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
     def _on_search_mode_changed(self, _index):
         self._ul_mode_changed(self.search_mode_combo.currentData() == 'unified_log')
         self._rs_mode_changed(self.search_mode_combo.currentData() == 'reports')
+        self._sa_mode_changed(self.search_mode_combo.currentData() == 'all')
         self._refresh_search_recent_combo()
         scope = 'all' if self.search_mode_combo.currentData() == 'names' else 'user_data'
         self.search_scope_combo.setCurrentIndex(self.search_scope_combo.findData(scope))
@@ -1982,13 +1999,8 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
     def _refresh_search_recent_combo(self):
         if self._ul_mode_active():
             return self._ul_refresh_recent()
-        if self.search_mode_combo.currentData() == 'reports':
-            # Report searches are not kept: reports are searched in seconds.
-            self.search_recent_combo.blockSignals(True)
-            self.search_recent_combo.clear()
-            self.search_recent_combo.addItem("Recent searches…")
-            self.search_recent_combo.blockSignals(False)
-            return
+        if self.search_mode_combo.currentData() in ('reports', 'all'):
+            return self._sa_fill_recent(self.search_mode_combo.currentData())
         self.search_recent_combo.blockSignals(True)
         self.search_recent_combo.clear()
         self.search_recent_combo.addItem("Recent searches…")
@@ -2007,6 +2019,8 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
         db_key = self.search_recent_combo.itemData(index)
         if isinstance(db_key, tuple) and db_key[0] == 'unified_log':
             return self._ul_open_saved(db_key[1])
+        if isinstance(db_key, tuple) and db_key[0] in ('reports', 'all'):
+            return self._sa_open_recent(*db_key)
         if not db_key:
             db_key = self.search_recent_combo.itemText(index)  # fallback for old entries
         term, scope_label = _decode_search_key(db_key)
@@ -2020,13 +2034,15 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
             return
         self._start_keyword_search()
 
-    def _set_search_scope_by_label(self, scope_label: str):
-        """Set the scope combo to the entry matching scope_label."""
+    def _set_search_scope_by_label(self, scope_label: str, set_mode: bool = True):
+        """Set the scope combo to the entry matching scope_label (and the
+        mode to Keyword or Names & Paths, unless *set_mode* is False)."""
         names_suffix = ', names and paths'
         names = scope_label.endswith(names_suffix)
         if names:
             scope_label = scope_label.removesuffix(names_suffix)
-        self.search_mode_combo.setCurrentIndex(1 if names else 0)
+        if set_mode:
+            self.search_mode_combo.setCurrentIndex(1 if names else 0)
         skipped_apps = scope_label.endswith(', no app folders')
         for suffix in (', no app folders', ', media metadata only', ', no base64'):
             scope_label = scope_label.removesuffix(suffix)
@@ -3279,6 +3295,7 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
         self._recent_searches = []
         self._ul_clear()
         self._rs_clear()
+        self._sa_clear()
         self._refresh_search_recent_combo()
 
         if not self._case_dir:
@@ -3424,6 +3441,7 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
             self._search_scope_files_btn.setVisible(True)
         else:
             self._search_scope_files_btn.setVisible(False)
+        self._sa_content_done(False)
 
     # ── Search lifecycle ──────────────────────────────────────────────────────
 
@@ -3477,6 +3495,8 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
             return self._ul_start(term)
         if self.search_mode_combo.currentData() == 'reports':
             return self._rs_start(term)
+        if self.search_mode_combo.currentData() == 'all':
+            self._sa_begin(term)         # then the content search, as Keyword mode
         skip_once = getattr(self, '_skip_search_reminder_once', False)
         self._skip_search_reminder_once = False
         # What Process Case has not done yet. Counting the archives not
@@ -3509,6 +3529,7 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
         self.search_status.setText("")
         self.search_btn.setEnabled(True)
         if gen is not None and gen != self._search_generation:   # another archive meanwhile
+            self._sa_content_cancelled()
             return
         # LevelDB/IndexedDB indexing is DELIBERATELY NOT asked about here
         # at all — indexing itself is no longer even a search-time concern
@@ -3602,6 +3623,7 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
                 self._open_process_dialog(preselect_nested=True,
                                           resume_search=True,
                                           auto_archive_selection=True)
+                self._sa_content_cancelled()
                 return
         # LevelDB/IndexedDB indexing is no longer done lazily here at
         # all — removed 2026-09-26, direct request, once
@@ -3639,6 +3661,7 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
         duplicating everything below it."""
         from PySide6.QtWidgets import QMessageBox
         self._stop_keyword_search()
+        self._sa_content_started(term)    # Search All: its other parts start now
         self._set_incomplete_banner()
         names_only = self.search_mode_combo.currentData() == 'names'
         self.search_results_model.clear()
@@ -3665,6 +3688,7 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
                     if scope == 'selected'
                     else "This bookmark group has no entries yet.")
             QMessageBox.information(self, "Nothing to Search", what)
+            self._sa_content_skipped("nothing in scope")
             return
 
         search_media_limited = scope in ('user_data', 'app_data')
@@ -3747,36 +3771,8 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
         # those onto which decoded LevelDB RECORDS fall "inside" them isn't
         # implemented yet. App User Data uses the same path rule as the
         # archive search, including iOS and Android secondary profiles.
-        # File and folder names in the same scope, on their own thread
-        # (2026-11-22: a keyword in a name was never found before).
-        if self.full_metadata or names_only:
-            if scope_ui_paths is not None:
-                in_scope = list(scope_ui_paths)
-                files = [p for p in in_scope if p not in self.folder_map]
-                folders = [p for p in in_scope if p in self.folder_map]
-            else:
-                files = self.full_metadata.copy() if hasattr(self.full_metadata, 'table') \
-                    else list(self.full_metadata)
-                # the folder map itself when it is the mapped file: the
-                # name-search process reads it there (name_search)
-                folders = (self.folder_map.copy() if name_search.is_layered(self.folder_map)
-                           else self._all_folder_names if hasattr(self, '_all_folder_names')
-                           else list(self.folder_map))
-            app_scope = worker_scope == 'app_data'
-            system_entry = self._ios_system_entry_check()
-
-            def include(path):
-                return not app_scope or _is_app_user_path(path)
-
-            def skip(name):
-                return (bool(skip_entry and skip_entry(name))
-                        or bool(system_entry and system_entry(name))
-                        or name.lstrip('/').startswith(worker_exclude))
-
-            worker = NameSearchWorker(
-                term, files, folders, self._adapter.resolve, skip_entry=skip,
-                include_path=include, full_path=names_only, is_folder=self.folder_map.__contains__,
-                display_map=dict(self.guid_to_bundle) if names_only and self.guid_to_bundle else None)
+        if names_only:
+            worker = self._make_name_search_worker(term, scope, scope_ui_paths=scope_ui_paths, resolved=True)
             self._name_search_worker = worker
             generation = self._search_generation
 
@@ -3785,18 +3781,11 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
                     self._on_search_results(name, hits)
 
             def names_finished(n):
-                if generation != self._search_generation:
-                    return
-                if names_only:
+                if generation == self._search_generation:
                     self._on_main_search_finished(n, worker.visited, worker.total, worker.was_stopped)
-                else:
-                    self._mark_search_subworker_done('names')
 
             worker.results_found.connect(name_results)
             worker.finished.connect(names_finished)
-            if not names_only:
-                self._search_pending_workers.add('names')
-                worker.finished.connect(lambda _n: self._mark_search_subworker_done('names'))
             worker.start()
 
         if not names_only and worker_scope in ('all', 'app_data'):
@@ -3815,9 +3804,53 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
         if self._search_progress_dlg is not None:
             self._search_progress_dlg.exec()
 
+    def _make_name_search_worker(self, term, scope, *, scope_ui_paths=None, resolved=False):
+        """The file and folder name search for *scope* (Names & Paths mode
+        and Search All; Keyword mode searches contents only since
+        2026-12-11). None when a restricted scope holds nothing."""
+        if not resolved and scope_ui_paths is None:
+            _n, _m, _label, scope_ui_paths = self._resolve_search_scope(scope, names_only=True)
+        if (isinstance(scope, dict) or scope == 'selected') and not scope_ui_paths:
+            return None
+        worker_scope = scope if scope in ('app_data', 'all') else 'all'
+        worker_exclude = (
+            _CELLEBRITE_META_PREFIXES
+            if worker_scope == 'all' and self._adapter.format == FfsAdapter.FORMAT_CELLEBRITE
+            else ()
+        )
+        skip_entry = app_install_skip(self._adapter) if scope == 'user_data' else None
+        if scope_ui_paths is not None:
+            in_scope = list(scope_ui_paths)
+            files = [p for p in in_scope if p not in self.folder_map]
+            folders = [p for p in in_scope if p in self.folder_map]
+        else:
+            files = self.full_metadata.copy() if hasattr(self.full_metadata, 'table') \
+                else list(self.full_metadata)
+            # the folder map itself when it is the mapped file: the
+            # name-search process reads it there (name_search)
+            folders = (self.folder_map.copy() if name_search.is_layered(self.folder_map)
+                       else self._all_folder_names if hasattr(self, '_all_folder_names')
+                       else list(self.folder_map))
+        app_scope = worker_scope == 'app_data'
+        system_entry = self._ios_system_entry_check()
+
+        def include(path):
+            return not app_scope or _is_app_user_path(path)
+
+        def skip(name):
+            return (bool(skip_entry and skip_entry(name))
+                    or bool(system_entry and system_entry(name))
+                    or name.lstrip('/').startswith(worker_exclude))
+
+        return NameSearchWorker(
+            term, files, folders, self._adapter.resolve, skip_entry=skip,
+            include_path=include, full_path=True, is_folder=self.folder_map.__contains__,
+            display_map=dict(self.guid_to_bundle) if self.guid_to_bundle else None)
+
     def _cancel_keyword_search(self):
         self._ul_stop()
         self._rs_stop()
+        self._sa_stop()
         names = getattr(self, '_name_search_worker', None)
         if names and names.isRunning():
             names.stop()
@@ -4106,3 +4139,4 @@ class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmar
         if not names_only:
             self._start_sql_hit_discovery()
         self.search_layout_combo.setEnabled(True)
+        self._sa_content_done(stopped)

@@ -435,7 +435,7 @@ def _open_results_db(cache_dir: str) -> sqlite3.Connection:
     auto-deletes.  Artifact tables (artifact_*) are written dynamically by
     artifact_db.py and are not declared here.
     Tables: search_index, search_results, unified_log_searches,
-    unified_log_search_hits, device_info.
+    unified_log_search_hits, recent_mode_searches, device_info.
 
     Raises ValueError if cache_dir is falsy.
     Raises OldSchemaError if caseresults.db has an incompatible schema.
@@ -631,6 +631,22 @@ def _open_results_db(cache_dir: str) -> sqlite3.Connection:
     conn.execute('''
         CREATE INDEX IF NOT EXISTS idx_bm_records_group
         ON bookmark_records (group_id)
+    ''')
+    # Recent for Keyword Search's Reports and Search All modes (2026-12-11):
+    # the term and scope, plus what Search All needs to show its parts again
+    # (the content search's key, its Unified Log search, each part's ending)
+    # as JSON in *detail*. One row per mode, term and scope; a new run
+    # replaces it.
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS recent_mode_searches (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            mode     TEXT NOT NULL,
+            term     TEXT NOT NULL,
+            scope    TEXT NOT NULL DEFAULT '',
+            detail   TEXT NOT NULL DEFAULT '{}',
+            used_at  REAL NOT NULL,
+            UNIQUE(mode, term, scope)
+        )
     ''')
     # Migration: color added 2026-09-25, direct request ("make it clear
     # which images are bookmarked... colour for each bookmark [group]

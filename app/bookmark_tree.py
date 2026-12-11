@@ -136,6 +136,12 @@ def _common_folder(paths, folder_map):
     return lead + "/".join(parts or [])
 
 
+def _printable(text):
+    """Text for one table cell: a control or unprintable character (a hit
+    in binary data) shown as ·, as the hex view's text column does."""
+    return "".join(c if c.isprintable() else "·" for c in text)
+
+
 def load_group(case_dir, group_id):
     """(group name, [summary rows]) for one group: its files and records. Qt-free."""
     import bookmark_records
@@ -147,6 +153,13 @@ def load_group(case_dir, group_id):
         records = bookmark_records.load(db, group_id)
     rows = []
     for record in records:
+        if record["kind"] == bookmark_records.SEARCH_HIT:
+            data = record["data"]
+            term = record["locator"].get("term")
+            rows.append({"part": "searches", "type": "Keyword hit", "name": record["title"] or "",
+                         "time": None, "record": record, "path": data.get("path") or "",
+                         "detail": (f"“{term}”: " if term else "") + _printable(data.get("context") or "")})
+            continue
         part = "artifacts" if record["kind"] == bookmark_records.REPORT_ROW else "searches"
         rows.append({"part": part, "type": "Report row" if part == "artifacts" else "Log record",
                      "name": record["source_label"] or record["source"], "time": record["record_time"],
@@ -168,7 +181,8 @@ class BookmarkViewMixin:
         group_id = group["id"]
         mine = counts.get(group_id, {})
         reports = mine.get(bookmark_records.REPORT_ROW, {})
-        n_logs = mine.get(bookmark_records.LOG_RECORD, 0)
+        # Searches: Unified Log records and Keyword Search content hits
+        n_logs = mine.get(bookmark_records.LOG_RECORD, 0) + mine.get(bookmark_records.SEARCH_HIT, 0)
         n_rows = sum(n for _label, n in reports.values())
         n_files = group.get("count", 0)
         group_item.setText(f"{group['name']}  ({n_files + n_rows + n_logs:,})")
@@ -253,7 +267,7 @@ class BookmarkViewMixin:
             menu.addAction("Show files in the File Browser").triggered.connect(
                 lambda: self._bm_show_files(group_id))
         elif part == "searches":
-            menu.addAction("Open in Keyword Search").triggered.connect(
+            menu.addAction("Show log records in Keyword Search").triggered.connect(
                 lambda: self._bm_open_searches(group_id))
         elif part == "artifacts" and source:
             menu.addAction("Open report").triggered.connect(
@@ -355,9 +369,12 @@ class BookmarkViewMixin:
         if not row:
             return
         menu = QMenu(self._bm_table)
+        is_hit = (row.get("record") or {}).get("kind") == "search_hit"
         label = {"files": "Show in File Browser", "artifacts": "Open row in report",
-                 "searches": "Show record"}[row["part"]]
+                 "searches": "Open hit in Hex Viewer" if is_hit else "Show record"}[row["part"]]
         menu.addAction(label).triggered.connect(lambda: self._bm_go(row))
+        if is_hit:
+            menu.addAction("Show file in File Browser").triggered.connect(lambda: self._bm_hit_file(row))
         if row["time"] is not None and hasattr(self, "_timeline_show_around"):
             menu.addAction("Show activity around this time (Timeline)").triggered.connect(
                 lambda: self._timeline_show_around(round(row["time"] * 1000), f"Bookmark: {row['name']}"))
@@ -377,8 +394,42 @@ class BookmarkViewMixin:
             self.navigate_tree_to_path(row["path"])
         elif row["part"] == "artifacts":
             self._bm_open_report_row(row["record"])
+        elif row["record"]["kind"] == "search_hit":
+            self._bm_open_hit(row["record"])
         else:
             self._bm_show_copy(row)
+
+    def _bm_open_hit(self, record):
+        """A Keyword Search hit: at its offset in the Hex Viewer (a record
+        of a decoded LevelDB/IndexedDB folder: that folder in the File
+        Browser)."""
+        data, term = record["data"], record["locator"].get("term") or ""
+        if data.get("leveldb_folder"):
+            self._bm_hide_summary()
+            self.center_tabs.setCurrentIndex(0)
+            self.navigate_tree_to_path(data["leveldb_folder"])
+            self.status_bar.showMessage(
+                f"Record {data.get('leveldb_record_index')} of {data['leveldb_folder']} (search “{term}”)", 8000)
+            return
+        offset, path = data.get("offset"), data.get("path") or ""
+        if data.get("stored_path") and data.get("entry_path") and offset is not None:
+            self._open_nested_hex_from_search(data["stored_path"], data["entry_path"], path, offset, term)
+        elif data.get("physical") and offset is not None:
+            self._open_hex_from_search(data["physical"], path, offset, term)
+        else:
+            self._bm_hit_file({"path": path, "record": record})
+            return
+        self.status_bar.showMessage(f"{path}  —  offset: {offset:,}  (bookmarked hit, “{term}”)", 8000)
+
+    def _bm_hit_file(self, row):
+        data = row["record"]["data"]
+        path = data.get("leveldb_folder") or data.get("path") or row.get("path")
+        self._bm_hide_summary()
+        if path in self.folder_map:
+            self.center_tabs.setCurrentIndex(0)
+            self.navigate_tree_to_path(path)
+        else:
+            self._open_parent_folder_from_search(path, path)
 
     def _bm_open_report_row(self, record):
         import bookmark_records
@@ -417,6 +468,11 @@ class BookmarkViewMixin:
             records = [r["data"] for r in bookmark_records.load(db, group_id, bookmark_records.LOG_RECORD)]
             name = (db.execute("SELECT name FROM bookmark_groups WHERE id = ?", (group_id,)).fetchone()
                     or ("",))[0]
+        if not records:              # only Keyword Search hits: they are listed in the summary
+            self._bm_show_summary(group_id, "searches")
+            self.status_bar.showMessage(f"“{name}” has no bookmarked log records; its keyword hits "
+                                        "are listed here (right-click one to open it).", 8000)
+            return
         if hasattr(self, "_ul_show_records"):
             self._ul_show_records(records, f"Bookmarked log records in “{name}”: {len(records):,}")
 

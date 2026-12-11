@@ -108,3 +108,20 @@ def test_common_folder():
     assert _common_folder(["Library/SMS/sms.db", "Media/DCIM/1.jpg"], fm) == ""
     assert _common_folder(["Media/DCIM"], fm) == "Media/DCIM"
     assert _common_folder(["/private/var/a/x", "/private/var/b/y"], {}) == "/private/var"
+
+
+def test_keyword_hit_in_the_summary(tmp_path):
+    import bookmark_records as br
+    from bookmark_tree import load_group
+    from db_utils import _open_results_db, get_or_create_bookmark_group
+    with closing(_open_results_db(str(tmp_path))) as db:
+        group = get_or_create_bookmark_group(db, "Hits")
+        br.add(db, group, [br.search_hit_record("josh", "a/b.model", "private/var/a/b.model", 149381,
+                                                "\nhi\x08 [josh]\x15")])
+        assert br.counts(db)[group]["search_hit"] == 1
+    name, rows = load_group(str(tmp_path), group)
+    assert name == "Hits"
+    (row,) = rows
+    assert (row["part"], row["type"], row["name"], row["path"]) == (
+        "searches", "Keyword hit", "b.model · offset 149,381", "a/b.model")
+    assert row["detail"] == "“josh”: ·hi· [josh]·"          # control characters as ·

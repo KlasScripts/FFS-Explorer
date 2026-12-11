@@ -61,8 +61,8 @@ def test_log_record_bookmark_and_counts(tmp_path):
         br.add(db, evidence, [log, br.report_row_record("sms", MOD, {"time": "1", "sender": "A", "text": "b"})])
         br.add(db, other, [log])
         assert br.counts(db) == {
-            evidence: {"report_row": {"sms": ("SMS Messages", 1)}, "log_record": 1},
-            other: {"report_row": {}, "log_record": 1},
+            evidence: {"report_row": {"sms": ("SMS Messages", 1)}, "log_record": 1, "search_hit": 0},
+            other: {"report_row": {}, "log_record": 1, "search_hit": 0},
         }
         assert [r["kind"] for r in br.load(db, evidence, kind="log_record")] == ["log_record"]
         br.remove(db, [r["id"] for r in br.load(db, evidence)])
@@ -95,3 +95,18 @@ def test_bookmarking_from_a_report_search_hit(tmp_path):
     from db_utils import _open_results_db
     with closing(_open_results_db(str(tmp_path))) as db2:
         assert [r["data"]["text"] for r in br.load(db2, evidence)] == ["hello"]
+
+
+def test_search_hit_bookmark(tmp_path):
+    db, evidence, _other = _case(tmp_path)
+    with closing(db):
+        hit = br.search_hit_record("bob", "Library/SMS/sms.db", "private/var/mobile/Library/SMS/sms.db",
+                                   4096, "…from [bob] at…")
+        assert hit["title"] == "sms.db · offset 4,096" and hit["locator"] == {"term": "bob"}
+        same_place = br.search_hit_record("bo", "Library/SMS/sms.db", "private/var/mobile/Library/SMS/sms.db",
+                                          4096, "…from [bob] at…")
+        assert br.add(db, evidence, [hit, same_place]) == 1     # one place, one bookmark
+        assert br.counts(db)[evidence]["search_hit"] == 1
+        leveldb = br.search_hit_record("bob", "Library/x/IndexedDB", "", 12, "[bob]",
+                                       leveldb_folder="Library/x/IndexedDB", leveldb_record_index=7)
+        assert leveldb["title"] == "IndexedDB · record 7"

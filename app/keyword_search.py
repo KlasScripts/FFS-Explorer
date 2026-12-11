@@ -2751,6 +2751,11 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
         # The hit's file times on the Timeline (an archive file only; a
         # nested-archive or LevelDB record has no archive metadata).
         self._timeline_add_time_menu(menu, self._timeline_file_times(path))
+        # Bookmark ▸ group: the hit rows selected (or this one), each kept
+        # with its file, offset and context (bookmark_records.search_hit_record)
+        if (offset is not None or leveldb_folder is not None) and not self._search_flat_results:
+            menu.addSeparator()
+            self._record_bookmark_submenu(menu, lambda: self._search_hit_bookmarks(item))
         chosen = menu.exec(self.search_results_view.viewport().mapToGlobal(pos))
         if chosen == action:
             if open_folder or self._search_flat_results:
@@ -2763,6 +2768,35 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
             self._interpret_search_hit_as_sql(item)
         elif leveldb_action is not None and chosen == leveldb_action:
             self._show_leveldb_hit_in_browser(item)
+
+    def _search_hit_bookmarks(self, clicked) -> list:
+        """Bookmark records for the selected hit rows (the clicked one
+        always included); file and folder rows in the selection are left
+        out."""
+        import bookmark_records
+        term = _decode_search_key(self._current_search_db_key or '')[0] or self.search_field.text().strip()
+        items = [clicked]
+        for index in self.search_results_view.selectionModel().selectedRows():
+            item = self.search_results_model.itemFromIndex(self._search_source_index(index).siblingAtColumn(0))
+            if item is not None and item is not clicked:
+                items.append(item)
+        records = []
+        for item in items:
+            offset = item.data(Qt.ItemDataRole.UserRole + 1)
+            leveldb_folder = item.data(Qt.ItemDataRole.UserRole + 5)
+            if offset is None and leveldb_folder is None:
+                continue                  # a file or folder row, not a hit
+            parent = item.parent() or self.search_results_model.invisibleRootItem()
+            context_item = parent.child(item.row(), 2)
+            records.append(bookmark_records.search_hit_record(
+                term, self._search_row_ui_path(item) or item.data(Qt.ItemDataRole.UserRole),
+                item.data(Qt.ItemDataRole.UserRole + 2), offset,
+                context_item.text() if context_item is not None else '',
+                stored_path=item.data(Qt.ItemDataRole.UserRole + 3),
+                entry_path=item.data(Qt.ItemDataRole.UserRole + 4),
+                leveldb_folder=leveldb_folder,
+                leveldb_record_index=item.data(Qt.ItemDataRole.UserRole + 6)))
+        return records
 
     def _show_in_search_tree(self, filename: str) -> None:
         """Switch the results to Tree and open it at *filename*'s row

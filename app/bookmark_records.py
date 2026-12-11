@@ -10,6 +10,8 @@ current report by its values (`find_report_row`). Stored in caseresults.db
 Kinds and where the bookmark tree lists them:
   report_row  ->  Artifacts ▸ <report>     source = report script name
   log_record  ->  Searches                 source = "unified_log"
+  search_hit  ->  Searches                 source = "keyword" (a Keyword Search
+                                           content hit: file, offset, context)
 """
 
 import hashlib
@@ -18,6 +20,7 @@ import sqlite3
 
 REPORT_ROW = "report_row"
 LOG_RECORD = "log_record"
+SEARCH_HIT = "search_hit"
 _LOG_FIELDS = ("timestamp", "timestamp_ms", "process", "pid", "event_type", "log_type",
                "subsystem", "category", "message", "evidence", "source_path", "capture")
 
@@ -50,6 +53,23 @@ def log_record(record: dict) -> dict:
             "record_time": ms / 1000 if ms is not None else None,
             "title": f"{process}: {first}" if process else first, "data": data,
             "locator": {"evidence": record.get("evidence"), "source_path": record.get("source_path")}}
+
+
+def search_hit_record(term, path, physical, offset, context, stored_path=None, entry_path=None,
+                      leveldb_folder=None, leveldb_record_index=None) -> dict:
+    """A bookmark for one Keyword Search content hit: the file (*path* as
+    the File Browser shows it, *physical* as stored in the archive), where
+    in it, and the text around it as the search showed it. The term is kept
+    beside it (locator), not in the fingerprint: the same place found by
+    two terms is one bookmark."""
+    data = {"path": path, "physical": physical, "offset": offset, "context": context,
+            "stored_path": stored_path, "entry_path": entry_path,
+            "leveldb_folder": leveldb_folder, "leveldb_record_index": leveldb_record_index}
+    name = (path or physical or "").rstrip("/").rsplit("/", 1)[-1]
+    where = f"record {leveldb_record_index}" if leveldb_folder else f"offset {offset:,}" if offset is not None else ""
+    return {"kind": SEARCH_HIT, "source": "keyword", "source_label": "Keyword Search",
+            "record_time": None, "title": f"{name} · {where}" if where else name,
+            "data": data, "locator": {"term": term}}
 
 
 def add(conn: sqlite3.Connection, group_id: int, records: list[dict]) -> int:
@@ -96,16 +116,16 @@ def load(conn: sqlite3.Connection, group_id: int, kind: str | None = None,
 
 
 def counts(conn: sqlite3.Connection) -> dict:
-    """{group_id: {"report_row": {source: (label, n)}, "log_record": n}}"""
+    """{group_id: {"report_row": {source: (label, n)}, "log_record": n, "search_hit": n}}"""
     out: dict = {}
     for group_id, kind, source, label, n in conn.execute(
             """SELECT group_id, kind, source, MAX(source_label), COUNT(*) FROM bookmark_records
                GROUP BY group_id, kind, source"""):
-        group = out.setdefault(group_id, {REPORT_ROW: {}, LOG_RECORD: 0})
+        group = out.setdefault(group_id, {REPORT_ROW: {}, LOG_RECORD: 0, SEARCH_HIT: 0})
         if kind == REPORT_ROW:
             group[REPORT_ROW][source] = (label or source, n)
-        elif kind == LOG_RECORD:
-            group[LOG_RECORD] += n
+        elif kind in (LOG_RECORD, SEARCH_HIT):
+            group[kind] += n
     return out
 
 

@@ -45,7 +45,8 @@ class RecordBookmarkMixin:
         except Exception as exc:
             self._record_bookmark_status(f"Could not bookmark: {exc}")
             return
-        kind = "row" if records[0]["kind"] == bookmark_records.REPORT_ROW else "record"
+        kind = {bookmark_records.REPORT_ROW: "row",
+                bookmark_records.SEARCH_HIT: "hit"}.get(records[0]["kind"], "record")
         kind += "" if added == 1 else "s"
         already = len(records) - added
         note = f" ({already:,} already there)" if already else ""

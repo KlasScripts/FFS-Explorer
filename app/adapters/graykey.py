@@ -234,6 +234,11 @@ def missing_ut_warning(n: int):
             f"acquisition tool's own report.")
 
 
+def missing_ut_short(n: int):
+    """missing_ut_warning()'s few words for the header row, or None."""
+    return f"⚠ {n:,} file(s) with no UT time" if n else None
+
+
 def _has_ut_extras(z: zipfile.ZipFile) -> bool:
     """Return True if the first entries carry UT extra-field blocks (Unix timestamps)."""
     for info in z.infolist()[:20]:

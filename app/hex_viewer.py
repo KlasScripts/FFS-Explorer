@@ -696,6 +696,20 @@ class HexViewerMixin:
             # setDefaultFont don't; tested 2026-10-24).
             self.hex_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
             self.hex_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+            # Still a few px over (the vertical scrollbar can appear after
+            # the measure): shrink by what's hidden, so the last ASCII
+            # column is never under the edge (2026-12-11: 5 px over).
+            hbar = self.hex_view.horizontalScrollBar()
+            for _ in range(3):
+                over = hbar.maximum()
+                width = self.hex_view.viewport().width()
+                if over <= 0 or width <= 0 or new_size <= 6.0:
+                    break
+                new_size = max(6.0, new_size * width / (width + over) * 0.99)
+                ref_font.setPointSizeF(new_size)
+                self.hex_view.setFont(ref_font)
+                self.hex_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+                self.hex_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
             self.hex_view.verticalScrollBar().setValue(top_line)
         finally:
             self._fitting_hex_font = False

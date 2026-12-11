@@ -53,3 +53,13 @@ def warning(platform: str, version: str):
             f"evidence locations were checked on real images ({checked}; {sources}). "
             f"An empty or missing folder may mean the location moved, not that there is "
             f"no evidence. See EVIDENCE_LOCATIONS.md.")
+
+
+def short_warning(platform: str, version: str):
+    """warning()'s few words for the header row, or None when it has none
+    (the full text is the tooltip and opens on a click)."""
+    if warning(platform, version) is None:
+        return None
+    if _major(version) is None:
+        return f"⚠ {platform} version unknown: evidence locations not checked"
+    return f"⚠ {platform} {version}: evidence locations not checked"

@@ -302,7 +302,14 @@ class TimelineViewerMixin:
         self._tl_around.setSuffix(" min")
         self._tl_around.setToolTip("Width of \"Show activity around this time\"")
         bar.addWidget(self._tl_around)
-        bar.addWidget(QLabel("  Source:"))
+        bar.addStretch(1)
+        lay.addLayout(bar)
+        # The filters on a row of their own: on one row with the time window
+        # it was 1,151 px of controls, and a tab widget is as wide as its
+        # widest page, so the Timeline held every centre tab, and with the
+        # panes beside it the window, at 1,520 px or more (2026-12-11).
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel("Source:"))
         self._tl_source = QComboBox()
         self._tl_source.currentIndexChanged.connect(self._timeline_apply)
         bar.addWidget(self._tl_source)

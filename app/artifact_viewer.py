@@ -1838,6 +1838,10 @@ class ArtifactViewerMixin:
         # report (deleted_of, ASSUMPTIONS.md A-95) and opens it.
         self._art_deleted_link = QLabel()
         self._art_deleted_link.setTextFormat(Qt.TextFormat.RichText)
+        # Wraps, as _art_row_label: one line as wide as its text made the
+        # window 3,364 px for SMS Messages (2026-12-11).
+        self._art_deleted_link.setWordWrap(True)
+        self._art_deleted_link.setMinimumWidth(1)
         self._art_deleted_link.linkActivated.connect(self._art_open_deleted_report)
         self._art_deleted_link.setVisible(False)
         report_layout.addWidget(self._art_deleted_link)

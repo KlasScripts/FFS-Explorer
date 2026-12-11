@@ -44,6 +44,7 @@ sys.path.insert(0, _APP_DIR)
 
 from adapters import FfsAdapter
 from adapters.graykey import missing_ut_warning as _gk_missing_ut_warning
+from adapters.graykey import missing_ut_short as _gk_missing_ut_short
 from db_utils import (_open_cache_db, _open_results_db, OldSchemaError,
                       check_cache_schema, check_results_schema,
                       save_blob, load_blob, open_blob,
@@ -116,7 +117,7 @@ from ffs_metadata import (_build_folder_tree, _find_missing_plists,
                           SNAPSHOT_KEY as _SNAPSHOT_KEY,
                           SNAPSHOT_VERSION as _SNAPSHOT_VERSION)
 from datetime import datetime, timedelta, timezone
-from PySide6.QtWidgets import (QApplication, QMainWindow, QTreeView, QTableView, QVBoxLayout,
+from PySide6.QtWidgets import (QApplication, QMainWindow, QLayout, QTreeView, QTableView, QVBoxLayout,
                               QHBoxLayout, QGridLayout, QWidget, QHeaderView, QPushButton,
                               QFileDialog, QProgressBar, QMenu, QDialog,
                               QComboBox, QSplitter, QStatusBar, QFrame,
@@ -134,7 +135,7 @@ from PySide6.QtGui import (QStandardItemModel, QStandardItem, QAction, QFont,
                            QBrush, QDesktopServices)
 from PySide6.QtCore import (Qt, QThread, Signal, QSortFilterProxyModel, QIdentityProxyModel, QTimer, QDate, QUrl,
                              QModelIndex, QPersistentModelIndex, QAbstractTableModel,
-                             qInstallMessageHandler, QtMsgType)
+                             qInstallMessageHandler, QtMsgType, QEvent, QObject)
 from PySide6.QtCore import QSettings as _QSettings
 from file_table import fields_of as _ft_fields_of, any_set as _ft_any_set, ZipPaths as _ft_ZipPaths
 from file_table import count_flag as _ft_count_flag
@@ -8473,6 +8474,27 @@ def _embedded_inject_plan(hits, cache_sources, meta_of, metadata=None) -> dict:
             if metadata is not None else None}
 
 
+class _LabelsNeverWiden(QObject):
+    """A one-line QLabel is at least as wide as its text, so a long path or
+    summary line made its pane, and the window, as wide as the text
+    (2026-12-11 sweep of every tab: the preview's file-path line wanted
+    980 px, the Database tab's table line and the report's deleted-records
+    line more). Each label in the main window, made now or later, gets a
+    minimum width of 1 as it is first shown, unless it set its own: it
+    keeps its full width while there is room and is cut off when there is
+    not, and the dividers can still be dragged."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self._window = window
+
+    def eventFilter(self, obj, event):
+        if (event.type() == QEvent.Type.Polish and isinstance(obj, QLabel)
+                and obj.minimumWidth() == 0 and obj.window() is self._window):
+            obj.setMinimumWidth(1)
+        return False
+
+
 class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearchMixin, BookmarkViewMixin, ArtifactViewerMixin, TimelineViewerMixin, SqliteViewerMixin, SegbViewerMixin, LevelDbViewerMixin, TimestampDisplayMixin):  # type: ignore[reportIncompatibleMethodOverride]
     # The files ticked on their own, always a selection_state.FileSelection
     # (whatever is assigned): it keeps each folder's count of ticked files,
@@ -8786,6 +8808,19 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
         main_widget = QWidget()
         self.setCentralWidget(main_widget)
+        # Only the examiner sizes the window. By default Qt makes a window
+        # at least as big as everything in it wants to be, and grows it,
+        # never shrinking it back, when something wants more: a long
+        # one-line label in a report (2026-12-11: SMS Messages' "Live rows
+        # only…" line made the window 3,364 px wide, off the screen) and,
+        # before any report, 1,520 px from all the panes together, wider
+        # than a laptop screen. Without the constraint the panes share the
+        # window the examiner chose. The fixed floor keeps it usable, and on
+        # its own also stops the growth (Qt never raises a minimum that was
+        # set explicitly); both are kept so neither is load-bearing alone.
+        self.layout().setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        QApplication.instance().installEventFilter(_LabelsNeverWiden(self))
+        self.setMinimumSize(800, 500)
         layout = QVBoxLayout(main_widget)
         layout.setContentsMargins(6, 6, 6, 4)
         layout.setSpacing(4)
@@ -8794,7 +8829,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         archive_bar = QHBoxLayout()
         self.archive_dropdown = QComboBox()
         self.archive_dropdown.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.archive_dropdown.setMinimumContentsLength(60)
+        self.archive_dropdown.setMinimumContentsLength(20)
         self.archive_dropdown.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.archive_dropdown.setMaximumWidth(9999)  # fills available space but never forces window wider
         self.update_dropdown_ui()
@@ -8818,38 +8853,45 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         archive_bar.addWidget(self.folder_view_btn)
         layout.addLayout(archive_bar)
 
-        # Timestamp-mode and header-scan-tier banners share ONE row, per
-        # direct instruction not to waste vertical screen space — two
-        # independent, unrelated settings, kept visually distinct by
-        # colour alone (timestamp: orange; header scan:
-        # dialog_helpers.ACTIVE_COLOR blue) plus a small separator between
-        # them, rather than by each getting its own full-width line.
+        # Timestamp mode, header-scan tier and the OS-coverage / missing-UT
+        # warnings share ONE row of short items, per direct instruction not
+        # to waste vertical screen space (owner, again 2026-12-11: "the time
+        # setting, the header and the warning about location take up too
+        # much space"). Each item's full wording is its tooltip and opens
+        # on a click; colour keeps them apart (timestamp orange, header
+        # scan dialog_helpers.ACTIVE_COLOR blue, warnings orange/red). One
+        # line each, never wrapping: a minimum width of 1 lets a narrow
+        # window cut the row instead of growing (see _art_row_label).
         timestamp_banner = self._setup_timestamp_banner()  # see app/timestamp_display.py
         self._header_scan_banner = QLabel()
         self._header_scan_banner.setStyleSheet(
             f"color: {ACTIVE_COLOR}; font-weight: bold; font-size: 12px; padding: 2px 6px;")
         self._header_scan_banner.setVisible(False)
-        # Wraps rather than setting the window width (its stale-scan warning
-        # forced a 1,283 px minimum on the IOS17 case); see _art_row_label.
-        self._header_scan_banner.setWordWrap(True)
-        self._header_scan_banner.setMinimumWidth(1)
-        banner_row = QHBoxLayout()
-        banner_row.setSpacing(4)
-        banner_row.addWidget(timestamp_banner)
-        banner_sep = QLabel("|")
-        banner_sep.setStyleSheet("color: palette(mid);")
-        banner_row.addWidget(banner_sep)
-        banner_row.addWidget(self._header_scan_banner, 1)
-        layout.addLayout(banner_row)
+        self._header_scan_banner.setTextFormat(Qt.TextFormat.RichText)
+        self._header_scan_banner.linkActivated.connect(
+            lambda _l: self._show_header_banner_detail(self._header_scan_banner, "Header scan"))
         # Shown when the extraction's OS version is outside the versions whose
         # evidence locations were checked on real images (os_coverage.py).
         self._os_coverage_banner = QLabel()
         self._os_coverage_banner.setStyleSheet(
             "color: #e07b00; font-weight: bold; font-size: 12px; padding: 2px 6px;")
-        self._os_coverage_banner.setWordWrap(True)
-        self._os_coverage_banner.setMinimumWidth(1)
+        self._os_coverage_banner.setTextFormat(Qt.TextFormat.RichText)
+        self._os_coverage_banner.linkActivated.connect(
+            lambda _l: self._show_header_banner_detail(self._os_coverage_banner, "Check this extraction"))
         self._os_coverage_banner.setVisible(False)
-        layout.addWidget(self._os_coverage_banner)
+        banner_row = QHBoxLayout()
+        banner_row.setSpacing(4)
+        self._banner_seps = []
+        for i, lab in enumerate((timestamp_banner, self._header_scan_banner, self._os_coverage_banner)):
+            lab.setMinimumWidth(1)
+            if i:
+                sep = QLabel("|")
+                sep.setStyleSheet("color: palette(mid);")
+                banner_row.addWidget(sep)
+                self._banner_seps.append(sep)
+            banner_row.addWidget(lab)
+        banner_row.addStretch(1)
+        layout.addLayout(banner_row)
 
         _section_style = (
             "font-weight: bold; padding: 3px 6px;"
@@ -14055,6 +14097,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         "in progress," never silently as if it had already finished."""
         if not self._case_dir:
             self._header_scan_banner.setVisible(False)
+            self._refresh_banner_seps()
             return
         tier = complete_tier = 0
         try:
@@ -14084,11 +14127,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 if stale:
                     text += (f" ⚠ {gap_count:,} candidate file(s) may never have been "
                              "scanned under this tier — rerun recommended (Process Case…).")
-        self._header_scan_banner.setStyleSheet(
-            f"color: {ERROR_COLOR if stale else ACTIVE_COLOR}; "
-            "font-weight: bold; font-size: 12px; padding: 2px 6px;")
-        self._header_scan_banner.setText(text)
-        self._header_scan_banner.setVisible(True)
+        short = text.split(" — ")[0].split(" (")[0]
+        if in_progress:
+            short += " · scanning…"
+        elif stale:
+            short += " ⚠ rerun recommended"
+        self._set_header_banner(self._header_scan_banner, short, text,
+                                ERROR_COLOR if stale else ACTIVE_COLOR)
 
     def _inject_nested_archives(self):
         """Inject extracted nested-archive entries into folder_map and full_metadata
@@ -18526,9 +18571,40 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if missing:
             text = f"{missing}\n{text}" if text else missing
         self._os_coverage_shown = text
-        banner.setText(text or '')
-        banner.setToolTip(text or '')
-        banner.setVisible(bool(text))
+        version = os_coverage.version_of(fields, platform)
+        shorts = [x for x in (_gk_missing_ut_short(self._missing_ut_count()),
+                              os_coverage.short_warning(platform, version)) if x]
+        if text:
+            self._set_header_banner(banner, "   ".join(shorts) or text.split(".")[0], text, "#e07b00")
+        else:
+            banner.setVisible(False)
+            self._refresh_banner_seps()
+
+    def _set_header_banner(self, label, short: str, full: str, color: str) -> None:
+        """One item of the header row: *short* shown, *full* as its tooltip
+        and in the box a click opens (_show_header_banner_detail)."""
+        import html
+        label.setStyleSheet(f"color: {color}; font-weight: bold; font-size: 12px; padding: 2px 6px;")
+        label.setText(f'<a href="detail" style="color: {color}; text-decoration: none;">'
+                      f'{html.escape(short)}</a>')
+        label.setProperty("full_text", full)
+        label.setToolTip(full + "\n\nClick for details.")
+        label.setVisible(True)
+        self._refresh_banner_seps()
+
+    def _refresh_banner_seps(self) -> None:
+        """A separator only between two shown items of the header row."""
+        seps = getattr(self, '_banner_seps', None)
+        if not seps:
+            return
+        shown = [self._timestamp_mode_banner.isVisibleTo(self),
+                 self._header_scan_banner.isVisibleTo(self),
+                 self._os_coverage_banner.isVisibleTo(self)]
+        seps[0].setVisible(shown[0] and (shown[1] or shown[2]))
+        seps[1].setVisible(shown[2] and (shown[0] or shown[1]))
+
+    def _show_header_banner_detail(self, label, title: str) -> None:
+        QMessageBox.information(self, title, label.property("full_text") or label.toolTip())
 
     def _entry_display(self, entry: dict, prefs: dict) -> str:
         """Build the display string for one archive entry using slot preferences."""

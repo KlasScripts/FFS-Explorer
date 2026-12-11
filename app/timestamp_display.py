@@ -133,6 +133,12 @@ class TimestampDisplayMixin:
         self._timestamp_mode_banner = QLabel()
         self._timestamp_mode_banner.setStyleSheet(
             "color: #e07b00; font-weight: bold; font-size: 12px; padding: 2px 6px;")
+        # Short on the row ("Time: Handset (Europe/Oslo)"), the full wording
+        # in its tooltip; a click opens the setting (owner request
+        # 2026-12-11: the header took too much space).
+        self._timestamp_mode_banner.setTextFormat(Qt.TextFormat.RichText)
+        self._timestamp_mode_banner.linkActivated.connect(
+            lambda _link: self._timestamp_display_dialog())
         self._timestamp_mode_banner.setVisible(False)
         return self._timestamp_mode_banner
 
@@ -176,6 +182,25 @@ class TimestampDisplayMixin:
                 return f"Archive zip DOS−UT, extraction tool's zone ({choice}, consistent with the zip)"
         return "UTC"
 
+    def _timestamp_mode_short(self) -> str:
+        """The header's few words for the setting; _timestamp_mode_text has
+        the full wording (tooltip, Timeline status)."""
+        mode = getattr(self, '_timestamp_display_mode', 'utc')
+        if mode == 'handset' and getattr(self, '_handset_zone_name', ''):
+            return f"Handset ({self._handset_zone_name})"
+        if mode == 'acquisition' and getattr(self, '_acquisition_zone_name', ''):
+            return f"Acquisition PC ({self._acquisition_zone_name})"
+        if mode == 'manual' and getattr(self, '_manual_zone_name', ''):
+            return f"Manual ({self._manual_zone_name})"
+        if mode == 'archive':
+            choice = getattr(self, '_archive_zone_choice', '')
+            fixed = self._archive_fixed_offset()
+            if choice == 'fixed' and fixed is not None:
+                return f"Zip DOS time ({_archive_offset.offset_text(fixed)})"
+            if choice and choice != 'fixed':
+                return f"Zip DOS time ({choice})"
+        return "UTC"
+
     def _after_timestamp_mode_change(self) -> None:
         """Redraw every place that shows evidence times after the setting
         changed: banner, Database tab, File Browser, the open artifact
@@ -210,9 +235,16 @@ class TimestampDisplayMixin:
         is meaningful before then."""
         if not self._case_dir:
             self._timestamp_mode_banner.setVisible(False)
+            getattr(self, '_refresh_banner_seps', lambda: None)()
             return
-        self._timestamp_mode_banner.setText(f"Time setting: {self._timestamp_mode_text()}")
+        import html
+        self._timestamp_mode_banner.setText(
+            f'<a href="time" style="color: #e07b00; text-decoration: none;">'
+            f'Time: {html.escape(self._timestamp_mode_short())}</a>')
+        self._timestamp_mode_banner.setToolTip(
+            f"Times are shown as: {self._timestamp_mode_text()}\nClick to change.")
         self._timestamp_mode_banner.setVisible(True)
+        getattr(self, '_refresh_banner_seps', lambda: None)()
 
     def _load_or_detect_timezone_settings(self, zip_path: str, adapter, case_dir: str):
         """Return (handset_zone_name, acquisition_zone_name, manual_zone_name,

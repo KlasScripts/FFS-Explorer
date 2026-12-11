@@ -22,6 +22,7 @@ from highlight_delegate import HighlightDelegate
 import keyword_scan
 from unified_log_search import UnifiedLogSearchMixin
 from report_search import ReportSearchMixin
+from bookmark_record_ui import RecordBookmarkMixin
 import off_window
 from zip_cd_cache import CachedZipView, load as _zcd_load, compute_data_offsets as _compute_data_offsets
 from zip_cd_cache import open_index as _open_zip_index, _local_data_offset
@@ -1590,7 +1591,7 @@ class SearchProgressDialog(QDialog):
 
 # ── Mixin ─────────────────────────────────────────────────────────────────────
 
-class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin):
+class KeywordSearchMixin(UnifiedLogSearchMixin, ReportSearchMixin, RecordBookmarkMixin):
     """Methods and setup for the keyword-search tab.
 
     Designed to be mixed into FastZipBrowser (QMainWindow).

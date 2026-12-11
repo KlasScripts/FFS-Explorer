@@ -341,6 +341,19 @@ class UnifiedLogSearchMixin:
                        failed=lambda message: self.search_status.setText(
                            f"Could not open the kept search: {message}"))
 
+    def _ul_show_records(self, records, note):
+        """Show *records* (e.g. a bookmark group's log records) in this
+        mode's table, with *note* as the status; no search is run."""
+        if hasattr(self, "center_tabs"):
+            self.center_tabs.setCurrentIndex(2)
+        self.search_mode_combo.setCurrentIndex(self.search_mode_combo.findData("unified_log"))
+        self._ul_stop(wait=True)
+        self._ul_feed = []
+        self._ul_model.removeRows(0, self._ul_model.rowCount())
+        self._ul_add_rows(list(records))
+        self._ul_view.setSortingEnabled(True)
+        self.search_status.setText(note)
+
     def _ul_show_saved(self, case_dir, result):
         if getattr(self, "_case_dir", None) != case_dir:
             return
@@ -418,6 +431,15 @@ class UnifiedLogSearchMixin:
         if record.get("source_path") and hasattr(self, "navigate_tree_to_path"):
             menu.addAction("Show trace file in File Browser").triggered.connect(
                 lambda: self.navigate_tree_to_path(record["source_path"]))
+        if hasattr(self, "_record_bookmark_submenu"):
+            rows = sorted({ix.row() for ix in self._ul_view.selectionModel().selectedRows()} | {index.row()})
+
+            def records():
+                import bookmark_records
+                picked = (self._ul_record(self._ul_proxy.index(r, 0)) for r in rows)
+                return [bookmark_records.log_record(rec) for rec in picked if rec]
+            menu.addSeparator()
+            self._record_bookmark_submenu(menu, records)
         menu.addSeparator()
         menu.addAction("Copy message").triggered.connect(
             lambda: QApplication.clipboard().setText(record.get("message") or ""))

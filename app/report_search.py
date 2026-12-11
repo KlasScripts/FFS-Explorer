@@ -117,6 +117,26 @@ def search_reports(case_dir, platform, term, cancelled=lambda: False, limit=SHOW
     yield {"reports": searched, "rows": count}
 
 
+def report_row_records(case_dir, platform, hits):
+    """Bookmark records for report-search hits: each row's values read now
+    from its report (a row gone since the search is skipped)."""
+    import bookmark_records
+    from db_utils import _open_results_db
+    catalog = report_catalog(platform)
+    out = []
+    with closing(_open_results_db(case_dir)) as db:
+        for hit in hits:
+            table = f"artifact_{hit['script']}"
+            cursor = db.execute(f'SELECT * FROM "{table}" WHERE rowid = ?', (hit["rowid"],))
+            row = cursor.fetchone()
+            if row is None:
+                continue
+            values = dict(zip([d[0] for d in cursor.description], row))
+            out.append(bookmark_records.report_row_record(hit["script"], catalog.get(hit["script"]),
+                                                          values, hit["rowid"]))
+    return out
+
+
 def utc_text(seconds):
     if seconds is None:
         return ""
@@ -296,6 +316,12 @@ class ReportSearchMixin:
             menu.addAction("Show activity around this time (Timeline)").triggered.connect(
                 lambda: self._timeline_show_around(round(hit["time"] * 1000),
                                                    f"Report search “{self._rs_term}”: {hit['report']}"))
+        if hasattr(self, "_record_bookmark_submenu"):
+            rows = sorted({ix.row() for ix in self._rs_view.selectionModel().selectedRows()} | {index.row()})
+            hits = [h for h in (self._rs_hit(self._rs_proxy.index(r, 0)) for r in rows) if h]
+            menu.addSeparator()
+            self._record_bookmark_submenu(
+                menu, lambda: report_row_records(self._case_dir, self._rs_platform(), hits))
         menu.addSeparator()
         menu.addAction("Copy match").triggered.connect(
             lambda: QApplication.clipboard().setText(hit["match"]))

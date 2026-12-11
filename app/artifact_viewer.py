@@ -4055,9 +4055,29 @@ class ArtifactViewerMixin:
             self._art_add_replay_action(menu, index)
             self._art_add_timeline_action(menu, index)
             self._art_add_unified_log_action(menu, index)
+            self._art_add_bookmark_action(menu, index)
         if menu.isEmpty():
             return
         menu.exec(self._art_report_view.viewport().mapToGlobal(pos))
+
+    def _art_add_bookmark_action(self, menu, index) -> None:
+        """Bookmark ▸ group for the selected report rows (or the clicked one).
+        Only a report stored in the case database: its rows have rowids and
+        values to keep (bookmark_records)."""
+        model = self._art_table_model
+        script = self._art_current_script
+        if getattr(model, '_conn', None) is None or not script or not hasattr(self, '_record_bookmark_submenu'):
+            return
+        rows = sorted({ix.row() for ix in self._art_report_view.selectionModel().selectedRows()}
+                      | {index.row()})
+        mod = self._art_current_mod
+
+        def records():
+            import bookmark_records
+            return [bookmark_records.report_row_record(script, mod, model.row_dict(r), model._rowids[r])
+                    for r in rows if r < len(model._rowids)]
+        menu.addSeparator()
+        self._record_bookmark_submenu(menu, records)
 
     def _art_add_unified_log_action(self, menu, index) -> None:
         if not getattr(self._art_current_mod, 'unified_log_context', False):
@@ -4739,6 +4759,7 @@ class ArtifactViewerMixin:
         dlg.parsers_completed.connect(self._on_attachment_links_changed)
         dlg.exec()
 
+    @staticmethod
     def _is_ios_media_path(ui_path: str) -> bool:
         """True for the iOS media root or any subfolder, for both Cellebrite
         ('mobile/Media/…') and GrayKey ('private/var/mobile/Media/…')."""

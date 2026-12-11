@@ -89,6 +89,7 @@ import spreadsheet_import
 from hex_viewer import HexViewerMixin
 from media_viewer import MediaViewerMixin
 from keyword_search import KeywordSearchMixin, format_byte_size
+from bookmark_tree import BookmarkItem, BookmarkTree, BookmarkViewMixin
 from artifact_viewer import ArtifactViewerMixin
 from timeline_viewer import TimelineViewerMixin, TIMELINE_TAB_INDEX
 from sqlite_viewer import SqliteViewerMixin, _SQLITE_MAGIC
@@ -8472,7 +8473,7 @@ def _embedded_inject_plan(hits, cache_sources, meta_of, metadata=None) -> dict:
             if metadata is not None else None}
 
 
-class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearchMixin, ArtifactViewerMixin, TimelineViewerMixin, SqliteViewerMixin, SegbViewerMixin, LevelDbViewerMixin, TimestampDisplayMixin):  # type: ignore[reportIncompatibleMethodOverride]
+class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearchMixin, BookmarkViewMixin, ArtifactViewerMixin, TimelineViewerMixin, SqliteViewerMixin, SegbViewerMixin, LevelDbViewerMixin, TimestampDisplayMixin):  # type: ignore[reportIncompatibleMethodOverride]
     # The files ticked on their own, always a selection_state.FileSelection
     # (whatever is assigned): it keeps each folder's count of ticked files,
     # so the tick state derived from it needs the folders, not every file
@@ -8975,8 +8976,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             "font-size: 11px; font-weight: bold; padding: 2px 4px;"
             " background: palette(mid); border-top: 1px solid palette(dark);")
         _bm_layout.addWidget(_bm_hdr)
-        self._bookmark_list = QListWidget()
-        self._bookmark_list.setFrameShape(QListWidget.Shape.NoFrame)
+        # A tree since 2026-12-10: group > Searches / Artifacts > report / Files
+        # (app/bookmark_tree.py); it also takes the list calls below.
+        self._bookmark_list = BookmarkTree()
+        self._bookmark_list.setFrameShape(BookmarkTree.Shape.NoFrame)
         self._bookmark_list.clicked.connect(self._on_bookmark_item_clicked)
         self._bookmark_list.setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu)
@@ -9195,7 +9198,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._nested_time_note.setVisible(False)
         file_tab_layout.addWidget(self._nested_time_note)
         self._file_listing = False
-        file_tab_layout.addWidget(self.file_view)
+        # The file table and the bookmark summary (a group or branch clicked
+        # in the bookmark tree) share this place; a file listing shows page 0.
+        from PySide6.QtWidgets import QStackedWidget
+        self._file_stack = QStackedWidget()
+        self._file_stack.addWidget(self.file_view)
+        self._file_stack.addWidget(self._bm_build_summary())
+        file_tab_layout.addWidget(self._file_stack)
 
         # ── Media Browser tab ───────────────────────────────────────────────
         media_tab = self._setup_media_tab(_status_style)
@@ -12101,6 +12110,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         identical. A file ticked on its own whose folder is not ticked is
         listed after the folders (a folder's half tick puts its own files
         in _checked_files); one whose folder is ticked is not listed twice."""
+        self._bm_hide_summary()
         checked = set(self._checked_folders)
         files = self._checked_files
         # by folder (FileSelection.parents): no ticked file's folder ticked
@@ -14766,6 +14776,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         header scan) so the user's active filter and scroll position are kept.
         Pass select_path to scroll to and re-select a specific row after refresh.
         """
+        self._bm_hide_summary()
         if not self._view_path and self._view_path != "":
             return
         folder_path = self._view_path
@@ -14905,6 +14916,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         that need to re-render in place after something else changes
         (a header scan, the photo index finishing) without losing the
         recursive scope."""
+        self._bm_hide_summary()
         if not self._view_path and self._view_path != "":
             return
         folder_path = self._view_path
@@ -15353,7 +15365,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                     save_bookmark_group(db, 'Evidence', 'Files directly relevant to the investigation')
                     save_bookmark_group(db, 'Interesting', 'Files worth reviewing further')
                     groups = load_bookmark_groups(db)
-            return groups
+                import bookmark_records
+                counts = bookmark_records.counts(db)
+            return groups, counts
 
         fut = _BG_POOL.submit(_load)
 
@@ -15364,10 +15378,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 QTimer.singleShot(30, _poll)
                 return
             try:
-                groups = fut.result()
+                groups, counts = fut.result()
             except Exception:
                 return
-            self._apply_bookmark_groups(groups)
+            self._apply_bookmark_groups(groups, counts)
 
         QTimer.singleShot(10, _poll)
 
@@ -15465,7 +15479,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             f"Reset — {len(seen_paths):,} file(s) no longer marked \"Not "
             "Relevant\" and re-selected.")
 
-    def _apply_bookmark_groups(self, groups):
+    def _apply_bookmark_groups(self, groups, record_counts=None):
         self._bookmark_list.clear()
         # "Selected Files" — a LIVE, synthetic entry, always first, never
         # a real row in bookmark_groups — added 2026-10-01, replacing the
@@ -15474,7 +15488,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # shows the aggregate (see _on_bookmark_item_clicked) — there is
         # nothing to warn about switching TO it, since it can never
         # discard anything (it already IS whatever's currently ticked).
-        sel_item = QListWidgetItem()
+        sel_item = BookmarkItem()
         sel_item.setData(Qt.ItemDataRole.UserRole, _SELECTED_FILES_SENTINEL)
         sel_item.setToolTip(
             "Whatever is currently ticked in the tree or File Browser "
@@ -15528,7 +15542,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # panel (a bookmark change, "Not Relevant") doesn't flicker.
         um_label = (getattr(self, '_user_media_last_label', None)
                     or "User Media  (counting…)")
-        um_item = QListWidgetItem()
+        um_item = BookmarkItem()
         um_item.setData(Qt.ItemDataRole.UserRole, _USER_MEDIA_SENTINEL)
         um_item.setToolTip(_USER_MEDIA_TOOLTIP)
         self._user_media_item = um_item
@@ -15576,7 +15590,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         n_rows = 2
         if getattr(self, '_cache_media_children', None):
             n_wc = len(self._cache_media_children)
-            wc_item = QListWidgetItem(f"Web Cache Media  ({n_wc:,} · counting…)")
+            wc_item = BookmarkItem(f"Web Cache Media  ({n_wc:,} · counting…)")
             wc_item.setData(Qt.ItemDataRole.UserRole, _WEB_CACHE_MEDIA_SENTINEL)
             wc_item.setToolTip(_WEB_CACHE_MEDIA_TOOLTIP)
             self._bookmark_list.addItem(wc_item)
@@ -15593,7 +15607,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                            lambda: len(self._web_cache_media_paths()), done=wc_counted,
                            still_valid=lambda c=self._case_dir: self._case_dir == c)
         for g in groups:
-            item = QListWidgetItem(f"{g['name']}  ({g['count']:,})")
+            item = BookmarkItem(f"{g['name']}  ({g['count']:,})")
             item.setData(Qt.ItemDataRole.UserRole, g['id'])
             # A small solid-color swatch icon, added 2026-09-25 — direct
             # request: "make it clear which images are bookmarked... colour
@@ -15606,16 +15620,12 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             if g.get('description'):
                 item.setToolTip(g['description'])
             self._bookmark_list.addItem(item)
+            self._bm_add_children(item, g, record_counts or {})
         # Fix the list height to exactly fit its rows (up to a cap), then
         # scroll. +2 for the synthetic "Selected Files"/"User Media" rows
         # above, which are always present regardless of how many real
         # groups exist.
-        MAX_VISIBLE = 8
-        row_h = self._bookmark_list.sizeHintForRow(0)
-        if row_h <= 0:
-            row_h = 22
-        list_h = row_h * min(len(groups) + n_rows, MAX_VISIBLE) + 2
-        self._bookmark_list.setFixedHeight(list_h)
+        self._bookmark_list.fit_height()        # grows as branches open (BookmarkTree)
         QTimer.singleShot(0, self._fit_bookmark_panel_size)
         # Keep search scope combo in sync with current bookmark groups.
         # Pass the already-loaded groups so it doesn't reopen the results DB.
@@ -15681,7 +15691,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.left_splitter.setSizes([max(50, total_h - panel_h), panel_h])
 
     def _on_bookmark_item_clicked(self, index):
-        group_id = self._bookmark_list.item(index.row()).data(Qt.ItemDataRole.UserRole)
+        item = self._bookmark_list.itemFromIndex(index)
+        group_id = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if isinstance(group_id, tuple):          # a branch: Searches / Artifacts / a report / Files
+            self._bm_clicked(group_id)
+            return
         if group_id == _SELECTED_FILES_SENTINEL:
             # Just show the aggregate — it's already whatever's ticked,
             # so there's nothing to replace/warn about (unlike clicking
@@ -15710,10 +15724,16 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._show_user_created_media()
             return
         if group_id is not None:
-            self._show_bookmark_group(int(group_id))
+            # a group: the summary of every bookmark in it (Files shows its files)
+            self._bm_show_summary(int(group_id))
 
     def _show_bookmark_panel_menu(self, point):
         item = self._bookmark_list.itemAt(point)
+        if item is not None and isinstance(item.data(Qt.ItemDataRole.UserRole), tuple):
+            branch = QMenu(self)
+            self._bm_branch_menu(branch, item.data(Qt.ItemDataRole.UserRole))
+            branch.exec(self._bookmark_list.viewport().mapToGlobal(point))
+            return
         menu = QMenu(self)
         new_act = QAction("New Group…", self)
         new_act.triggered.connect(partial(self._new_bookmark_group_dialog, []))

@@ -609,6 +609,29 @@ def _open_results_db(cache_dir: str) -> sqlite3.Connection:
         CREATE INDEX IF NOT EXISTS idx_bm_entries_group
         ON bookmark_entries (group_id)
     ''')
+    # Bookmarks that are not files (2026-12-10): a report row or a Unified Log
+    # record, each with its own copy of the values (a report's rowids change
+    # when it is run again), found again by content (app/bookmark_records.py).
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS bookmark_records (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            group_id      INTEGER NOT NULL REFERENCES bookmark_groups(id) ON DELETE CASCADE,
+            kind          TEXT    NOT NULL,
+            source        TEXT    NOT NULL,
+            source_label  TEXT,
+            record_time   REAL,
+            title         TEXT,
+            data          TEXT    NOT NULL,
+            locator       TEXT,
+            fingerprint   TEXT    NOT NULL,
+            bookmarked_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
+            UNIQUE(group_id, kind, source, fingerprint)
+        )
+    ''')
+    conn.execute('''
+        CREATE INDEX IF NOT EXISTS idx_bm_records_group
+        ON bookmark_records (group_id)
+    ''')
     # Migration: color added 2026-09-25, direct request ("make it clear
     # which images are bookmarked... colour for each bookmark [group]
     # that is set when the [group] is created") — a real case_dir can

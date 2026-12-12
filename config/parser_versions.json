@@ -773,9 +773,11 @@
       "version": 1
     },
     "ios:unified_log_app_launches": {
-      "changelog": {},
-      "hash": "7b0b1123d24b2859",
-      "version": 2
+      "changelog": {
+        "3": "Rows come from the App launches labels the shared scan sets from native/unified_log/rules/app_launches.json. Adds notification taps, the app a notification response launched, and the process that requested each open. Run Unified Logs \u2014 Selected Records again first."
+      },
+      "hash": "9ecfbfa45071ecc5",
+      "version": 3
     },
     "ios:unified_log_important": {
       "changelog": {

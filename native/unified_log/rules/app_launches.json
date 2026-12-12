@@ -1,0 +1,79 @@
+[
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "Allowing tap for icon view"}},
+    {"label": "App launches: Allowing tap for icon view"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "Launching application"}},
+    {"label": "App launches: Launching application"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "Received trusted open application request"}},
+    {"label": "App launches: Received trusted open application request"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": "com.apple.UserNotifications"},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "Launch application"}},
+    {"label": "App launches: UserNotifications launch application"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "Notification cell tap performing default action"}},
+    {"label": "App launches: Notification cell tap performing default action"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "notification cell executing default action"}},
+    {"label": "App launches: notification cell executing default action"}
+  ],
+  [
+    {"event_type": null},
+    {"process": null},
+    {"subsystem": null},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"contains_ascii": "eventLabel: OpenApplication("}},
+    {"label": "App launches: OpenApplication"}
+  ]
+]

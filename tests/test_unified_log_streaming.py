@@ -116,7 +116,11 @@ def test_parent_scan_retains_airdrop_rows_for_read_only_child(tmp_path, monkeypa
         yield {"message": inbound, "evidence": "Persist/example.tracev3",
                "process": "/usr/libexec/sharingd", "subsystem": "com.apple.sharing",
                "category": "AirDrop"}
+        yield {"message": launch, "evidence": "Persist/example.tracev3", "process": "SpringBoard",
+               "subsystem": "com.apple.SpringBoard", "category": "Workspace",
+               "labels": ["App launches: Received trusted open application request"]}
 
+    launch = 'Received trusted open application request for "com.apple.mobileslideshow" from <FBProcess>.'
     monkeypatch.setattr(unified_log_case, "iter_logarchive", decode)
     paths = {
         "_adapter": Adapter(), "_case_dir": tmp_path, "_zip_names": [trace],
@@ -131,7 +135,12 @@ def test_parent_scan_retains_airdrop_rows_for_read_only_child(tmp_path, monkeypa
                                                "data/db")
     assert unified_log_case._excluded_traces(tmp_path, capture, 21, 30) == ["Persist/example.tracev3"]
     assert unified_log_case._excluded_traces(tmp_path, capture, 20, 30) == []
-    assert [row["message"] for row in parent] == ["ordinary selected event", "AirDrop ID", inbound]
+    assert [row["message"] for row in parent] == ["ordinary selected event", "AirDrop ID", inbound, launch]
+    launches = unified_log_case.report_rows(paths, "app_launches")
+    assert [(row["observation"], row["app_bundle"]) for row in launches] == [
+        ("SpringBoard received an app open request", "com.apple.mobileslideshow"),
+    ]
+    assert unified_log_case.report_rows(paths, "link_opens") == []
     assert [(row["raw_message"], row["source_path"], row["rule_labels"]) for row in child] == [
         ("AirDrop ID", trace, "AirDrop identifier"),
         (inbound, trace, "Peer details recorded"),

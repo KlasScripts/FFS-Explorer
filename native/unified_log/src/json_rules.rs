@@ -86,6 +86,14 @@ pub struct RuleMatch<'a> {
 }
 
 impl Rules {
+    pub fn compile_all(files: &[&str]) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut rules = Vec::new();
+        for json in files {
+            rules.extend(serde_json::from_str::<Vec<serde_json::Value>>(json)?);
+        }
+        Self::compile(&serde_json::to_string(&rules)?)
+    }
+
     pub fn compile(json: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let mut entries = Vec::new();
         let mut literals = Vec::new();
@@ -419,5 +427,30 @@ mod lifecycle_tests {
             assert_eq!(fast.iter().filter_map(|result| result.stage).collect::<Vec<_>>(), stages);
             assert_eq!(fast.len(), labels);
         }
+    }
+
+    #[test]
+    fn shared_rules_label_app_launch_lines_for_their_report() {
+        let rules = Rules::compile_all(&crate::SHARED_RULES).unwrap();
+        let labels = |subsystem, message| {
+            let mut entry = record(message, ItemsData::None);
+            entry.subsystem = Some(subsystem);
+            rules.matches(&entry, false).into_iter().map(|result| result.label).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels("com.apple.UserNotificationsKit", "Notification cell tap performing default action for request 7A80-83A8"),
+            ["App launches: Notification cell tap performing default action"],
+        );
+        assert_eq!(
+            labels("com.apple.UserNotifications", "[com.apple.mobileslideshow] Launch application in foreground for notification response action com.apple.UNNotificationDefaultActionIdentifier"),
+            ["App launches: UserNotifications launch application"],
+        );
+        assert!(labels("com.apple.example", "Launch application in foreground").is_empty());
+        assert_eq!(
+            labels("com.apple.SpringBoard", "Executing request: <SBMainWorkspaceTransitionRequest: 0x1; eventLabel: OpenApplication(sceneID:com.apple.mobileslideshow-default)ForRequester(SpringBoard.98470)>"),
+            ["App launches: OpenApplication"],
+        );
+        assert_eq!(labels("com.apple.FrontBoard", "Sending action(s) in update: UIOpenURLAction"),
+                   ["URL opens: UIOpenURLAction"]);
     }
 }

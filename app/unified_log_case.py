@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 from airdrop_log_summary import airdrop_peer, summarize_airdrop
 from db_utils import open_unified_log_db
-from unified_log_activity import ACTIVITY_FILTERS, activity_fields
+from unified_log_activity import ACTIVITY_FILTERS, AIRDROP_LABEL_FILTER, activity_fields, airdrop_labels
 from unified_log_events import RESULT_TABLES, iter_logarchive, save_log_rows
 
 _TRACE_DIRS = {"HighVolume", "Persist", "Signpost", "Special"}
@@ -333,7 +333,9 @@ def report_rows(paths, rule):
                     ):
                         continue
             found = True
-            label_filter = """AND (labels IS NOT NULL OR (
+            label_filter = f"""AND ((labels IS NOT NULL AND EXISTS (
+                SELECT 1 FROM json_each(labels) WHERE 1{AIRDROP_LABEL_FILTER}
+            )) OR (
                 subsystem = 'com.apple.sharing' AND (
                     category LIKE 'AirDrop%' OR (category = 'Daemon' AND message LIKE 'Everyone mode expired%')
                 )
@@ -353,7 +355,7 @@ def report_rows(paths, rule):
                     "log_record_id": f"{capture}:{decoder_row}",
                 }
                 if airdrop:
-                    matched = json.loads(labels) if labels else []
+                    matched = airdrop_labels(json.loads(labels)) if labels else []
                     event = summarize_airdrop(process, subsystem, category, message, matched)
                     peer = airdrop_peer(process, subsystem, category, message)
                     if event is None and not matched and not peer:

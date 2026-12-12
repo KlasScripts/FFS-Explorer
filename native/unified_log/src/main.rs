@@ -30,6 +30,13 @@ const IMPORTANT_QUERY: &str = concat!(
     ")"
 );
 
+// Each focused report reads its own label prefix from the shared scan's labels.
+const SHARED_RULES: [&str; 3] = [
+    include_str!("../rules/airdrop.json"),
+    include_str!("../rules/app_launches.json"),
+    include_str!("../rules/url_opens.json"),
+];
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().collect();
     if !(3..=7).contains(&args.len()) {
@@ -53,7 +60,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let uses_sql = matches!(rule, "shared" | "important" | "important-exact");
     let uses_candidate = matches!(rule, "shared" | "important");
     let rules = match (rule, args.get(4)) {
-        ("airdrop", None) | ("shared", _) => Some(json_rules::Rules::compile(include_str!("../rules/airdrop.json"))?),
+        ("airdrop", None) => Some(json_rules::Rules::compile(include_str!("../rules/airdrop.json"))?),
+        ("shared", _) => Some(json_rules::Rules::compile_all(&SHARED_RULES)?),
         ("json" | "json-exact", Some(path)) => {
             Some(json_rules::Rules::compile(&std::fs::read_to_string(path)?)?)
         }

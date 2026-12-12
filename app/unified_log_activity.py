@@ -3,20 +3,30 @@
 import re
 
 
-# These clauses select candidates from the already materialised case database.
-# The report classifiers below decide what each record actually establishes.
-ACTIVITY_FILTERS = {
-    "app_launches": """AND (
-        message LIKE '%Allowing tap for icon view%'
-        OR message LIKE '%Launching application%'
-        OR message LIKE '%Received trusted open application request%'
-        OR (subsystem LIKE '%com.apple.UserNotifications%' AND message LIKE '%Launch application%')
-    )""",
-    "link_opens": """AND (
-        message LIKE '%UIOpenURLAction%' OR message LIKE '%openURLContexts%'
-        OR message LIKE '%no registered handler for URL scheme%'
-    )""",
+# The shared scan labels each record with the JSON rules in native/unified_log/rules/;
+# every focused report owns one label prefix there. The report classifiers below
+# decide what each labelled record actually establishes.
+LABEL_PREFIXES = {
+    "app_launches": "App launches: ",
+    "link_opens": "URL opens: ",
 }
+ACTIVITY_FILTERS = {
+    rule: f"""AND labels IS NOT NULL AND EXISTS (
+        SELECT 1 FROM json_each(labels) WHERE substr(value, 1, {len(prefix)}) = '{prefix}'
+    )"""
+    for rule, prefix in LABEL_PREFIXES.items()
+}
+
+
+def airdrop_labels(labels):
+    """The labels that came from airdrop.json, the only rules without a report prefix."""
+    return [label for label in labels
+            if not any(label.startswith(prefix) for prefix in LABEL_PREFIXES.values())]
+
+
+AIRDROP_LABEL_FILTER = "".join(
+    f" AND substr(value, 1, {len(prefix)}) != '{prefix}'" for prefix in LABEL_PREFIXES.values()
+)
 
 _SCENE_BUNDLE = re.compile(
     r"sceneID:([A-Za-z0-9_.-]+?)(?=-[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-"
@@ -24,9 +34,21 @@ _SCENE_BUNDLE = re.compile(
 )
 _ICON_TAP = re.compile(r"^Allowing tap for icon view '([A-Za-z0-9_.-]+)'")
 _ICON_LAUNCH = re.compile(
-    r"^Launching application ([A-Za-z0-9_.-]+) from icon \S+, location: (\S+)"
+    r"^Launching application ([A-Za-z0-9_.-]+) from icon (?:<[^>]*>|\S+), location: (\S+)"
 )
 _TRUSTED_OPEN = re.compile(r'^Received trusted open application request for "([A-Za-z0-9_.-]+)"')
+# "Can execute transition request" repeats the same request just before it runs.
+_OPEN_APPLICATION = re.compile(
+    r"^Executing request: <SBMainWorkspaceTransitionRequest: [^;]*; "
+    r"eventLabel: OpenApplication\(sceneID:[^)]*\)ForRequester\(([^)]*?)(?:\.(\d+))?\)"
+)
+_NOTIFICATION_CELL_TAP = re.compile(
+    r"^(?:Notification cell tap performing default action|notification cell executing default action)",
+    re.IGNORECASE,
+)
+_NOTIFICATION_LAUNCH = re.compile(
+    r"^\[([A-Za-z0-9_.-]+)\] Launch application in foreground for notification response action (\S+)"
+)
 _NO_HANDLER = re.compile(
     r"^ERROR: There is no registered handler for URL scheme ([A-Za-z][A-Za-z0-9+.-]*)\.?$"
 )
@@ -51,7 +73,16 @@ def _app_launch(row):
                         app_bundle=match[1], icon_location=match[2])
         if match := _TRUSTED_OPEN.match(message):
             return dict(observation="SpringBoard received an app open request", app_bundle=match[1])
+        if match := _OPEN_APPLICATION.match(message):
+            return dict(observation="SpringBoard executed an app open request",
+                        app_bundle=_scene_bundle(message), requester=match[1],
+                        requester_pid=int(match[2]) if match[2] else None)
+        if _NOTIFICATION_CELL_TAP.match(message):
+            return dict(observation="SpringBoard recorded a notification tap")
     if "com.apple.usernotifications" in (row["subsystem"] or "").lower() and "launch application" in message.lower():
+        if match := _NOTIFICATION_LAUNCH.match(message):
+            return dict(observation="App launched for a notification's response action", app_bundle=match[1],
+                        notification_action=match[2])
         return dict(observation="UserNotifications logged an application launch message")
     return None
 

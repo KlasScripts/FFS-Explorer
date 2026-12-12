@@ -124,6 +124,10 @@ SELECT *
         OR event_message LIKE '%Launching application%'
         OR event_message LIKE '%transition source:%'
         OR (event_message LIKE '%Launch application%' AND subsystem LIKE '%com.apple.UserNotifications%')
+        -- Not iLEAPP: the iOS 27.2 wording of the notification tap, and the workspace
+        -- request that names who asked for an app to open (rules/app_launches.json).
+        OR event_message LIKE '%Notification cell tap performing default action%'
+        OR event_message LIKE '%eventLabel: OpenApplication(%'
         OR event_message LIKE '%[Flashlight Controller]%'
         OR event_message LIKE '%<<<<AVFlashlight>>>>-%'
         -- AVFoundation's logging macro renders as '<<<< AVFlashlight >>>> -[AVFlashlight

@@ -17,7 +17,7 @@ with its own copy of the values); files are bookmark_entries.
 from contextlib import closing
 from datetime import datetime, timezone
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMenu,
     QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QTreeWidget,
@@ -84,6 +84,8 @@ class BookmarkTree(QTreeWidget):
         self.setExpandsOnDoubleClick(False)
         self.itemExpanded.connect(lambda _item: self.fit_height())
         self.itemCollapsed.connect(lambda _item: self.fit_height())
+        self._fit_h = 26
+        self.on_fit = None      # the window's: resize the panel to the new fit
 
     def addItem(self, item):
         self.addTopLevelItem(item)
@@ -106,8 +108,21 @@ class BookmarkTree(QTreeWidget):
         return count
 
     def fit_height(self):
+        """The height that fits its open rows (up to MAX_VISIBLE), as the
+        height it asks for, not a fixed one: a fixed height left a dragged
+        panel's extra room to its title and kept the panel from being
+        dragged down to the title alone (owner 2026-12-12)."""
         rows = min(max(self.visible_rows(), 1), self.MAX_VISIBLE)
-        self.setFixedHeight(self.sizeHintForRow(0) * rows + 4)
+        self._fit_h = self.sizeHintForRow(0) * rows + 4
+        self.updateGeometry()
+        if self.on_fit is not None:
+            self.on_fit()
+
+    def sizeHint(self):
+        return QSize(super().sizeHint().width(), self._fit_h)
+
+    def minimumSizeHint(self):
+        return QSize(super().minimumSizeHint().width(), 0)
 
 
 def _utc(seconds):

@@ -44,8 +44,8 @@ def test_header_row_is_short():
     from adapters.graykey import missing_ut_short
     full = os_coverage.warning("iOS", "18.0")
     assert full and len(full) > 200
-    assert os_coverage.short_warning("iOS", "18.0") == "⚠ iOS 18.0: evidence locations not checked"
-    assert os_coverage.short_warning("iOS", "") .startswith("⚠ iOS version unknown")
+    assert os_coverage.short_warning("iOS", "18.0") == "⚠ Locations not checked on iOS 18.0"
+    assert os_coverage.short_warning("iOS", "") == "⚠ Locations not checked: iOS version unknown"
     lo, _hi = os_coverage.CHECKED["iOS"]
     assert os_coverage.short_warning("iOS", f"{lo}.1") is None
     assert missing_ut_short(1234) == "⚠ 1,234 file(s) with no UT time" and missing_ut_short(0) is None

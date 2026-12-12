@@ -56,10 +56,10 @@ def warning(platform: str, version: str):
 
 
 def short_warning(platform: str, version: str):
-    """warning()'s few words for the header row, or None when it has none
-    (the full text is the tooltip and opens on a click)."""
+    """warning()'s few words for the foot of the Jump to menu, or None when
+    it has none (the full text is its tooltip and opens on a click)."""
     if warning(platform, version) is None:
         return None
     if _major(version) is None:
-        return f"⚠ {platform} version unknown: evidence locations not checked"
-    return f"⚠ {platform} {version}: evidence locations not checked"
+        return f"⚠ Locations not checked: {platform} version unknown"
+    return f"⚠ Locations not checked on {platform} {version}"

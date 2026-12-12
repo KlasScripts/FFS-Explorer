@@ -117,7 +117,7 @@ from ffs_metadata import (_build_folder_tree, _find_missing_plists,
                           SNAPSHOT_KEY as _SNAPSHOT_KEY,
                           SNAPSHOT_VERSION as _SNAPSHOT_VERSION)
 from datetime import datetime, timedelta, timezone
-from PySide6.QtWidgets import (QApplication, QMainWindow, QLayout, QTreeView, QTableView, QVBoxLayout,
+from PySide6.QtWidgets import (QApplication, QMainWindow, QLayout, QWidgetAction, QTreeView, QTableView, QVBoxLayout,
                               QHBoxLayout, QGridLayout, QWidget, QHeaderView, QPushButton,
                               QFileDialog, QProgressBar, QMenu, QDialog,
                               QComboBox, QSplitter, QStatusBar, QFrame,
@@ -8495,6 +8495,45 @@ class _LabelsNeverWiden(QObject):
         return False
 
 
+class _TreeRowSpacing(QStyledItemDelegate):
+    """Folder tree rows a little taller than the text: they were close
+    together (owner 2026-12-11). Every row the same height, so the tree's
+    setUniformRowHeights still holds."""
+    EXTRA = 6
+
+    def sizeHint(self, option, index):
+        size = super().sizeHint(option, index)
+        size.setHeight(size.height() + self.EXTRA)
+        return size
+
+
+class _CaseLockOverlay(QLabel):
+    """The note over the window while a case is opened (_set_case_lock):
+    covers the central area and follows its size."""
+
+    def __init__(self, host: QWidget):
+        super().__init__(host)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setWordWrap(True)
+        # an explicit colour: the host is disabled, and a disabled label
+        # would otherwise be drawn greyed out
+        self.setStyleSheet("background: rgba(128, 128, 128, 90); color: #1a1a1a; "
+                           "font-size: 17px; font-weight: bold;")
+        host.installEventFilter(self)
+        self.hide()
+
+    def eventFilter(self, obj, event):
+        if obj is self.parentWidget() and event.type() == QEvent.Type.Resize:
+            self.setGeometry(obj.rect())
+        return False
+
+    def show_over(self, text: str) -> None:
+        self.setText(text)
+        self.setGeometry(self.parentWidget().rect())
+        self.raise_()
+        self.show()
+
+
 class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearchMixin, BookmarkViewMixin, ArtifactViewerMixin, TimelineViewerMixin, SqliteViewerMixin, SegbViewerMixin, LevelDbViewerMixin, TimestampDisplayMixin):  # type: ignore[reportIncompatibleMethodOverride]
     # The files ticked on their own, always a selection_state.FileSelection
     # (whatever is assigned): it keeps each folder's count of ticked files,
@@ -8928,6 +8967,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # rows to a folder with tens of thousands of children triggers
         # multi-hundred-ms relayouts on the main thread.
         self.tree_view.setUniformRowHeights(True)
+        self._tree_row_spacing = _TreeRowSpacing(self.tree_view)
+        self.tree_view.setItemDelegate(self._tree_row_spacing)
         self.tree_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree_view.setAutoScroll(False)  # Prevent auto-scroll to selection
         self.tree_view.customContextMenuRequested.connect(self.show_tree_context_menu)
@@ -9017,6 +9058,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         _bm_hdr.setStyleSheet(
             "font-size: 11px; font-weight: bold; padding: 2px 4px;"
             " background: palette(mid); border-top: 1px solid palette(dark);")
+        _bm_hdr.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         _bm_layout.addWidget(_bm_hdr)
         # A tree since 2026-12-10: group > Searches / Artifacts > report / Files
         # (app/bookmark_tree.py); it also takes the list calls below.
@@ -9027,11 +9069,21 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             Qt.ContextMenuPolicy.CustomContextMenu)
         self._bookmark_list.customContextMenuRequested.connect(
             self._show_bookmark_panel_menu)
-        _bm_layout.addWidget(self._bookmark_list)
+        # The list takes the panel's room: dragged taller it shows more rows,
+        # dragged down it gives way until only the title is left, which
+        # stays (not collapsible), leaving the Folder Tree the rest.
+        self._bookmark_list.setMinimumHeight(0)
+        _bm_layout.addWidget(self._bookmark_list, 1)
         self.left_splitter.addWidget(self._bookmark_panel)
         self.left_splitter.setStretchFactor(0, 1)   # tree takes all extra space
         self.left_splitter.setStretchFactor(1, 0)   # bookmark panel stays compact
-        self.left_splitter.setCollapsible(1, True)
+        self.left_splitter.setCollapsible(1, False)
+        # Fitted to its rows until the examiner drags the divider; their
+        # size is then kept (a refresh re-fitted it before).
+        self._bm_panel_user_sized = False
+        self.left_splitter.splitterMoved.connect(
+            lambda *_: setattr(self, '_bm_panel_user_sized', True))
+        self._bookmark_list.on_fit = lambda: QTimer.singleShot(0, self._fit_bookmark_panel_size)
 
         left_layout.addWidget(self.left_splitter)
         self.splitter.addWidget(left_panel)
@@ -9809,6 +9861,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         lay.setContentsMargins(0, 0, 4, 0)
         self._job_label = QLabel()
         self._job_label.setStyleSheet("font-weight: bold; color: #e07b00;")
+        # against the bar, however wide the status bar makes the slot
+        self._job_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._job_bar = QProgressBar()
         self._job_bar.setFixedWidth(180)
         self._job_bar.setTextVisible(False)
@@ -9849,7 +9903,44 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         m, s = divmod(int(round(secs)), 60)
         return f"{m} min {s:02d} s"
 
+    def _set_case_lock(self, locked: bool) -> None:
+        """Everything in the window but the status bar greyed out while a
+        case is opened, new or reopened, so nothing is clicked on a case
+        that is half there (owner request 2026-12-11). Locked by
+        _case_open_begin; unlocked by _after_case_ready (reopen: when every
+        case-open job is done; new case: when Process Case has closed and
+        its jobs are done) or _case_open_end on a failed open. Dialogs are
+        their own windows and still work."""
+        self._case_locked = locked
+        central = self.centralWidget()
+        if central is None:
+            return
+        overlay = getattr(self, '_case_lock_overlay', None)
+        if overlay is None:
+            overlay = self._case_lock_overlay = _CaseLockOverlay(central)
+        central.setEnabled(not locked)
+        self.menuBar().setEnabled(not locked)
+        if locked:
+            overlay.show_over("Opening case — please wait until it has fully loaded.\n"
+                              "Progress is shown in the status bar below.")
+        else:
+            overlay.hide()
+
+    def _unlock_case_when_idle(self, gen: int) -> None:
+        """Unlock once every case-open job and the load worker are done
+        (Process Case can start more), for the case-open *gen*."""
+        if gen != getattr(self, '_case_open_gen', 0) or not getattr(self, '_case_locked', False):
+            return
+        if (self._load_jobs_running() or not getattr(self, '_worker_done', True)
+                or getattr(self, '_process_dialog_waits', 0)     # Process Case still to open
+                or not getattr(self, '_tree_done', True)
+                or QApplication.activeModalWidget() is not None):
+            QTimer.singleShot(200, lambda: self._unlock_case_when_idle(gen))
+            return
+        self._set_case_lock(False)
+
     def _case_open_begin(self) -> None:
+        self._set_case_lock(True)
         self._case_open_gen = getattr(self, '_case_open_gen', 0) + 1
         self._case_opening = True
         self._case_open_stage = ""
@@ -9858,20 +9949,15 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._case_open_tick()
         self._job_clock.start()
 
-    def _case_open_stage_text(self, msg: str) -> None:
-        if self._case_opening:
-            self._case_open_stage = msg if len(msg) <= 70 else msg[:69] + "…"
-            self._case_open_tick()
-
     def _case_open_tick(self) -> None:
         if not self._case_opening:
             self._job_clock.stop()
             return
         secs = int(time.monotonic() - getattr(self, '_load_start', time.monotonic()))
-        text = f"Opening case…  {secs // 60}:{secs % 60:02d}"
-        if self._case_open_stage:
-            text += f"  ·  {self._case_open_stage}"
-        self._job_slot_show(text)
+        # The count-up only: what the open is doing is the status text on
+        # the left (the worker's status_update), which this used to repeat
+        # word for word (owner 2026-12-11).
+        self._job_slot_show(f"Opening case…  {secs // 60}:{secs % 60:02d}")
 
     def _case_open_end(self, opened: bool) -> None:
         """The load bar's end (_maybe_hide_load_progress): tree shown and
@@ -9884,8 +9970,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         running = self._load_jobs_running() if opened else []
         if running:
             gen = self._case_open_gen
-            self._case_open_stage = "finishing: " + ", ".join(running)
-            self._case_open_tick()
+            stage = "Finishing: " + ", ".join(running) + "…"
+            if stage != self._case_open_stage:       # not every 200 ms
+                self._case_open_stage = stage
+                self.status_bar.showMessage(stage)
 
             def again():
                 if self._case_open_gen == gen:     # not a newer case's open
@@ -9902,6 +9990,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 text += f"  (folder tree at {self._duration_text(tree)})"
         else:
             text = f"Case open stopped after {self._duration_text(secs)}"
+            self._set_case_lock(False)      # no _after_case_ready follows
         self._job_result = text
         self._job_slot_idle()
         self._log(text)
@@ -12595,7 +12684,27 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 sub = menu.addMenu(evidence_shortcuts.user_menu_title(u, labels.get(u)))
                 sub.setToolTipsVisible(True)
                 self._build_jump_menu(sub, evidence_shortcuts.android_shortcuts(user=u))
+        self._add_coverage_to_jump_menu(menu)
         menu.exec(self.jump_btn.mapToGlobal(self.jump_btn.rect().bottomLeft()))
+
+    def _add_coverage_to_jump_menu(self, menu) -> None:
+        """The OS-coverage warning as the menu's last line, short and red,
+        so the menu stays narrow; the full text on hover and on a click."""
+        warn = getattr(self, '_os_coverage_menu', None)
+        if not warn:
+            return
+        import html
+        short, full = warn
+        label = QLabel(f'<a href="detail" style="color: {ERROR_COLOR}; '
+                       f'text-decoration: none;">{html.escape(short)}</a>')
+        label.setStyleSheet("font-weight: bold; padding: 4px 12px;")
+        label.setToolTip(full)
+        label.linkActivated.connect(
+            lambda _l: (menu.close(), QMessageBox.information(self, "Evidence locations", full)))
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(label)
+        menu.addSeparator()
+        menu.addAction(action)
 
     def _adapt_shortcut_path(self, path: str) -> str:
         """Prefix shortcut paths for iOS GrayKey, where every ui_path starts
@@ -12633,7 +12742,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             if item is None:
                 menu.addSeparator()
             elif isinstance(item[1], list):
-                submenu = menu.addMenu(item[0])
+                # "&&": a lone & is a shortcut marker in menu text and was
+                # not shown ("Browsing & Web" read "Browsing Web")
+                submenu = menu.addMenu(item[0].replace("&", "&&"))
                 submenu.setToolTipsVisible(True)
                 self._build_jump_menu(submenu, item[1])
             else:
@@ -12641,7 +12752,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 # move between OS versions, evidence_shortcuts.py). None
                 # found: say so, rather than silently opening the nearest
                 # folder that does exist.
-                name = item[0]
+                name = item[0].replace("&", "&&")
                 cands = evidence_shortcuts.candidates_of(item)
                 target = evidence_shortcuts.resolve(
                     cands, self.folder_map, getattr(self, 'full_metadata', None) or {},
@@ -13184,7 +13295,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # process case").
         self.worker = ZipMetadataWorker(zip_path, case_dir=self._case_dir)
         self.worker.status_update.connect(self.status_bar.showMessage)
-        self.worker.status_update.connect(self._case_open_stage_text)
         self.worker.metadata_ready.connect(self.on_metadata_ready)
         self.worker.archive_mismatch.connect(
             lambda msg: QMessageBox.critical(self, "Archive Mismatch", msg))
@@ -13495,11 +13605,17 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             timing.rename('open_case', 'open_case (new case)'
                           if getattr(self, '_new_case_first_load', False) else 'open_case (reopen)')
             timing.close()
+        gen = getattr(self, '_case_open_gen', 0)
         if getattr(self, '_new_case_first_load', False):
             self._new_case_first_load = False
+            # still locked while Process Case runs (it is modal) and while
+            # the jobs it starts finish
             self._open_process_dialog_for_new_case()
-        elif getattr(self, '_system_notice_pending', False):
-            self._show_system_check_dialog()
+            self._unlock_case_when_idle(gen)
+        else:
+            self._set_case_lock(False)
+            if getattr(self, '_system_notice_pending', False):
+                self._show_system_check_dialog()
 
     def _start_header_tier_count(self, with_tier3: bool | None = None):
         """Count each header-scan tier's files once per case, on the
@@ -15730,7 +15846,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
     def _fit_bookmark_panel_size(self):
         """Shrink the left splitter's bookmark panel to exactly fit its content."""
         total_h = self.left_splitter.height()
-        if total_h <= 0:
+        if total_h <= 0 or getattr(self, '_bm_panel_user_sized', False):
             return
         panel_h = self._bookmark_panel.sizeHint().height()
         self.left_splitter.setSizes([max(50, total_h - panel_h), panel_h])
@@ -18566,16 +18682,17 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             except Exception:
                 fields = []
         platform = 'Android' if self._is_android_archive() else 'iOS'
-        text = os_coverage.warning(platform, os_coverage.version_of(fields, platform))
-        missing = _gk_missing_ut_warning(self._missing_ut_count())
-        if missing:
-            text = f"{missing}\n{text}" if text else missing
-        self._os_coverage_shown = text
         version = os_coverage.version_of(fields, platform)
-        shorts = [x for x in (_gk_missing_ut_short(self._missing_ut_count()),
-                              os_coverage.short_warning(platform, version)) if x]
-        if text:
-            self._set_header_banner(banner, "   ".join(shorts) or text.split(".")[0], text, "#e07b00")
+        coverage = os_coverage.warning(platform, version)
+        # The locations warning is the last line of Jump to ▾, in red
+        # (_show_jump_menu): it is about those locations (owner 2026-12-12).
+        self._os_coverage_menu = ((os_coverage.short_warning(platform, version), coverage)
+                                  if coverage else None)
+        missing = _gk_missing_ut_warning(self._missing_ut_count())
+        self._os_coverage_shown = "\n".join(x for x in (missing, coverage) if x) or None
+        if missing:
+            self._set_header_banner(banner, _gk_missing_ut_short(self._missing_ut_count()),
+                                    missing, "#e07b00")
         else:
             banner.setVisible(False)
             self._refresh_banner_seps()

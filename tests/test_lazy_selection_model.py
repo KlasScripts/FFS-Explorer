@@ -316,9 +316,9 @@ def test_case_open_time_stays_in_the_status_bar():
     try:
         window._load_start = m.time.monotonic() - 75
         window._case_open_begin()
-        window._case_open_stage_text('Reading the central directory…')
-        assert window._job_label.text().startswith('Opening case…  1:15')
-        assert 'Reading the central directory' in window._job_label.text()
+        window.status_bar.showMessage('Reading the central directory…')
+        # the count-up alone: the stage is the status text, not repeated
+        assert window._job_label.text() == 'Opening case…  1:15'
         window._case_open_tree_s = 12.3
         window.status_bar.showMessage('something else')        # no longer replaces it
         window._case_open_end(opened=True)
@@ -343,7 +343,8 @@ def test_case_open_time_stays_in_the_status_bar():
         window._case_open_begin()
         window._track_load_job('header-scan counts', job)
         window._case_open_end(opened=True)
-        assert window._case_opening and 'finishing: header-scan counts' in window._job_label.text()
+        assert window._case_opening and window._job_label.text().startswith('Opening case…')
+        assert 'Finishing: header-scan counts' in window.status_bar.currentMessage()
         window._set_file_model(m.FileTableModel(HEADERS))     # a folder click meanwhile
         job.finished = True
         _drain(app, lambda: not window._case_opening, 10)

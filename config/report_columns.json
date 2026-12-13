@@ -126,6 +126,34 @@
         "recovered",
         "source_table"
       ]
+    },
+    "airdrop_files": {
+      "column_order": [
+        "timestamp",
+        "source",
+        "message",
+        "rule_labels",
+        "direction",
+        "evidence",
+        "asset_uuid",
+        "imported_at",
+        "source_path",
+        "original_filename",
+        "library_filename",
+        "media_path",
+        "archive_entry",
+        "segb_timestamp",
+        "offset",
+        "stream",
+        "process",
+        "pid",
+        "subsystem",
+        "category",
+        "trace_file",
+        "raw_message",
+        "matched_rule_labels",
+        "event_stages"
+      ]
     }
   }
 }

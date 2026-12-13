@@ -38,6 +38,10 @@ def test_launcher_passes_term_and_reads_summary(tmp_path):
         "print(json.dumps({'search': {'decoded_files': 2, 'trace_files': 9}}), file=sys.stderr)\n",
         encoding="utf-8")
     helper.chmod(helper.stat().st_mode | stat.S_IEXEC)
+    if os.name == "nt":
+        # Windows can't start a "#!" script: a .cmd runs it with this Python.
+        script, helper = helper, tmp_path / "fake-helper.cmd"
+        helper.write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8")
     lines = []
     rows = list(iter_logarchive(helper, tmp_path, workers=3, rule="search",
                                 arguments=["Bob’s iPhone", "exact"], on_stderr=lines.append))

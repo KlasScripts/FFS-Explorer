@@ -198,11 +198,31 @@ def _shape(rows, ncols) -> list | None:
     rows = list(rows)
     if len(rows) < MIN_SHAPE_ROWS:
         return None
-    out = [set() for _ in range(ncols)]
-    for r in rows:
-        for i, v in enumerate(r[:ncols]):
-            out[i].add(_kind(v))
+    # Each column's distinct Python types, read in C (map/itemgetter), then
+    # each type's kind by _kind's own rules: the same sets as calling _kind
+    # on every value (2026-12-13: that was 8.8 of 25 s on a 2.2-million-row
+    # database), without a Python step per value.
+    from operator import itemgetter
+    shortest = min(map(len, rows))
+    out = []
+    for i in range(ncols):
+        if i < shortest:
+            types = set(map(type, map(itemgetter(i), rows)))
+        else:                       # some rows end before this column
+            types = {type(r[i]) for r in rows if i < len(r)}
+        out.append({_type_kind(t) for t in types})
     return out
+
+
+def _type_kind(t) -> str:
+    """_kind for a value of type *t* (isinstance's rules: a bool is an int)."""
+    if t is type(None):
+        return 'null'
+    if issubclass(t, (int, float)):
+        return 'num'
+    if issubclass(t, str):
+        return 'text'
+    return 'blob'
 
 
 def _affinity(decl: str) -> str:
@@ -670,7 +690,22 @@ class FileRecovery:
         skipped = {'live_copy': 0, 'implausible_text': 0, 'ambiguous_rebuild': 0,
                    'wrong_shape': 0, 'not_own_pattern': 0, 'other_table': 0}
         other_names: set = set()
-        shape = _shape(list(live.values()) + list(before.values()), ncols)
+        # The table's value kinds and "odd value" columns, learned from every
+        # live row: worked out the first time they are needed, not up front
+        # (2026-12-13: on a 97 MB telemetry database the "odd value" pass over
+        # its 2.2 million live values was 10 of the sweep's 66 s and is often
+        # never needed; the kinds are needed by the rebuild step's memo key).
+        _learned = {}
+
+        def learned(key):
+            if key not in _learned:
+                rows = list(live.values()) + list(before.values())
+                if key == 'shape':
+                    _learned[key] = _shape(rows, ncols)
+                else:
+                    _learned[key] = [any(odd(r[i]) for r in rows if i < len(r))
+                                     for i in range(ncols)]
+            return _learned[key]
         # This table's own record pattern, learned from its live rows. Used
         # for records found where the page's table is not proven (A-95).
         free_sig = None
@@ -713,12 +748,10 @@ class FileRecovery:
                 a = abs(v)
                 return a != a or a == float('inf') or (a != 0 and (a < 1e-30 or a > 1e30))
             return False
-        live_odd = [any(odd(r[i]) for r in list(live.values()) + list(before.values())
-                        if i < len(r)) for i in range(ncols)]
 
         def shape_ok(values):
             for i, v in enumerate(values):
-                if i != id_idx and i < ncols and odd(v) and not live_odd[i]:
+                if i != id_idx and i < ncols and odd(v) and not learned('odd')[i]:
                     skipped['wrong_shape'] += 1
                     return False
             return _shape_ok(values)
@@ -729,6 +762,7 @@ class FileRecovery:
             hold there: random bytes that happened to decode, not a record of
             this table (corpus test 2026-11-17: every false record failed
             this). The id column is not checked (the rowid stands in)."""
+            shape = learned('shape')
             if shape is None:
                 return True
             for i, v in enumerate(values):
@@ -776,8 +810,9 @@ class FileRecovery:
             for i, v in enumerate(values):
                 if isinstance(v, str) and not sc._text_plausible(v):
                     return False
-                if i != id_idx and i < ncols and odd(v) and not live_odd[i]:
+                if i != id_idx and i < ncols and odd(v) and not learned('odd')[i]:
                     return False
+                shape = learned('shape')
                 if shape is not None and i != id_idx and i < len(shape) and _kind(v) not in shape[i]:
                     return False
             return True
@@ -839,15 +874,24 @@ class FileRecovery:
 
         # checkpoint view vs committed: deleted or changed since the checkpoint
         if t.before is not None:
+            # where each changed row sits in the main file: only the rows
+            # that differ are looked up, and the pages are decoded only until
+            # every one is found (the first copy in page order, as before).
+            # Decoding every live page for this (2026-12-13) was 30 of the
+            # sweep's 66 s on a 97 MB database whose rows had not changed.
+            changed = [(rowid, v) for rowid, v in t.before.items() if live.get(rowid) != v]
             where = {}
-            for _s, pno, image in self._leaf_images(leaves):
-                if _s != 'main':
-                    continue
-                for c in self._cells(pno, image):
-                    where.setdefault(c['rowid'], c)
-            for rowid, v in t.before.items():
-                if live.get(rowid) == v:
-                    continue
+            wanted = {rowid for rowid, _v in changed}
+            if wanted:
+                for _s, pno, image in self._leaf_images(leaves):
+                    if _s != 'main':
+                        continue
+                    for c in self._cells(pno, image):
+                        if c['rowid'] in wanted and c['rowid'] not in where:
+                            where[c['rowid']] = c
+                    if len(where) == len(wanted):
+                        break
+            for rowid, v in changed:
                 c = where.get(rowid)
                 method = 'checkpoint_deleted' if rowid not in live else 'checkpoint_older'
                 seen.add((rowid, tuple(v)))
@@ -1115,7 +1159,7 @@ class FileRecovery:
             # overwritten headers: rebuilt from the live-row pattern when it
             # fixes the lost type, else from the declared column types
             for m in guarded(self._rebuilt_matches, pno, image, sig, ncols, skipped, plausible,
-                             repr(shape), rebuild_template):
+                             repr(learned('shape')), rebuild_template):
                 keep_pattern('header_rebuilt', m['values'], len(m['values']), m['truncated'],
                              file, base + m['cell_offset'], m['length'], pno, m['cell_offset'],
                              unfinished(source, pno), m.get('types'))

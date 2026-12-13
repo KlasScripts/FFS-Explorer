@@ -617,3 +617,60 @@ def test_likely_viewer_flat_picture_not_matched(tmp_path):
     paths["_zip_names"] = list(store)
     paths["_read_zip_bytes"] = store.get
     assert _likely(paths) == []
+
+
+def test_link_on_workers_equals_one_pass(monkeypatch):
+    """Speed-up of 2026-12-13: link() hashes on worker processes when there
+    is a lot to try; hits are replayed in file order, so the result (which
+    file wins a name, kind, size) is the same as one pass here."""
+    import files_by_google_glide as glide
+
+    files, entries = [], {}
+    for i in range(40):
+        uri = f"content://media/external/file/{i}"
+        f = {"uri": uri, "size": 1000 + i, "modified_ms": 1700000000000 + i,
+             "path": f"/storage/emulated/0/DCIM/{i}.jpg", "opened": i % 7 == 0}
+        files.append(f)
+        slash = f"{f['size']}/{f['modified_ms']}".encode()
+        if i % 3 == 0:
+            entries[_glide_name(b"", uri, (640, 640), b"")] = {"size": (640, 480)}
+        if i % 5 == 0:
+            entries[_glide_name(slash, uri, (345, 345), glide.CENTER_CROP)] = {"size": (345, 345)}
+        if i % 7 == 0:
+            entries[_glide_name(slash, uri, (1080, 1500 + i), glide.FIT_CENTER)] = {"size": (1080, 900)}
+    files.append(dict(files[3]))            # the same file twice: the first one wins
+    entries["b" * 64] = {"size": (1080, 2400)}   # never matches
+    entries["NOT-HEX"] = {"size": None}
+
+    monkeypatch.setattr(glide, "_PARALLEL_MIN_TRIES", 10 ** 12)
+    one = glide.link(entries, files)
+    monkeypatch.setattr(glide, "_PARALLEL_MIN_TRIES", 1)
+    import process_stages
+    monkeypatch.setattr(process_stages, "CPU_PROCESSES", 3)
+    split = glide.link(entries, files)
+    assert list(split.items()) == list(one.items())
+    assert len(one) == 14 + 8 + 6
+    assert all(f is files[3] for k, f, _d in one.values() if f["uri"].endswith("/3"))
+
+
+def test_files_reports_link_once_per_run(tmp_path, monkeypatch):
+    """The run's three Files reports share one link (paths['_run_shared'])."""
+    import files_by_google_glide as glide
+
+    calls = []
+    real = glide.read_cache
+    monkeypatch.setattr(glide, "read_cache", lambda *a: calls.append(1) or real(*a))
+    shared, out = {}, {}
+    for name in ("files_by_google_thumbs", "files_by_google_viewer_thumbs",
+                 "files_by_google_likely_viewer"):
+        (tmp_path / name).mkdir()
+        paths, keys = _glide_archive(tmp_path / name)
+        paths["_run_shared"] = shared
+        out[name] = _parser(name).run(paths)
+    assert len(calls) == 1
+    alone = {}
+    for name in out:
+        (tmp_path / (name + "_alone")).mkdir()
+        paths, _k = _glide_archive(tmp_path / (name + "_alone"))
+        alone[name] = _parser(name).run(paths)
+    assert out == alone

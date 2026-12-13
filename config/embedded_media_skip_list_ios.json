@@ -1,6 +1,6 @@
 {
-  "_note": "Databases/plists confirmed not worth scanning for embedded media, on this ONE platform -- hand-maintained via the Process Case dialog's own 'View/Edit List' button, or a file's right-click menu. See embedded_media_skip_list.py.",
-  "version": 1,
+  "_note": "Databases/plists confirmed not worth scanning for embedded media, on this ONE platform -- hand-maintained via the Process Case dialog's own 'View/Edit List' button, or a file's right-click menu. Each entry's 'details' say why it is skipped and what it was checked against (shown in View/Edit List). See embedded_media_skip_list.py.",
+  "version": 2,
   "platform": "ios",
   "entries": [
     "/.tipkit/tips-store.db",
@@ -36,10 +36,158 @@
     "jp.naver.line/Library/Application Support/PrivateStore/P_*/AutoSuggest/ntags.db",
     "mobile/Library/Caches/GeoServices/ReqCount.db",
     "mobile/Library/Caches/com.apple.geod/GEOConfigStore.db",
-    "mobile/Library/Caches/com.apple.geod/MapTiles/MapTiles.sqlitedb",
     "mobile/Library/Caches/com.apple.geod/Vault/GEOConfigStore.db",
-    "mobile/Library/Caches/com.apple.geod/Vault/MapTiles/MapTiles.sqlitedb",
     "mobile/Library/Health/ontology/HealthOntology.db",
     "wireless/Library/Databases/CellularUsage.db"
-  ]
+  ],
+  "details": {
+    "/.tipkit/tips-store.db": {
+      "why": "Apple's Tips feature: which tips to show and when (tip, rule, event and donation tables). App bookkeeping, not the user's content.",
+      "checked": "iOS 17, iOS 18: 40 files, 38,604 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "/.tips/tips-store.db": {
+      "why": "Apple's Tips feature (older format): which tips to show and when. App bookkeeping, not the user's content.",
+      "checked": "iOS 16.5, iOS 17: 7 files, 43 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "AlexisBarreyat.BeReal/Library/Caches/.inmobi_10.7.2/database/inMobi.sqlite": {
+      "why": "InMobi advertising SDK cache inside BeReal (empty on the test image).",
+      "checked": "iOS 17: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "AlexisBarreyat.BeReal/Library/Caches/com.bytedance.pagadsdk.root/tracker.sqlite": {
+      "why": "Pangle (ByteDance) advertising SDK tracker inside BeReal (tracker tables, empty on the test image).",
+      "checked": "iOS 17: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "AlexisBarreyat.BeReal/Library/Caches/mvsdk.db": {
+      "why": "Mintegral advertising SDK cache inside BeReal (ad campaigns, frames, video cache index).",
+      "checked": "iOS 17: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "GMSCacheStorage-Objects/Objects.sqlite": {
+      "why": "Google Maps SDK object cache inside an app (on the test images, LINE): cached objects for an embedded map.",
+      "checked": "iOS 16.5, iOS 17: 5 files, 921 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "GMSCacheStorage-Tiles/Tiles.sqlite": {
+      "why": "Google Maps SDK tile cache inside an app (on the test images, LINE): tile blobs for an embedded map.",
+      "checked": "iOS 16.5, iOS 17: 3 files, 5,620 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "GMSSqliteCacheStorage-Shared/map_cache.db": {
+      "why": "Google Maps SDK shared map cache inside an app (empty on the test image).",
+      "checked": "iOS 17: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "Google/FirebaseMessaging/rmq2.sqlite": {
+      "why": "Firebase Cloud Messaging queue (push-message bookkeeping ids), the same SDK in many apps. No blob values.",
+      "checked": "iOS 16.5, iOS 17, iOS 18: 10 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "Keychains/Analytics/signin_metrics.db": {
+      "why": "Apple keychain/sign-in analytics counters.",
+      "checked": "iOS 16.5, iOS 17: 2 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "Keychains/Analytics/sos_analytics.db": {
+      "why": "Apple keychain sync (SOS) analytics: success and failure counters.",
+      "checked": "iOS 16.5, iOS 17, iOS 18: 3 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "Library/Application Support/gad/gad_db": {
+      "why": "Google Mobile Ads SDK database inside an app (two small tables).",
+      "checked": "iOS 17: 6 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "Library/Pitaya/FE/*/DB/feature_engineering.db": {
+      "why": "ByteDance Pitaya feature-engineering database inside TikTok/ByteDance apps (empty on the test images).",
+      "checked": "iOS 16.5, iOS 17, iOS 18: 6 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "Library/com.amplitude.database": {
+      "why": "Amplitude analytics SDK event queue inside an app: usage events sent to the developer. No blob values.",
+      "checked": "iOS 17: 7 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.apalonapps.radarfree/Library/Heimdallr/heimdallr.db": {
+      "why": "Heimdallr (ByteDance) performance monitor inside a weather radar app (empty on the test image).",
+      "checked": "iOS 16.5: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.apple.HomeKit.HMCache/EventRouterLastEventStoreCache": {
+      "why": "HomeKit event router cache: last-event bookkeeping for Home accessories. No blob values.",
+      "checked": "iOS 17: 9 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.fboweb.MyRadar/Library/Caches/.inmobi_10.0.7/database/inMobi.sqlite": {
+      "why": "InMobi advertising SDK cache inside MyRadar.",
+      "checked": "iOS 16.5: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.gameloft.despicableme2/Library/Caches/mvsdk.db": {
+      "why": "Mintegral advertising SDK cache inside a game.",
+      "checked": "iOS 18: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.google.Maps/Documents/ast_cclcontent_v1.db": {
+      "why": "Google Maps content-cache table (CCLContent), empty on the test images.",
+      "checked": "iOS 16.5, iOS 17: 2 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.google.Maps/Library/Application Support/OfflineData/RegionDatabase/offline.db": {
+      "why": "Google Maps offline-region database: downloaded map regions and their resources.",
+      "checked": "iOS 16.5, iOS 17: 2 files, 1,921 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.toyopagroup.picaboo/Documents/gallery_data_object/*/scdb-27.sqlite3.mom": {
+      "why": "A Snapchat file in its gallery data folder (scdb-27.sqlite3.mom); a database with no tables on the test image.",
+      "checked": "iOS 17: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.waze.iphone/Documents/ast_cclcontent_v1.db": {
+      "why": "Waze content-cache table (CCLContent), empty on the test images.",
+      "checked": "iOS 16.5, iOS 17: 2 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.waze.iphone/Library/Caches/maps/tiles_nt.db": {
+      "why": "Waze map tile cache: one table of map tiles (tiles_table).",
+      "checked": "iOS 16.5, iOS 17: 2 files, 23,521 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.waze.iphone/Library/Caches/tts/tts.db": {
+      "why": "Waze voice-guidance (text-to-speech) cache index. No blob values.",
+      "checked": "iOS 16.5, iOS 17: 2 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.zhiliaoapp.musically/Documents/applog.tttracker/tttracker_custom_event.sqlite": {
+      "why": "TikTok analytics event queue (custom events sent to TikTok). No blob values.",
+      "checked": "iOS 16.5, iOS 17, iOS 18: 3 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.zhiliaoapp.musically/Library/Heimdallr/heimdallr.db": {
+      "why": "TikTok's Heimdallr performance monitor: battery, CPU, memory, disk and network records. No blob values.",
+      "checked": "iOS 16.5, iOS 17, iOS 18: 3 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.zhiliaoapp.musically/Library/tracker.sqlite": {
+      "why": "TikTok analytics tracker queue. No blob values.",
+      "checked": "iOS 16.5, iOS 17, iOS 18: 3 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.zhiliaoapp.musically/Library/tracker_v3.sqlite": {
+      "why": "TikTok analytics tracker queue (v3). No blob values.",
+      "checked": "iOS 16.5, iOS 17, iOS 18: 3 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "containers/Shared/SystemGroup/*/Library/BatteryLife/*.PLSQL": {
+      "why": "iOS PowerLog (battery and power telemetry). Useful for app usage and device state, but it holds no pictures; skipped only by the picture search, everything else still reads it.",
+      "checked": "iOS 17: 1 file, 3,850 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "containers/Shared/SystemGroup/*/Library/PerfPowerTelemetry/ExtendedPersistence/CurrentLog.EPSQL": {
+      "why": "iOS battery and performance telemetry (battery health, charging). Skipped only by the picture search.",
+      "checked": "iOS 17: 1 file, 65 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "jp.naver.line/Library/Application Support/PrivateStore/P_*/AutoSuggest/ntags.db": {
+      "why": "LINE sticker auto-suggest index: keywords mapped to sticker ids (685,924 rows of text). The user's chats and stickers are elsewhere. No blob values.",
+      "checked": "iOS 17: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "mobile/Library/Caches/GeoServices/ReqCount.db": {
+      "why": "Apple Maps request counters and proactive-tile bookkeeping. No blob values.",
+      "checked": "iOS 16.5, iOS 17: 2 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "mobile/Library/Caches/com.apple.geod/GEOConfigStore.db": {
+      "why": "Apple Maps (geod) configuration defaults. No blob values.",
+      "checked": "iOS 16.5: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "mobile/Library/Caches/com.apple.geod/Vault/GEOConfigStore.db": {
+      "why": "Apple Maps (geod) configuration defaults. No blob values.",
+      "checked": "iOS 17, iOS 18: 2 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "mobile/Library/Health/ontology/HealthOntology.db": {
+      "why": "Apple Health's medical vocabulary (ontology nodes, relationships and attributes, about 50 MB): reference data, not the user's own health records. No blob values.",
+      "checked": "iOS 16.5, iOS 17, iOS 18: 3 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "wireless/Library/Databases/CellularUsage.db": {
+      "why": "Cellular data usage per app and SIM details. No blob values.",
+      "checked": "iOS 16.5, iOS 17, iOS 18: 3 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    }
+  },
+  "withdrawn": {
+    "mobile/Library/Caches/com.apple.geod/MapTiles/MapTiles.sqlitedb": "Withdrawn 2026-12-13 (owner): Apple Maps' MapTiles.sqlitedb is searched again. On iOS 17 the sweep finds 12 street-level photos of real places in it (a hotel front, streets and crossings in Washington DC; by their look, Apple's Look Around imagery): location evidence. The file is small (0.1 MB on iOS 17).",
+    "mobile/Library/Caches/com.apple.geod/Vault/MapTiles/MapTiles.sqlitedb": "Withdrawn 2026-12-13 (owner): Apple Maps' MapTiles.sqlitedb is searched again. On iOS 17 the sweep finds 12 street-level photos of real places in it (a hotel front, streets and crossings in Washington DC; by their look, Apple's Look Around imagery): location evidence. The file is small (0.1 MB on iOS 17)."
+  }
 }

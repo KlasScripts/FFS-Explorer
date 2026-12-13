@@ -543,7 +543,94 @@ def _guess_media_ext(content_type: str) -> str:
     return ext or '.bin'
 
 
-def parse_all_entries(paths: dict) -> list[dict]:
+def _parsed_cache(paths: dict, cache_ui_prefix: str, cache_physical_prefix: str):
+    """(parsed, url_index, page_refs, page_title_by_url, page_asset_urls,
+    asset_referenced_by) for one Cache_Data folder: every entry read and
+    parsed, and each html page's references worked out once. Kept in
+    paths['_run_shared'] so Chrome Cache - Media and - Pages in one run
+    read and parse the cache once (2026-12-13, speed only; the entries are
+    only read after this returns)."""
+    shared = paths.get("_run_shared")
+    key = ("chrome_cache_parsed", cache_physical_prefix)
+    if shared is not None and key in shared:
+        # the second report: the bodies (over a GB on a big cache) are
+        # not kept for the rest of the run
+        return shared.pop(key)
+    zip_names = paths.get("_zip_names") or []
+    # "_0" = an ordinary entry (headers+body, possibly merged into one
+    # file -- see this module's own docstring); "_s" = a sparse/range-
+    # request entry (e.g. byte-range video caching), read the identical
+    # way. index/index-dir files are Simple Cache's own lookup index, not
+    # individual resource entries -- skipped, not missed: they carry no
+    # single resource's own headers/body to show.
+    entry_names = [
+        n for n in zip_names
+        if n.startswith(cache_physical_prefix) and (n.endswith("_0") or n.endswith("_s"))
+    ]
+    read_many = paths.get("_read_zip_many")
+    if read_many is not None:
+        items = read_many(entry_names)
+    else:
+        read_bytes = paths["_read_zip_bytes"]
+        items = ((n, read_bytes(n)) for n in entry_names)
+
+    # First pass: parse every entry and index by its own resource URL, so
+    # a later page's own reference scan can look siblings up by URL
+    # regardless of which order entries happen to be enumerated in.
+    parsed = []
+    url_index = {}
+    for physical_path, data in items:
+        if data is None:
+            continue
+        entry = parse_simple_cache_entry(data)
+        if entry is None or not entry.get("url"):
+            continue
+        # Stored in true ui_path form (app_base's own convention + this
+        # entry's bare filename), NOT the physical_path just used to read
+        # it -- this is what later gets persisted as raw_ui_path and read
+        # again by the GUI's OWN _read_zip_bytes (hex_viewer.py), which
+        # expects a ui_path and resolves it through the adapter itself;
+        # handing it an already-physical path would double-resolve to
+        # something that doesn't exist.
+        basename = physical_path.rsplit("/", 1)[-1]
+        entry["_ui_path"] = cache_ui_prefix + basename
+        parsed.append(entry)
+        url_index[entry["url"]] = entry
+
+    # Second pass, page-only: every image/video URL that ANY html page's
+    # own reference scan resolved to a sibling in this same cache -- both
+    # directions built together (page->assets AND asset->pages) so
+    # there's exactly one definition of "linked to a page" that both
+    # reports agree with, not two separately-derived ones that could
+    # drift apart.
+    page_refs: dict[str, list] = {}                # page url -> find_referenced_urls
+    page_asset_urls: dict[str, list[str]] = {}     # page url -> [asset urls]
+    asset_referenced_by: dict[str, list[str]] = {} # asset url -> [page urls]
+    page_title_by_url: dict[str, str] = {}         # page url -> its own <title>
+    for entry in parsed:
+        content_type = entry.get("content_type") or ""
+        if "text/html" not in content_type.lower() or not entry.get("body"):
+            continue
+        page_title_by_url[entry["url"]] = _extract_title(entry["body"])
+        refs = find_referenced_urls(entry["body"], entry["url"])
+        page_refs[id(entry)] = refs
+        assets = []
+        for ref_url in refs:
+            sibling = url_index.get(ref_url)
+            if not sibling or not sibling.get("body"):
+                continue
+            sib_type = (sibling.get("content_type") or "").lower()
+            if sib_type.startswith("image/") or sib_type.startswith("video/"):
+                assets.append(ref_url)
+                asset_referenced_by.setdefault(ref_url, []).append(entry["url"])
+        page_asset_urls[entry["url"]] = assets
+    out = (parsed, url_index, page_refs, page_title_by_url, page_asset_urls, asset_referenced_by)
+    if shared is not None:
+        shared[key] = out
+    return out
+
+
+def parse_all_entries(paths: dict, keep: str | None = None) -> list[dict]:
     """Full pass over Cache_Data: parses every Simple Cache entry, builds
     the page->asset AND asset->page(s) cross-reference (the latter is
     chrome_cache_media.py's own `referenced_by_pages` column -- "so the
@@ -564,7 +651,12 @@ def parse_all_entries(paths: dict) -> list[dict]:
     _app_base_ui_path/_parser_files_dir/_adapter) -- returns [] if any are
     missing, the same "nothing to do" contract chrome_cache_media.py/
     chrome_cache_pages.py's own run() already expects from the OLD single
-    merged parser this replaces."""
+    merged parser this replaces.
+
+    *keep* ("media" / "pages" / None for both): which report is asking, so
+    only that report's files are written (see below); its rows are the
+    same either way. The read and parse are shared by the run's two Chrome
+    cache reports (_parsed_cache)."""
     import os
 
     zip_names = paths.get("_zip_names") or []
@@ -586,74 +678,23 @@ def parse_all_entries(paths: dict) -> list[dict]:
     # goes through, and filter the physical names against THAT instead.
     cache_ui_prefix = f"{app_base}/cache/Cache/Cache_Data/"
     cache_physical_prefix = adapter.resolve(cache_ui_prefix.rstrip("/")) + "/"
-    # "_0" = an ordinary entry (headers+body, possibly merged into one
-    # file -- see this module's own docstring); "_s" = a sparse/range-
-    # request entry (e.g. byte-range video caching), read the identical
-    # way. index/index-dir files are Simple Cache's own lookup index, not
-    # individual resource entries -- skipped, not missed: they carry no
-    # single resource's own headers/body to show.
-    entry_names = [
-        n for n in zip_names
-        if n.startswith(cache_physical_prefix) and (n.endswith("_0") or n.endswith("_s"))
-    ]
+    (parsed, url_index, page_refs, page_title_by_url, page_asset_urls,
+     asset_referenced_by) = _parsed_cache(paths, cache_ui_prefix, cache_physical_prefix)
 
-    # First pass: parse every entry and index by its own resource URL, so
-    # a later page's own reference scan can look siblings up by URL
-    # regardless of which order entries happen to be enumerated in.
-    parsed = []
-    url_index = {}
-    for physical_path in entry_names:
-        data = read_bytes(physical_path)
-        if data is None:
-            continue
-        entry = parse_simple_cache_entry(data)
-        if entry is None or not entry.get("url"):
-            continue
-        # Stored in true ui_path form (app_base's own convention + this
-        # entry's bare filename), NOT the physical_path just used to read
-        # it -- this is what later gets persisted as raw_ui_path and read
-        # again by the GUI's OWN _read_zip_bytes (hex_viewer.py), which
-        # expects a ui_path and resolves it through the adapter itself;
-        # handing it an already-physical path would double-resolve to
-        # something that doesn't exist.
-        basename = physical_path.rsplit("/", 1)[-1]
-        entry["_ui_path"] = cache_ui_prefix + basename
-        parsed.append(entry)
-        url_index[entry["url"]] = entry
+    # keep: which report's own files to write into its folder -- "media"
+    # (decoded pictures/videos) or "pages" (.mhtml copies and the replay
+    # store); None writes both, as before. Each report's rows only use its
+    # own, so writing the other's was a second copy on disk (2026-12-13).
+    write_pages = keep in (None, "pages")
+    write_media = keep in (None, "media")
 
     replay_index = None
-    if parser_dir:
+    if parser_dir and write_pages:
         import replay_store
         replay_index = replay_store.write(parser_dir, (
             {'url': e['url'], 'body': e.get('body'), 'type': (e.get('content_type') or '').split(';')[0].strip(),
              'site': e.get('top_level_site'), 'time': None} for e in parsed if e.get('body')),
             'Chrome Simple Cache')
-
-    # Second pass, page-only: every image/video URL that ANY html page's
-    # own reference scan resolved to a sibling in this same cache -- both
-    # directions built together (page->assets AND asset->pages) so
-    # there's exactly one definition of "linked to a page" that both
-    # reports agree with, not two separately-derived ones that could
-    # drift apart.
-    page_asset_urls: dict[str, list[str]] = {}     # page url -> [asset urls]
-    asset_referenced_by: dict[str, list[str]] = {} # asset url -> [page urls]
-    page_title_by_url: dict[str, str] = {}         # page url -> its own <title>
-    for entry in parsed:
-        content_type = entry.get("content_type") or ""
-        if "text/html" not in content_type.lower() or not entry.get("body"):
-            continue
-        page_title_by_url[entry["url"]] = _extract_title(entry["body"])
-        refs = find_referenced_urls(entry["body"], entry["url"])
-        assets = []
-        for ref_url in refs:
-            sibling = url_index.get(ref_url)
-            if not sibling or not sibling.get("body"):
-                continue
-            sib_type = (sibling.get("content_type") or "").lower()
-            if sib_type.startswith("image/") or sib_type.startswith("video/"):
-                assets.append(ref_url)
-                asset_referenced_by.setdefault(ref_url, []).append(entry["url"])
-        page_asset_urls[entry["url"]] = assets
 
     out = []
     for entry in parsed:
@@ -665,8 +706,8 @@ def parse_all_entries(paths: dict) -> list[dict]:
         refs_found = refs_resolved = None
         render_note = ""
 
-        if is_html and entry.get("body") and parser_dir:
-            refs = find_referenced_urls(entry["body"], entry["url"])
+        if is_html and entry.get("body") and parser_dir and write_pages:
+            refs = page_refs[id(entry)]
             resources = {}
             for ref_url in refs:
                 sibling = url_index.get(ref_url)
@@ -712,7 +753,7 @@ def parse_all_entries(paths: dict) -> list[dict]:
                 reconstructed_path = dest
             except OSError:
                 reconstructed_path = ""
-        elif is_media and entry.get("body") and parser_dir:
+        elif is_media and entry.get("body") and parser_dir and write_media:
             # Same idea as the .mhtml reconstruction above, for a raw
             # image/video body -- write the already-decompressed bytes out
             # as their own real local file so media_viewer.ThumbnailWorker

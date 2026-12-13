@@ -230,7 +230,8 @@ class FreezeCheck:
             w._on_tree_clicked(root)
         yield 'File Browser: whole file system', click_root, self._settled(), self.settle * 2
 
-        yield 'Media Browser: User Media', w._show_user_created_media, self._settled(), self.settle * 2
+        yield ('Media Browser: User Media', lambda: w._open_view_by_name('User Media'),
+               self._settled(), self.settle * 2)
         for n in (2, 3):
             yield f'Media Browser: page {n}', w._on_media_next_page, self._settled(), self.settle + 1
         for label, btn in (('Videos', '_media_type_video_btn'), ('Pictures', '_media_type_picture_btn'),

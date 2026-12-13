@@ -477,12 +477,16 @@ class TimelineViewerMixin:
         adapter = getattr(self, '_adapter', None)
         if adapter is None:
             return []
-        inc = tuple(p.rstrip('/') + '/' for p in adapter.scan_folders())
-        exc = tuple(p.rstrip('/') + '/' for p in adapter.scan_excludes())
+        import scan_rules
+        inc = scan_rules.folder_match(adapter.scan_folders())[1]
+        exc = scan_rules.folder_match(adapter.scan_excludes())[1]
+        ignored = adapter.ignore_test()          # the shared ignore list
         meta, folders = self.full_metadata, self.folder_map
         out = []
         for p in keys:
             if not p.startswith(inc) or (exc and p.startswith(exc)):
+                continue
+            if ignored is not None and ignored(p):
                 continue
             if p in folders or p in skip:
                 continue
@@ -520,7 +524,10 @@ class TimelineViewerMixin:
         cache_paths, archives = [], {}
 
         def prepare():
-            cache_paths[:] = sorted(cache_children)
+            # web cache media on the shared ignore list stays out, as in its view
+            cache_paths[:] = sorted(p for p in cache_children
+                                    if not user_media_ignore_list.is_ignored(
+                                        self._canonical_user_media_entry(p), entries))
             for a in archive_names:
                 inside = folder_map.get(a) or []
                 files = [p for p in inside if p not in folder_map]

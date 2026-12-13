@@ -264,8 +264,8 @@ def test_names_and_paths_search_uses_scope_without_reading_contents(monkeypatch,
     monkeypatch.setattr(keyword_search, 'KeywordSearchWorker', unexpected)
     monkeypatch.setattr(keyword_search, 'SearchProgressDialog', unexpected)
     try:
-        assert [browser.search_scope_combo.itemText(i) for i in range(4)] == [
-            'All User Data', 'App User Data', 'All Data', 'Selected Data',
+        assert [browser.search_scope_combo.itemText(i) for i in range(3)] == [
+            'All User Data', 'All Data', 'Selected Data',
         ]
         assert browser.search_scope_combo.currentData() == 'user_data'
         browser.search_mode_combo.setCurrentIndex(1)
@@ -278,11 +278,11 @@ def test_names_and_paths_search_uses_scope_without_reading_contents(monkeypatch,
         search_and_wait()
         assert list(browser._search_file_hits) == ['Dump/' + user_file]
 
-        browser.search_scope_combo.setCurrentIndex(1)
+        browser.search_scope_combo.setCurrentIndex(0)      # All User Data: a second user's app data is in
         browser.search_field.setText('user/10/example')
         search_and_wait()
         assert set(browser._search_file_hits) == {'Dump/' + folder, 'Dump/' + user_file}
-        assert browser._current_search_db_key.endswith('App Data, names and paths')
+        assert browser._current_search_db_key.endswith('All User Data, names and paths')
         model = browser.search_results_model
         assert [model.horizontalHeaderItem(i).text() for i in range(model.columnCount())] == [
             'Name', 'Type', 'Path',
@@ -342,7 +342,7 @@ def test_names_and_paths_search_uses_scope_without_reading_contents(monkeypatch,
         menu.deleteLater()
 
         browser._checked_files = {user_file}
-        browser.search_scope_combo.setCurrentIndex(3)
+        browser.search_scope_combo.setCurrentIndex(browser.search_scope_combo.findData("selected"))
         browser.search_field.setText('base.apk')
         search_and_wait()
         assert list(browser._search_file_hits) == ['Dump/' + user_file]
@@ -356,7 +356,7 @@ def test_names_and_paths_search_uses_scope_without_reading_contents(monkeypatch,
         assert list(browser._search_file_hits) == ['Dump/' + code_file]
 
         browser._case_dir = str(tmp_path)
-        browser.search_scope_combo.setCurrentIndex(2)
+        browser.search_scope_combo.setCurrentIndex(browser.search_scope_combo.findData("all"))
         search_and_wait()
         db_key = browser._current_search_db_key
         assert browser._load_search_from_db(db_key)

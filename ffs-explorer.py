@@ -99,7 +99,7 @@ from leveldb_viewer import LevelDbViewerMixin, _looks_like_leveldb_dir
 from timestamp_display import TimestampDisplayMixin
 import startup_log
 from dialog_helpers import (FlowLayout, button_row, error_label, note_label, show_item_checkboxes,
-                            WARNING_STYLE, ACTIVE_COLOR, ERROR_COLOR)
+                            WARNING_STYLE, NOTE_STYLE, ACTIVE_COLOR, ERROR_COLOR)
 import research_store as _research
 from artifact_db import load_artifact_results
 from zip_reader import read_nested_entry
@@ -120,7 +120,7 @@ from datetime import datetime, timedelta, timezone
 from PySide6.QtWidgets import (QApplication, QMainWindow, QLayout, QWidgetAction, QTreeView, QTableView, QVBoxLayout,
                               QHBoxLayout, QGridLayout, QWidget, QHeaderView, QPushButton,
                               QFileDialog, QProgressBar, QMenu, QDialog,
-                              QComboBox, QSplitter, QStatusBar, QFrame,
+                              QComboBox, QSplitter, QStatusBar, QFrame, QScrollArea,
                               QLineEdit, QLabel,
                               QTabWidget, QSizePolicy,
                               QMessageBox, QCheckBox, QAbstractItemView,
@@ -129,7 +129,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QLayout, QWidgetAction
                               QRadioButton, QButtonGroup, QInputDialog, QSpinBox,
                               QColorDialog, QStyleFactory,
                               QTableWidget, QTableWidgetItem, QFormLayout, QGroupBox,
-                              QStyledItemDelegate)
+                              QStyledItemDelegate, QTextBrowser)
 from PySide6.QtGui import (QStandardItemModel, QStandardItem, QAction, QFont,
                            QColor, QIcon, QShortcut, QKeySequence, QCursor, QPixmap,
                            QBrush, QDesktopServices)
@@ -205,29 +205,6 @@ _SELECTED_ROOT_MARKER = "__selected_only_root__"   # UserRole data for the "Sele
 # a real group's own integer id in _on_bookmark_item_clicked/
 # _show_bookmark_panel_menu.
 _SELECTED_FILES_SENTINEL = "__selected_files__"
-# UserRole data for the synthetic "User Media" bookmark-panel entry —
-# moved here 2026-10-03 from a Media Browser status-row button (see
-# app/media_viewer.py's _show_user_created_media/_user_media_paths),
-# direct request: "take the user media button away from the media
-# browser and have it as a bookmark[,] have it above evidence like
-# selected files." Second always-present synthetic row, right below
-# "Selected Files" — distinguishes it from a real group's own integer
-# id the same way _SELECTED_FILES_SENTINEL does.
-_USER_MEDIA_SENTINEL = "__user_media__"
-_WEB_CACHE_MEDIA_SENTINEL = "__web_cache_media__"
-_WEB_CACHE_MEDIA_TOOLTIP = (
-    "Pictures/videos a browser or app downloaded to show a page (web cache "
-    "records, A-75): what the user saw or the page loaded, not necessarily "
-    "saved. Kept out of User Media; reviewed here with the same \"Not "
-    "Relevant\" marking and ignore list. Each has its record's times and "
-    "Source URL. Switches to the Media Browser tab.")
-_USER_MEDIA_TOOLTIP = (
-    "Show real pictures/videos found in known user-created "
-    "locations only (app data, DCIM, Photo Library Data) — "
-    "excludes anything on the User Media ignore list "
-    "(Preferences ▸ Media Browser). Switches to the Media "
-    "Browser tab.")
-
 _SETTINGS_ORG = "KlasScripts"
 _SETTINGS_APP = "FFS Explorer"
 
@@ -268,17 +245,8 @@ def _load_prefs() -> dict:
         # instance (app/ modules never import from ffs-explorer.py), not
         # through this function.
         'media_page_size': s.value('media_page_size', 500, type=int),
-        # Whether the Media Browser hides a file already marked "seen"
-        # (the "Not Relevant" button's own bulk-marking target) — added
-        # 2026-09-24, direct request: "in the setting there should be an
-        # option to show or hide seen files." Defaulted True 2026-09-25
-        # per direct follow-up: marking a file "Not Relevant" is a
-        # deliberate dismissal, so leaving it visible read as broken, not
-        # cautious — see _media_hide_seen_pref's own docstring
-        # (media_viewer.py) for the full reasoning. A bookmarked file is
-        # never hidden by this regardless, see
-        # MediaViewerMixin._recompute_media_all_paths.
-        'media_hide_seen': s.value('media_hide_seen', True, type=bool),
+        # media_hide_seen is no longer here: it is the Media Browser's own
+        # "Hide: Seen" tick (MediaViewerMixin, _media_hide_seen_pref).
         # Whether the "User Media" filter's right-click menu (and
         # Preferences' own "Manage Ignore List…" dialog) may ADD a new
         # entry to user_media_ignore_list.json — added 2026-09-27, direct
@@ -311,7 +279,6 @@ def _save_prefs(prefs: dict):
     s.setValue('ai_dev_persist_credentials',
               bool(prefs.get('ai_dev_persist_credentials', False)))
     s.setValue('media_page_size', int(prefs.get('media_page_size', 500)))
-    s.setValue('media_hide_seen', bool(prefs.get('media_hide_seen', True)))
     s.setValue('user_media_ignore_editable',
               bool(prefs.get('user_media_ignore_editable', False)))
     s.setValue('worker_processes', int(prefs.get('worker_processes', 0)))
@@ -1078,9 +1045,15 @@ def _format_tool_ts_local(iso_str: str) -> str:
 # FastZipBrowser's blue banner, so the three surfaces can never drift
 # into describing the same tier differently. See TODO.md item 20.
 _HEADER_SCAN_TIER_LABELS = {
-    1: "Tier 1 — unknown-extension files, app/user-accessible areas",
-    2: "Tier 2 — all files, app/user-accessible areas (includes Tier 1)",
-    3: "Tier 3 — all files, whole user partition (exhaustive — can take a very long time)",
+    # Two choices since 2026-12-12 (owner: "a mesued approch to review all
+    # and then only have the two header review option all or defult"):
+    # Tier 1 read only unknown-extension files, so a picture renamed to
+    # .txt/.db/.dat was never checked and never shown as User Media. It is
+    # no longer offered; a case scanned with it still shows it, and the
+    # views ask for Standard.
+    1: "Tier 1 (older scan) — only files with an unknown extension, outside the folders left out",
+    2: "Standard — every file except those in folders that hold no user data, whatever its extension",
+    3: "Everything — every file in the extraction (can take a very long time)",
 }
 
 # Per-tier "checked" / "not checked" split, added 2026-09-22 for the
@@ -1111,12 +1084,12 @@ _HEADER_SCAN_TIER_COVERAGE = {
         'not_checked': "files that already have a normal-looking extension (never re-verified against their real content), and anything outside app/user-accessible areas.",
     },
     2: {
-        'checked': "every file inside app/user-accessible areas — includes Tier 1's own unknown-extension coverage.",
-        'not_checked': "anything outside app/user-accessible areas (OS/system areas).",
+        'checked': "every file in the extraction, whatever its extension, except the folders that hold no user data.",
+        'not_checked': "the folders that hold no user data (app installs, the phone's system files: Folders Left Out…).",
     },
     3: {
-        'checked': "every file in the entire archive, including OS/system areas outside the normal app/user-accessible list.",
-        'not_checked': "nothing — this is the exhaustive tier.",
+        'checked': "every file in the entire archive, including the folders that hold no user data.",
+        'not_checked': "nothing — this is the exhaustive choice.",
     },
 }
 
@@ -1154,125 +1127,60 @@ def _confirm_tier3(parent) -> bool:
     return box.clickedButton() is yes_btn
 
 
-def _show_scan_folders_dialog(parent, adapter) -> None:
-    """The real, per-format paths a header scan's own folder-scoped tiers
-    (1/2) restrict to — see TODO.md item 20's own "Transparency
-    requirement": named directly, per this archive's OWN detected format
-    (iOS vs Android/GrayKey — adapter.scan_folders() already branches on
-    self.format), not a generic combined list, so the examiner can judge
-    the real boundary rather than trust a description of it. Shared by
-    ProcessDialog's own pre-existing "Scanned Folders…" button (format
-    already known there) and, formerly, CaseSettingsDialog's own "Show
-    scan locations…" button (removed 2026-09-26 along with its whole
-    tier picker — see CaseSettingsDialog's own docstring)."""
+def _show_scan_folders_dialog(parent, adapter, android=None) -> None:
+    """Folders That Aren't User Data: the scan rules' exclude rows, each
+    path with its reason underneath (owner, 2026-12-13: "a button then when
+    pressed showed the path then underneath the why it is not a user data
+    path"). Everything else in the extraction is in scope for the header
+    scan, zips, the embedded-media sweep, User Media, Web Cache Media and
+    Keyword Search's All User Data. *android*: the open case's platform
+    (None: both lists). Read-only: the examiner's own skips (apps) go on
+    the shared ignore list. Shared by Preferences ▸ Media & Views and
+    ProcessDialog's "Folders Left Out…" button."""
+    import html
+    import scan_rules
+    platforms = ([('Android', 'android')] if android else [('iPhone', 'ios')]) \
+        if android is not None else [('iPhone', 'ios'), ('Android', 'android')]
     dlg = QDialog(parent)
-    dlg.setWindowTitle("Header Scan Coverage")
-    dlg.setMinimumSize(520, 300)
+    dlg.setWindowTitle("Folders That Aren't User Data")
+    dlg.setMinimumSize(640, 520)
     lay = QVBoxLayout(dlg)
     intro = QLabel(
-        "A folder-scoped scan tier only reads bytes from files inside "
-        "these folders — anywhere else keeps its plain extension-based "
-        "type unless the \"all files, whole user partition\" tier is used.")
+        "Everything in the extraction is scanned and searched except the folders "
+        "below: the header scan, zip unpacking, the embedded-media sweep, User Media, "
+        "Web Cache Media and Keyword Search's \"All User Data\" all use this one "
+        "list. Each folder was checked to hold no user data; the reason is under "
+        "it. A folder not on this list is always included, so anything new an app "
+        "or system update adds is scanned too. Apps you choose to skip go on the "
+        "ignore list instead (Manage Ignore List…).")
     intro.setWordWrap(True)
     lay.addWidget(intro)
-    folder_list = QListWidget()
-    for prefix in adapter.scan_folders():
-        QListWidgetItem(prefix, folder_list)
-    lay.addWidget(folder_list)
-    excludes = adapter.scan_excludes()
-    if excludes:
-        excl_label = QLabel(
-            f"Within those, {len(excludes)} subfolder(s) confirmed not "
-            "worth header-scan's attention are skipped — either no "
-            "recognizable file content at all, or a real type (JSON/"
-            "database/plist/etc.) whose actual content was checked and "
-            "found to be generic system config with no way to link it "
-            "to this specific user:")
-        excl_label.setWordWrap(True)
-        lay.addWidget(excl_label)
-        excl_list = QListWidget()
-        for prefix in excludes:
-            QListWidgetItem(prefix, excl_list)
-        excl_list.setMaximumHeight(100)
-        lay.addWidget(excl_list)
-    em_excludes = adapter.embedded_media_excludes()
-    if em_excludes:
-        em_label = QLabel(
-            f"The embedded-media sweep (sqlite/plist BLOB scan) ALSO skips "
-            f"{len(em_excludes)} more folder(s) not worth its extra cost, "
-            "even though header-scan and archive-discovery still cover them:")
-        em_label.setWordWrap(True)
-        lay.addWidget(em_label)
-        em_list = QListWidget()
-        for prefix in em_excludes:
-            QListWidgetItem(prefix, em_list)
-        em_list.setMaximumHeight(100)
-        lay.addWidget(em_list)
-    btn_row = QHBoxLayout()
-    btn_row.addStretch()
-    close_btn = QPushButton("Close")
-    close_btn.clicked.connect(dlg.accept)
-    btn_row.addWidget(close_btn)
-    lay.addLayout(btn_row)
-    dlg.exec()
-
-
-def _show_user_media_folders_dialog(parent, adapter) -> None:
-    """The real folder prefixes the "User Media" filter treats as
-    user-created content, PLUS the real current contents of
-    user_media_ignore_list.py's own exclude list — added 2026-10-10,
-    direct request: there was no way to see either at all before
-    (unlike scan_folders()/scan_excludes(), which the "Scanned
-    Folders…" dialog already showed). Deliberately a SEPARATE small
-    dialog, not another section bolted onto that one: an examiner
-    looking at the Media Browser's User Media row has no reason to go
-    find it inside Process Case's own dialog.
-
-    The exclude section shows user_media_ignore_list.load() directly —
-    NOT a second, scan_rules.py-based mechanism. One was briefly built
-    (a "user_media_exclude" rule field) then reverted the same day,
-    direct correction: "there is a media ignor list were it add the
-    ability to right click on a folder to ignore it form the list. i
-    want this to update the exclude list" — the ignore list already IS
-    the real, working, right-click-driven exclude mechanism; this
-    dialog just needed to read FROM it instead of inventing a second,
-    disconnected one. Updating via that right-click menu (or
-    Preferences ▸ Media Browser's own "Manage Ignore List…") is
-    reflected here immediately, since both read the same JSON store."""
-    dlg = QDialog(parent)
-    dlg.setWindowTitle("User Media Folders")
-    dlg.setMinimumSize(480, 300)
-    lay = QVBoxLayout(dlg)
-    intro = QLabel(
-        "The \"User Media\" filter only looks for real pictures/videos "
-        "inside these folders — anywhere else is excluded even if it "
-        "holds real media, to keep this a precise \"what did the user "
-        "create/receive\" view rather than everything the header scan "
-        "might cover.")
-    intro.setWordWrap(True)
-    lay.addWidget(intro)
-    folder_list = QListWidget()
-    for prefix in adapter.user_media_folders():
-        QListWidgetItem(prefix, folder_list)
-    lay.addWidget(folder_list)
-    ignore_entries = user_media_ignore_list.load()
-    excl_label = QLabel(
-        f"Excluded from this filter specifically (the \"User Media "
-        f"ignore list\" — right-click a folder or file in the Media "
-        f"Browser to add to it, or Preferences ▸ Media Browser ▸ "
-        f"\"Manage Ignore List…\"): {len(ignore_entries)} entr"
-        f"{'y' if len(ignore_entries) == 1 else 'ies'}.")
-    excl_label.setWordWrap(True)
-    lay.addWidget(excl_label)
-    if ignore_entries:
-        excl_list = QListWidget()
-        for entry in ignore_entries:
-            label = user_media_ignore_list.display_label(entry)
-            item = QListWidgetItem(label, excl_list)
-            if label != entry:
-                item.setToolTip(entry)
-        excl_list.setMaximumHeight(120)
-        lay.addWidget(excl_list)
+    parts = []
+    for label, plat in platforms:
+        rows = scan_rules.exclude_rules(plat)
+        parts.append(f"<h3>{label} ({len(rows)} folders)</h3>")
+        for path, why, checked in rows:
+            parts.append(
+                f"<p style='margin-bottom:10px'><b><code>{html.escape(path)}</code></b><br>"
+                f"{html.escape(why)}"
+                + (f"<br><span style='color:gray'>Checked: {html.escape(checked)}</span>"
+                   if checked else "") + "</p>")
+        if plat == 'ios' and adapter is not None and adapter.format == FfsAdapter.FORMAT_GRAYKEY:
+            parts.append("<p style='color:gray'>GrayKey paths start with private/var/.</p>")
+        em = scan_rules.embedded_media_exclude_rules(plat)
+        if em:
+            parts.append(f"<h3>{label}: left out of the embedded-media sweep only</h3>"
+                         "<p>Still header-scanned, searched and in the Timeline; only "
+                         "the search for pictures inside databases and plists skips them.</p>")
+        for path, why, checked in em:
+            parts.append(
+                f"<p style='margin-bottom:10px'><b><code>{html.escape(path)}</code></b><br>"
+                f"{html.escape(why)}"
+                + (f"<br><span style='color:gray'>Checked: {html.escape(checked)}</span>"
+                   if checked else "") + "</p>")
+    view = QTextBrowser()
+    view.setHtml("".join(parts))
+    lay.addWidget(view)
     btn_row = QHBoxLayout()
     btn_row.addStretch()
     close_btn = QPushButton("Close")
@@ -1301,6 +1209,26 @@ from header_counts import (  # noqa: E402
 )
 
 
+# case_settings: '1' while the last header scan was stopped partway (its
+# start cleared the earlier results, so no tier is complete); '0' once one
+# finishes. Read by the header-scan banner.
+HEADER_SCAN_STOPPED_KEY = 'header_scan_stopped'
+
+
+def _save_ignore_list_used(db, stage: str, everything: bool = False) -> None:
+    """Record the shared ignore list a stage just ran with (case_settings
+    '<stage>_ignore_list'), so a view can tell when an entry has since been
+    taken off it and the stage must run again for those folders
+    (MediaViewerMixin._ignore_list_rerun_needed). Adding entries needs no
+    rerun: the stage only read more than it now has to. *everything*: the
+    stage ran unscoped (Tier 3, a sweep of everything), nothing left out."""
+    try:
+        used = [] if everything else user_media_ignore_list.load()
+        save_case_setting(db, f'{stage}_ignore_list', json.dumps(used))
+    except Exception:
+        pass
+
+
 def _save_header_scan_count(db, tier: int, tier_counts: dict | None,
                             ui_metadata: dict, ffs_adapter) -> None:
     """Store how many files *tier* covered, at the moment its scan finished
@@ -1308,7 +1236,9 @@ def _save_header_scan_count(db, tier: int, tier_counts: dict | None,
     count; 'header_scan_candidate_count' keeps its old meaning so an older
     version opening this case still reads a comparable number. Without the
     background counts yet, only the old key is written, counted here the
-    old way; the next load upgrades it (_upgrade_header_scan_count)."""
+    old way; the next load upgrades it (_upgrade_header_scan_count).
+    The shared ignore list does not limit the header scan (its files are
+    still typed, so they stay reviewable), so none is recorded for it."""
     if tier_counts is not None and tier in tier_counts['files']:
         save_case_setting(db, 'header_scan_file_count', str(tier_counts['files'][tier]))
         save_case_setting(db, 'header_scan_candidate_count', str(tier_counts['legacy'][tier]))
@@ -4683,11 +4613,17 @@ class CaseSettingsDialog(QDialog):
 class PreferencesDialog(QDialog):
     """Global (cross-case) application preferences."""
 
-    def __init__(self, parent=None, example_archive: dict | None = None):
+    # The tabs (2026-12-12, owner: "the preferance need to be update to have
+    # tabs so there is a cleaner view of what is being down i want the user
+    # to understnat ever step")
+    TAB_GENERAL, TAB_PERFORMANCE, TAB_MEDIA, TAB_AI = range(4)
+
+    def __init__(self, parent=None, example_archive: dict | None = None,
+                 start_tab: int | None = None):
         super().__init__(parent)
         self.setWindowTitle("Preferences")
         self.setModal(True)
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(640)
         prefs = _load_prefs()
 
         # Example archive used for the live preview; fall back to placeholder.
@@ -4697,8 +4633,22 @@ class PreferencesDialog(QDialog):
             'label':    'Apple iPhone 14 · iOS 17.4',
         }
 
-        layout = QVBoxLayout(self)
-        layout.setSpacing(8)
+        outer = QVBoxLayout(self)
+        self._tabs = QTabWidget()
+        outer.addWidget(self._tabs, 1)
+
+        def new_tab(title: str) -> QVBoxLayout:
+            page = QWidget()
+            lay = QVBoxLayout(page)
+            lay.setSpacing(8)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setWidget(page)
+            self._tabs.addTab(scroll, title)
+            return lay
+
+        layout = new_tab("General")
 
         # ── Case Data Root ────────────────────────────────────────────────────
         layout.addWidget(QLabel("<b>Case Data Root</b>"))
@@ -4771,11 +4721,10 @@ class PreferencesDialog(QDialog):
         layout.addWidget(self._preview_label)
         self._update_preview()
 
+        layout.addStretch()
+
         # ── Performance ──────────────────────────────────────────────────────
-        sep_perf = QFrame()
-        sep_perf.setFrameShape(QFrame.Shape.HLine)
-        sep_perf.setFrameShadow(QFrame.Shadow.Sunken)
-        layout.addWidget(sep_perf)
+        layout = new_tab("Performance")
         layout.addWidget(QLabel("<b>Performance</b>"))
         import worker_counts
         cores = worker_counts.logical_cores()
@@ -4812,11 +4761,11 @@ class PreferencesDialog(QDialog):
         self._perf_log_check.setChecked(bool(prefs.get('performance_log', True)))
         layout.addWidget(self._perf_log_check)
 
+        layout.addStretch()
+
         # ── Media Browser ────────────────────────────────────────────────────
-        sep_media = QFrame()
-        sep_media.setFrameShape(QFrame.Shape.HLine)
-        sep_media.setFrameShadow(QFrame.Shadow.Sunken)
-        layout.addWidget(sep_media)
+        layout = new_tab("Media && Views")
+        self._build_media_views_explainer(layout, parent)
         layout.addWidget(QLabel("<b>Media Browser</b>"))
         page_size_row = QHBoxLayout()
         page_size_row.addWidget(QLabel("Thumbnails per page:"))
@@ -4840,26 +4789,13 @@ class PreferencesDialog(QDialog):
             "next time a folder (or the Embedded Media button) is "
             "loaded — not for a page already open."))
 
-        self._media_hide_seen_check = QCheckBox(
-            "Hide files already marked as seen")
-        self._media_hide_seen_check.setChecked(
-            bool(prefs.get('media_hide_seen', True)))
-        layout.addWidget(self._media_hide_seen_check)
-        layout.addWidget(note_label(
-            "A file becomes \"seen\" via the Media Browser's own \"Not "
-            "Relevant ▶\" button (marks a whole page at once, except "
-            "any bookmarked file — a bookmark is itself a statement "
-            "that the file IS of interest, and is never hidden by this "
-            "regardless). On by default, since marking something \"Not "
-            "Relevant\" is meant to get it out of the way. Takes effect "
-            "the next time a folder is loaded."))
 
         # "User Media" filter's own ignore-list edit permission — added
         # 2026-09-27, direct request, OFF by default. See
         # user_media_ignore_list.py's own docstring for the full design.
         ignore_row = QHBoxLayout()
         self._user_media_ignore_check = QCheckBox(
-            "Allow adding to the User Media ignore list")
+            "Allow adding to the ignore list")
         self._user_media_ignore_check.setChecked(
             bool(prefs.get('user_media_ignore_editable', False)))
         self._user_media_ignore_check.toggled.connect(
@@ -4871,26 +4807,42 @@ class PreferencesDialog(QDialog):
         ignore_row.addWidget(manage_list_btn)
         layout.addLayout(ignore_row)
         layout.addWidget(note_label(
-            "The \"User Media\" filter (Media Browser) shows real "
-            "pictures/videos found under known user-content locations "
-            "(app data, DCIM, Photo Library Data). This list lets you "
-            "exclude a specific folder or file from that filter — e.g. "
-            "an app's own internal image cache that happens to sit "
-            "inside an otherwise-relevant app-data folder.\n\n"
-            "⚠ Excluding something here means it silently stops "
-            "appearing in the \"User Media\" filter — it can still hide "
-            "genuine evidence if used carelessly (including entries "
-            "someone else already added, if this list came from a "
-            "shared repo). Only add an entry if you've confirmed for "
-            "yourself it's really not worth seeing there. Removing an "
-            "entry is always available regardless of this setting.",
+            "⚠ An entry on the ignore list is left out of User Media, Web "
+            "Cache Media, zip unpacking, EXIF and the embedded-media "
+            "sweep (the header scan still reads it): it can hide genuine evidence if used carelessly (including "
+            "entries someone else already added, if this list came from a "
+            "shared repo). Only add an entry once you've confirmed it holds "
+            "nothing worth seeing. Removing an entry is always allowed; the "
+            "views then ask for Process Case to read what it left out.",
             style=WARNING_STYLE))
 
+        # This case's "Not Relevant" review (moved here 2026-12-12 from the
+        # User Media bookmark row's right-click menu): the dialog closes
+        # and the window runs it (FastZipBrowser._open_preferences).
+        self.case_action: str | None = None
+        has_case = bool(getattr(parent, '_case_dir', None))
+        case_row = QHBoxLayout()
+        case_row.addWidget(QLabel("This case:"))
+        for label, action, tip in (
+                ("Show Media Marked \"Not Relevant\"", 'seen',
+                 "The User Media files marked \"Not Relevant\", to check them."),
+                ("Show Media Excluded by Ignore List", 'ignored',
+                 "The User Media files the ignore list leaves out, to check it."),
+                ("Reset \"Not Relevant\" Marks…", 'reset',
+                 "Un-mark every file marked \"Not Relevant\" in this case, "
+                 "and select them again.")):
+            btn = QPushButton(label)
+            btn.setToolTip(tip if has_case else "Open a case first.")
+            btn.setEnabled(has_case)
+            btn.clicked.connect(partial(self._choose_case_action, action))
+            case_row.addWidget(btn)
+        case_row.addStretch()
+        layout.addLayout(case_row)
+
+        layout.addStretch()
+
         # ── AI Access ─────────────────────────────────────────────────────────
-        sep2 = QFrame()
-        sep2.setFrameShape(QFrame.Shape.HLine)
-        sep2.setFrameShadow(QFrame.Shadow.Sunken)
-        layout.addWidget(sep2)
+        layout = new_tab("AI")
         layout.addWidget(QLabel("<b>AI Access</b>"))
         self._ai_check = QCheckBox(
             "Allow AI access features (adds a Tools menu to share processed "
@@ -4930,10 +4882,164 @@ class PreferencesDialog(QDialog):
             "own dev machine.",
             style=WARNING_STYLE))
 
-        # ── Buttons ───────────────────────────────────────────────────────────
         layout.addStretch()
+
+        # ── Buttons ───────────────────────────────────────────────────────────
         btn_row, _cancel_btn, _save_btn = button_row(self, ok_text="Save", on_ok=self._on_save)
-        layout.addLayout(btn_row)
+        outer.addLayout(btn_row)
+        if start_tab is not None:
+            self._tabs.setCurrentIndex(start_tab)
+        self.resize(self.width(), 700)
+
+    def _build_media_views_explainer(self, layout, win) -> None:
+        """The Media & Views tab's account of what the User Media and Web
+        Cache Media views show and what they leave out, for the open case
+        when there is one (owner, 2026-12-12: "i am really consered that
+        after the user has viewed all files they have in really done so...
+        what is media file view. what folders are included and what are
+        spesificly exscluded. and the same for web chae... how are media
+        files defined"). Read-only: the controls are further down."""
+        adapter = getattr(win, '_adapter', None) if getattr(win, '_case_dir', None) else None
+        heading = lambda t: layout.addWidget(QLabel(f"<b>{t}</b>"))
+
+        heading("The two views")
+        layout.addWidget(note_label(
+            "<b>User Media</b>: every picture and video anywhere the phone and its "
+            "apps keep what the user made, received or looked at, i.e. everywhere "
+            "but the folders that hold no user data: app data, the camera roll, message attachments (iMessage, SMS, MMS, "
+            "chat apps), mail, notes, iCloud Drive, contact photos, notification "
+            "pictures, recent-app screenshots, and the same for every other user "
+            "or work profile on the phone.<br><br>"
+            "<b>Web Cache Media</b>: pictures a browser or app downloaded to show "
+            "a web page, found inside web cache records by Process Case's "
+            "embedded-media sweep. They were on the user's screen, but the user "
+            "didn't necessarily choose or save them, so they are not in User Media "
+            "and have a view of their own."))
+
+        heading("How a file counts as a picture or video")
+        layout.addWidget(note_label(
+            "By its extension (.jpg, .heic, .png, .mp4…), or by its content: "
+            "the header scan reads the start of every file in scope (below), "
+            "whatever its extension (Standard), so a picture renamed to .txt, "
+            ".db or with no extension is still found. Files unpacked from zip "
+            "files are checked the same way. Pictures stored inside databases "
+            "and property lists are found by the embedded-media sweep and listed "
+            "inside their database. Empty (0-byte) files are left out."))
+        if adapter is not None:
+            try:
+                with closing(_open_results_db(win._case_dir)) as db:
+                    tier = int(load_case_setting(db, 'header_scan_complete_tier', '0') or 0)
+            except Exception:
+                tier = 0
+            if tier >= 2:
+                state = f"This case: {_HEADER_SCAN_TIER_LABELS[tier]}: done."
+                style = NOTE_STYLE
+            else:
+                state = ("This case: " + ("no header scan yet" if tier == 0
+                                          else _HEADER_SCAN_TIER_LABELS[1])
+                         + ". Files with a known extension have not been checked; "
+                           "opening a view offers to run the Standard scan.")
+                style = WARNING_STYLE
+            layout.addWidget(note_label(state, style=style))
+
+        heading("Where they look")
+        import scan_rules
+        try:
+            android = win._is_android_archive() if adapter is not None else None
+        except Exception:
+            android = None
+        plats = ['android'] if android else ['ios'] if android is not None else ['ios', 'android']
+        n_out = sum(len(scan_rules.exclude_rules(p)) for p in plats)
+        layout.addWidget(note_label(
+            "Everywhere in the extraction except the folders that hold no user data "
+            f"({n_out}: app installs, the phone's own system files, files Apple or "
+            "Google downloads to every phone, and second views of folders already "
+            "scanned). The same for the header scan, zip unpacking, the embedded-media "
+            "sweep and Keyword Search's \"All User Data\" (one list, "
+            "config/scan_rules_ios.json and scan_rules_android.json). A folder not "
+            "on the list is always included, so a new one an app or update adds "
+            "is never missed."))
+        out_row = QHBoxLayout()
+        out_btn = QPushButton("Folders That Aren't User Data…")
+        out_btn.setToolTip("Each left-out folder, with the reason it holds no user data.")
+        out_btn.clicked.connect(lambda: _show_scan_folders_dialog(self, adapter, android))
+        out_row.addWidget(out_btn)
+        out_row.addStretch()
+        layout.addLayout(out_row)
+
+        heading("Apps and folders you skip: the ignore list")
+        layout.addWidget(note_label(
+            "Entries here are left out of User Media, Web Cache Media, zip "
+            "unpacking, EXIF and the embedded-media sweep, e.g. an app whose "
+            "pictures are never relevant (a streaming app's posters). The header "
+            "scan still reads them, so they keep their type and can be reviewed "
+            "with \"Show Media Excluded by Ignore List\". App folders are stored "
+            "by app id, so an entry applies to every case. Counts are the "
+            "pictures and videos each entry leaves out of User Media in this "
+            "case."))
+        self._ignore_counts_list = QListWidget()
+        self._ignore_counts_list.setMaximumHeight(140)
+        layout.addWidget(self._ignore_counts_list)
+        self._fill_ignore_counts(win, adapter)
+        ign_row = QHBoxLayout()
+        ign_btn = QPushButton("Manage Ignore List…")
+        ign_btn.setToolTip("Apps and folders you choose to skip, on top of the folders "
+                           "that hold no user data.")
+        ign_btn.clicked.connect(self._show_user_media_ignore_dialog)
+        ign_row.addWidget(ign_btn)
+        ign_row.addStretch()
+        layout.addLayout(ign_row)
+
+        heading("Also left out")
+        skip_n = len(embedded_media_skip_list.load(win._skip_list_platform())) \
+            if adapter is not None and hasattr(win, '_skip_list_platform') else None
+        layout.addWidget(note_label(
+            "• Hide: Duplicates (ticked) shows one copy of each set of identical "
+            "files; the copies are still bookmarked with it.<br>"
+            "• Hide: Seen (ticked) leaves out files marked \"Not Relevant\"; the "
+            "\"This case\" buttons below show them.<br>"
+            "• The embedded-media sweep also skips the databases on its own skip "
+            "list" + (f" ({skip_n} for this platform)" if skip_n is not None else "")
+            + " (Process Case ▸ View/Edit List)."))
+
+    def _fill_ignore_counts(self, win, adapter) -> None:
+        """The ignore list's entries (app name, folder), each with how many
+        User Media pictures and videos it leaves out of the open case
+        (counted off the window); the reason is the row's tooltip."""
+        rules = user_media_ignore_list.rules()
+        lst = self._ignore_counts_list
+        lst.clear()
+        if not rules:
+            QListWidgetItem("(empty)", lst)
+            return
+
+        def label(r):
+            if r['platform']:
+                plat = 'iPhone' if r['platform'] == 'ios' else 'Android'
+                where = 'whole app' if r['folder'] == '/' else r['folder']
+                return f"{r['name']} ({plat}) — {where}"
+            return r['name']
+        for r in rules:
+            item = QListWidgetItem(label(r) + ("" if adapter is None else "  —  counting…"), lst)
+            item.setToolTip("\n".join(x for x in (r['entry'], r['why'],
+                                                   ("Still included: " + r['kept']) if r['kept'] else "") if x))
+        metadata = getattr(win, 'full_metadata', None)
+        if adapter is None or not metadata or not hasattr(win, '_user_media_candidate_paths'):
+            return
+        keys = metadata.copy() if hasattr(metadata, 'table') else list(metadata)
+        cache = list(getattr(win, '_cache_media_children', ()) or ())
+
+        def count():
+            cands = win._user_media_candidate_paths(keys) + cache
+            return [sum(1 for p in cands if adapter.ignore_test(r['matches'], keep=False)(p)) for r in rules]
+
+        def done(counts):
+            try:
+                for i, (r, n) in enumerate(zip(rules, counts)):
+                    lst.item(i).setText(f"{label(r)}  —  {n:,}")
+            except RuntimeError:
+                pass           # the dialog closed first
+        off_window.run('prefs_ignore_counts', count, done=done)
 
     def _browse(self):
         folder = QFileDialog.getExistingDirectory(self, "Select Case Data Root",
@@ -4945,6 +5051,17 @@ class PreferencesDialog(QDialog):
         slots = [combo.currentData() for combo in self._slot_combos]
         text  = _format_archive_entry(self._example_archive, {'case_name_slots': slots})
         self._preview_label.setText(text or "<i>(empty — select at least one slot)</i>")
+
+    def _choose_case_action(self, action: str) -> None:
+        if action == 'reset' and QMessageBox.question(
+                self, "Reset \"Not Relevant\" Marks",
+                "Un-mark every file marked \"Not Relevant\" in this case and "
+                "select them all again?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        self.case_action = action
+        self._on_save()           # closes the dialog, keeping any other change made
 
     def _on_user_media_ignore_toggled(self, checked: bool):
         """Warn before enabling — see the checkbox's own note_label text
@@ -4983,7 +5100,6 @@ class PreferencesDialog(QDialog):
             'ai_backend':      self._ai_backend_combo.currentData(),
             'ai_dev_persist_credentials': self._ai_dev_check.isChecked(),
             'media_page_size': self._media_page_size_spin.value(),
-            'media_hide_seen': self._media_hide_seen_check.isChecked(),
             'user_media_ignore_editable': self._user_media_ignore_check.isChecked(),
             'worker_processes': self._worker_spin.value(),
             'disk_workers': self._disk_spin.value(),
@@ -5476,6 +5592,8 @@ class SingleFileEmbeddedMediaWorker(QThread):
             return
 
         kind = ems.classify_container_type(raw)
+        if kind is None and ems.cache_record_format(self._ui_path) in ('webkit', 'firefox'):
+            kind = 'cache'          # no magic of its own: named by its path
         if kind is None:
             # A best-effort, honest label for what this file's real
             # content actually is (reusing the same magic-byte
@@ -5516,6 +5634,12 @@ class SingleFileEmbeddedMediaWorker(QThread):
             # a sparse cache file's Content-Type is in its '_0' record
             try:
                 partner = z.open(self._adapter.resolve(self._ui_path[:-2] + '_0')).read()
+            except Exception:
+                partner = None
+        elif kind == 'cache' and ems.cache_record_format(self._ui_path) == 'webkit':
+            # a WebKit record's body, when not inline
+            try:
+                partner = z.open(self._adapter.resolve(self._ui_path + '-blob')).read()
             except Exception:
                 partner = None
 
@@ -5674,6 +5798,44 @@ class SingleFileEmbeddedMediaDialog(QDialog):
         self._close_btn.setEnabled(True)
 
 
+def _ask_skip_reason(parent, entry: str):
+    """Ask why *entry* goes on the embedded-media skip list (required) and
+    what it was checked against; (why, checked), or None when cancelled.
+    Since 2026-12-13 every entry carries its reason, shown in View/Edit
+    List, so an examiner can always see why a database was not searched."""
+    import html
+    from PySide6.QtWidgets import QDialogButtonBox, QPlainTextEdit
+    dlg = QDialog(parent)
+    dlg.setWindowTitle("Why Skip This Database?")
+    dlg.setMinimumWidth(560)
+    lay = QVBoxLayout(dlg)
+    lay.addWidget(note_label(
+        f"<b>{html.escape(entry)}</b><br>will be left out of the embedded-media sweep "
+        "on every case of this platform. Say why, so whoever reads the case can "
+        "see it: what the database holds and why no picture in it matters."))
+    lay.addWidget(QLabel("Why it is skipped (required):"))
+    why = QPlainTextEdit()
+    why.setPlaceholderText("e.g. Google Maps vector map tiles; no pictures of the "
+                           "user's own, only map data.")
+    why.setFixedHeight(80)
+    lay.addWidget(why)
+    lay.addWidget(QLabel("What you checked (optional):"))
+    checked = QLineEdit()
+    checked.setPlaceholderText("e.g. Opened it on this case: 852 tiles, no images found")
+    lay.addWidget(checked)
+    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    ok = buttons.button(QDialogButtonBox.Ok)
+    ok.setText("Add to Skip List")
+    ok.setEnabled(False)
+    why.textChanged.connect(lambda: ok.setEnabled(bool(why.toPlainText().strip())))
+    buttons.accepted.connect(dlg.accept)
+    buttons.rejected.connect(dlg.reject)
+    lay.addWidget(buttons)
+    if dlg.exec() != QDialog.Accepted:
+        return None
+    return why.toPlainText().strip(), checked.text().strip()
+
+
 class EmbeddedMediaSkipListDialog(QDialog):
     """View/edit the known-noise skip list (app/embedded_media_skip_list.py)
     — added 2026-09-24, direct request: "make it that the user can [use]
@@ -5702,7 +5864,7 @@ class EmbeddedMediaSkipListDialog(QDialog):
         super().__init__(parent)
         self._platform = platform
         self.setWindowTitle(f"Embedded-Media Skip List ({platform.capitalize()})")
-        self.setMinimumSize(520, 420)
+        self.setMinimumSize(980, 560)
         # For "Add…"'s own validation, below — the currently open
         # archive's real ui_paths, so a typo or wrong path gets caught
         # immediately rather than silently matching nothing forever.
@@ -5741,8 +5903,23 @@ class EmbeddedMediaSkipListDialog(QDialog):
             "equally irrelevant everywhere it appears (a bundled "
             "third-party SDK cache, say)."))
 
-        self._list = QListWidget()
-        self._list.addItems(embedded_media_skip_list.load(self._platform))
+        # each entry with why it is skipped and what it was checked
+        # against (2026-12-13)
+        self._list = QTableWidget(0, 3)
+        self._list.setHorizontalHeaderLabels(("Entry", "Why it is skipped", "Checked"))
+        self._list.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self._list.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self._list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self._list.setWordWrap(True)
+        self._list.verticalHeader().setVisible(False)
+        hdr = self._list.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.Interactive)
+        hdr.setSectionResizeMode(1, QHeaderView.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.Interactive)
+        self._list.setColumnWidth(0, 300)
+        self._list.setColumnWidth(2, 240)
+        hdr.sectionResized.connect(lambda *_: self._list.resizeRowsToContents())
+        self._fill()
         layout.addWidget(self._list, 1)
 
         btn_row = QHBoxLayout()
@@ -5784,61 +5961,98 @@ class EmbeddedMediaSkipListDialog(QDialog):
                 QMessageBox.StandardButton.No)
             if proceed != QMessageBox.StandardButton.Yes:
                 return
-        embedded_media_skip_list.add_entry(text, self._platform)
+        reason = _ask_skip_reason(self, text)
+        if reason is None:
+            return
+        embedded_media_skip_list.add_entry(text, self._platform, *reason)
         self._refresh_list()
 
     def _on_remove(self):
-        item = self._list.currentItem()
+        row = self._list.currentRow()
+        item = self._list.item(row, 0) if row >= 0 else None
         if item is None:
             return
-        embedded_media_skip_list.remove_entry(item.text(), self._platform)
+        embedded_media_skip_list.remove_entry(item.data(Qt.UserRole), self._platform)
         self._refresh_list()
 
+    def _fill(self):
+        rules = embedded_media_skip_list.rules(self._platform)
+        self._list.setRowCount(len(rules))
+        for r, rule in enumerate(rules):
+            entry = QTableWidgetItem(rule["entry"])
+            entry.setData(Qt.UserRole, rule["entry"])
+            why = QTableWidgetItem(rule["why"] or "No reason recorded")
+            if not rule["why"]:
+                why.setForeground(QColor("gray"))
+                f = why.font(); f.setItalic(True); why.setFont(f)
+            checked = QTableWidgetItem(rule["checked"])
+            checked.setForeground(QColor("gray"))
+            for c, it in enumerate((entry, why, checked)):
+                it.setToolTip(rule["why"] or "")
+                self._list.setItem(r, c, it)
+        self._list.resizeRowsToContents()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._list.resizeRowsToContents()
+
     def _refresh_list(self):
-        self._list.clear()
-        self._list.addItems(embedded_media_skip_list.load(self._platform))
+        self._fill()
 
 
 class UserMediaIgnoreListDialog(QDialog):
-    """View/edit the Media Browser's "User Media" ignore list
-    (app/user_media_ignore_list.py) — added 2026-09-27, reached from
-    Preferences ▸ Media Browser's own "Manage Ignore List…" button, or
-    the File Browser's own right-click menu (which adds/removes without
-    opening this dialog at all — see FastZipBrowser._get_paths_for_media_
-    ignore and its two connected actions).
+    """View/edit the shared ignore list (app/user_media_ignore_list.py),
+    from Preferences' "Manage Ignore List…" buttons; the File Browser's
+    right-click menu adds and removes paths without opening it.
 
-    Unlike embedded_media_skip_list.py, this is a single flat GLOBAL list
-    (not split per platform) — see that module's own docstring for why a
-    real ui_path never needs the platform split a bare filename would.
-    REMOVING an entry is always available here regardless of the
-    "allow adding" preference — only creating a NEW exclusion carries the
-    real risk (silently hiding content from the filter) that preference
-    exists to gate."""
+    Since 2026-12-13 (owner: "the app name then the subfolder being
+    excluded, if all just /, then a description of why and if not all
+    files then info on that. make that a user can add") each row is an app
+    rule: app, platform, folder ('/' = the whole app), why, and what is
+    still included; paths and '*' patterns are listed after the apps.
+    REMOVING is always allowed; adding is gated by the "allow adding"
+    preference, since an entry hides pictures from review."""
+
+    _COLS = ("App", "Platform", "Folder skipped", "Why", "Still included")
 
     def __init__(self, allow_add: bool, parent=None):
         super().__init__(parent)
         self._allow_add = allow_add
-        self.setWindowTitle("User Media Ignore List")
-        self.setMinimumSize(560, 420)
+        self.setWindowTitle("Ignore List")
+        self.setMinimumSize(980, 520)
         layout = QVBoxLayout(self)
         layout.addWidget(note_label(
-            "Folders and files listed here are excluded from the Media "
-            "Browser's \"User Media\" filter specifically — they still "
-            "show up everywhere else (the ordinary File Browser, Media "
-            "Browser, search, exports). A folder entry excludes its "
-            "entire real subtree, not just files directly inside it.\n\n"
-            "Removing an entry here always works. Adding a new one" +
-            ("" if allow_add else
-             " is currently turned off — enable \"Allow adding to the "
-             "User Media ignore list\" in Preferences ▸ Media Browser "
-             "first.")))
-
-        self._list = QListWidget()
-        self._list.addItems(user_media_ignore_list.load())
-        layout.addWidget(self._list, 1)
-
+            "Apps and folders whose pictures are never worth reviewing (a streaming "
+            "app's posters, an app's own artwork). They are left out of User Media, "
+            "Web Cache Media, zip unpacking, EXIF and the embedded-media sweep; the "
+            "header scan and Keyword Search still read them. Folder \"/\" skips the "
+            "whole app. Only skip an app the user can't message or send media with; "
+            "for any other app skip just the folder of its own artwork and say what "
+            "is still included.\n\nRemoving an entry always works. Adding " +
+            ("is on." if allow_add else
+             "is turned off: tick \"Allow adding to the ignore list\" in "
+             "Preferences ▸ Media Browser first.")))
+        self._table = QTableWidget(0, len(self._COLS))
+        self._table.setHorizontalHeaderLabels(self._COLS)
+        self._table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self._table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self._table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self._table.setWordWrap(True)
+        self._table.verticalHeader().setVisible(False)
+        hdr = self._table.horizontalHeader()
+        for i, w in enumerate((150, 80, 230)):
+            self._table.setColumnWidth(i, w)
+        hdr.setSectionResizeMode(3, QHeaderView.Stretch)
+        self._table.setColumnWidth(4, 260)
+        # row heights follow the wrapped text at the columns' real widths
+        hdr.sectionResized.connect(lambda *_: self._table.resizeRowsToContents())
+        layout.addWidget(self._table, 1)
         btn_row = QHBoxLayout()
-        self._add_btn = QPushButton("Add…")
+        self._add_app_btn = QPushButton("Add App…")
+        self._add_app_btn.setEnabled(allow_add)
+        self._add_app_btn.clicked.connect(self._on_add_app)
+        btn_row.addWidget(self._add_app_btn)
+        self._add_btn = QPushButton("Add Path or Pattern…")
         self._add_btn.setEnabled(allow_add)
         self._add_btn.clicked.connect(self._on_add)
         btn_row.addWidget(self._add_btn)
@@ -5850,27 +6064,100 @@ class UserMediaIgnoreListDialog(QDialog):
         close_btn.clicked.connect(self.accept)
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
+        self._refresh_list()
+
+    def _refresh_list(self):
+        rules = user_media_ignore_list.rules()
+        t = self._table
+        t.setRowCount(len(rules))
+        for row, r in enumerate(rules):
+            plat = {'ios': 'iPhone', 'android': 'Android'}.get(r['platform'], '—')
+            folder = ('/ (whole app)' if r['folder'] == '/' else r['folder']) if r['platform'] else r['entry']
+            vals = (r['name'] + (f"\n{r['app_id']}" if r['app_id'] else ''), plat, folder,
+                    r['why'] or '(no reason recorded)',
+                    r['kept'] or ('—' if r['folder'] == '/' or not r['platform'] else ''))
+            for col, v in enumerate(vals):
+                item = QTableWidgetItem(v)
+                item.setToolTip(v)
+                item.setData(Qt.UserRole, r['entry'])
+                t.setItem(row, col, item)
+        t.resizeRowsToContents()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._table.resizeRowsToContents()
+
+    def _on_add_app(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Add App to the Ignore List")
+        dlg.setMinimumWidth(560)
+        form = QFormLayout(dlg)
+        name = QLineEdit()
+        plat = QComboBox()
+        plat.addItem("iPhone", 'ios')
+        plat.addItem("Android", 'android')
+        app_id = QLineEdit()
+        app_id.setPlaceholderText("com.netflix.Netflix (iPhone bundle id) or com.netflix.mediaclient (Android package)")
+        folder = QLineEdit("/")
+        folder.setToolTip("\"/\" skips the whole app; otherwise a folder inside the app's "
+                          "container, e.g. /Library/Caches/skins")
+        why = QTextEdit()
+        why.setPlaceholderText("Why its pictures are never relevant, and that the user "
+                               "can't message or send media with it (whole app)")
+        why.setFixedHeight(70)
+        kept = QTextEdit()
+        kept.setPlaceholderText("Only when a folder is skipped: what is still included "
+                                "(databases, messages, downloads…)")
+        kept.setFixedHeight(60)
+        form.addRow("App name:", name)
+        form.addRow("Platform:", plat)
+        form.addRow("App id:", app_id)
+        form.addRow("Folder skipped:", folder)
+        form.addRow("Why:", why)
+        form.addRow("Still included:", kept)
+        err = QLabel("")
+        err.setStyleSheet(f"color: {ERROR_COLOR};")
+        err.setWordWrap(True)
+        form.addRow(err)
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(dlg.reject)
+        ok = QPushButton("Add")
+        ok.setDefault(True)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        form.addRow(row)
+
+        def accept():
+            try:
+                user_media_ignore_list.add_app_rule(
+                    name.text(), plat.currentData(), app_id.text(), folder.text(),
+                    why.toPlainText(), kept.toPlainText())
+            except ValueError as exc:
+                err.setText(str(exc))
+                return
+            dlg.accept()
+        ok.clicked.connect(accept)
+        if dlg.exec():
+            self._refresh_list()
 
     def _on_add(self):
         text, ok = QInputDialog.getText(
-            self, "Add to User Media Ignore List",
-            "Folder or file path (e.g. mobile/Containers/Data/"
-            "Application/<bundle>/Library/Caches/icons):")
+            self, "Add Path or Pattern",
+            "Folder or file path (e.g. mobile/Containers/Data/Application/<bundle>/"
+            "Library/Caches/icons), or a '*' pattern:")
         if not ok or not text.strip():
             return
         user_media_ignore_list.add_entries([text.strip()])
         self._refresh_list()
 
     def _on_remove(self):
-        item = self._list.currentItem()
+        item = self._table.currentItem()
         if item is None:
             return
-        user_media_ignore_list.remove_entry(item.text())
+        user_media_ignore_list.remove_entry(item.data(Qt.UserRole))
         self._refresh_list()
-
-    def _refresh_list(self):
-        self._list.clear()
-        self._list.addItems(user_media_ignore_list.load())
 
 
 class FilterSortPresetDialog(QDialog):
@@ -5908,8 +6195,15 @@ class FilterSortPresetDialog(QDialog):
                    ("equals", "Equals"))
 
     def __init__(self, headers: list, type_values: list,
-                existing: dict | None, parent=None):
+                existing: dict | None, parent=None,
+                current_folder: str | None = None, ticked_folders=(),
+                folder_exists=None, new_kind: str = file_browser_presets.KIND_FILTER):
         super().__init__(parent)
+        self._existing = dict(existing) if existing else None
+        self._current_folder = current_folder
+        self._ticked_folders = sorted(ticked_folders or ())
+        self._folder_exists = folder_exists or (lambda _p: True)
+        self._open_requested = False
         self._headers = list(headers)
         self._other_headers = [h for h in headers
                                if h not in self._TIME_HEADERS and h != 'Type']
@@ -5931,6 +6225,69 @@ class FilterSortPresetDialog(QDialog):
         self.name_edit = QLineEdit(existing['name'] if existing else '')
         name_row.addWidget(self.name_edit, 1)
         layout.addLayout(name_row)
+
+        # Filter or View (owner 2026-12-12): a filter narrows what is listed
+        # now; a view also says where to look, and selects what it finds.
+        builtin = bool(existing and existing.get('builtin'))
+        is_view = file_browser_presets.is_view(existing) if existing else (
+            new_kind == file_browser_presets.KIND_VIEW)
+        kind_row = QHBoxLayout()
+        self.kind_filter_radio = QRadioButton("Filter: narrows the files listed now")
+        self.kind_view_radio = QRadioButton("View: selects the files in chosen places, then filters them")
+        (self.kind_view_radio if is_view else self.kind_filter_radio).setChecked(True)
+        kind_row.addWidget(self.kind_filter_radio)
+        kind_row.addWidget(self.kind_view_radio)
+        kind_row.addStretch()
+        layout.addLayout(kind_row)
+
+        self.view_box = QGroupBox("Where the view looks")
+        view_v = QVBoxLayout(self.view_box)
+        src = file_browser_presets.view_source(existing) if is_view and existing else (
+            file_browser_presets.SOURCE_FOLDERS)
+        self._view_source = src
+        self.view_folder_list = QListWidget()
+        self.view_folder_list.setMaximumHeight(90)
+        folder_btns = QHBoxLayout()
+        if src == file_browser_presets.SOURCE_FOLDERS:
+            for f in ((existing or {}).get('source') or {}).get('folders') or []:
+                self._add_view_folder(f)
+            view_v.addWidget(self.view_folder_list)
+            add_open = QPushButton("Add Folder Open Now")
+            add_open.setEnabled(bool(current_folder))
+            add_open.setToolTip(current_folder or "No folder is open.")
+            add_open.clicked.connect(lambda: self._add_view_folder(self._current_folder))
+            add_ticked = QPushButton("Add Ticked Folders")
+            add_ticked.setEnabled(bool(self._ticked_folders))
+            add_ticked.clicked.connect(lambda: [self._add_view_folder(f) for f in self._ticked_folders])
+            rm = QPushButton("Remove Selected")
+            rm.clicked.connect(lambda: self.view_folder_list.takeItem(self.view_folder_list.currentRow()))
+            for b in (add_open, add_ticked, rm):
+                folder_btns.addWidget(b)
+            folder_btns.addStretch()
+            view_v.addLayout(folder_btns)
+        else:
+            view_v.addWidget(QLabel(
+                "Built in: the User Media locations for this case's platform, "
+                "less the ignore list." if src == file_browser_presets.SOURCE_USER_MEDIA
+                else "Built in: the media found inside web cache records "
+                     "(Process Case's embedded media sweep)."))
+        hide_row = QHBoxLayout()
+        hide_row.addWidget(QLabel("In the Media Browser, hide:"))
+        self.view_hide_dup_chk = QCheckBox("Duplicates")
+        self.view_hide_dup_chk.setChecked(bool((existing or {}).get('hide_duplicates', True)))
+        self.view_hide_seen_chk = QCheckBox("Seen")
+        self.view_hide_seen_chk.setChecked(bool((existing or {}).get('hide_seen', True)))
+        hide_row.addWidget(self.view_hide_dup_chk)
+        hide_row.addWidget(self.view_hide_seen_chk)
+        hide_row.addStretch()
+        view_v.addLayout(hide_row)
+        layout.addWidget(self.view_box)
+        self.kind_view_radio.toggled.connect(self.view_box.setVisible)
+        self.view_box.setVisible(is_view)
+        if builtin:
+            self.name_edit.setReadOnly(True)
+            self.kind_filter_radio.setEnabled(False)
+            self.kind_view_radio.setEnabled(False)
 
         # ── Time & Date ──────────────────────────────────────────────
         date_box = QGroupBox("Time && Date")
@@ -6049,10 +6406,16 @@ class FilterSortPresetDialog(QDialog):
         # ── Save / Cancel / Delete ───────────────────────────────────
         btn_row = QHBoxLayout()
         self.delete_btn = QPushButton("Delete Preset")
-        self.delete_btn.setVisible(existing is not None)
+        self.delete_btn.setVisible(existing is not None and not builtin)
         self.delete_btn.clicked.connect(self._on_delete)
         btn_row.addWidget(self.delete_btn)
         btn_row.addStretch()
+        self.open_btn = QPushButton("Save && Open View")
+        self.open_btn.setToolTip("Save, then open the view: its files are selected.")
+        self.open_btn.clicked.connect(self._on_save_and_open)
+        self.open_btn.setVisible(is_view)
+        self.kind_view_radio.toggled.connect(self.open_btn.setVisible)
+        btn_row.addWidget(self.open_btn)
         save_btn = QPushButton("Save")
         save_btn.clicked.connect(self._on_save)
         cancel_btn = QPushButton("Cancel")
@@ -6172,12 +6535,44 @@ class FilterSortPresetDialog(QDialog):
         self._deleted = True
         self.accept()
 
+    def _add_view_folder(self, folder: str | None) -> None:
+        if not folder:
+            return
+        folder = folder.rstrip('/')
+        have = {self.view_folder_list.item(i).data(Qt.ItemDataRole.UserRole)
+                for i in range(self.view_folder_list.count())}
+        if folder in have:
+            return
+        item = QListWidgetItem(folder if self._folder_exists(folder)
+                               else f"{folder}   (not on this case)")
+        item.setData(Qt.ItemDataRole.UserRole, folder)
+        self.view_folder_list.addItem(item)
+
+    def _view_folders(self) -> list:
+        return [self.view_folder_list.item(i).data(Qt.ItemDataRole.UserRole)
+                for i in range(self.view_folder_list.count())]
+
     def _on_save(self):
         if not self.name_edit.text().strip():
             QMessageBox.warning(self, "Name Required", "Enter a name for this preset.")
             return
+        if (self.kind_view_radio.isChecked()
+                and self._view_source == file_browser_presets.SOURCE_FOLDERS
+                and not self._view_folders()):
+            QMessageBox.warning(self, "Folders Required",
+                                "Add at least one folder for the view to look in.")
+            return
         self._deleted = False
         self.accept()
+
+    def _on_save_and_open(self):
+        self._open_requested = True
+        self._on_save()
+        if self.result() != QDialog.DialogCode.Accepted:
+            self._open_requested = False
+
+    def open_requested(self) -> bool:
+        return self._open_requested and self.kind_view_radio.isChecked()
 
     def was_deleted(self) -> bool:
         return self._deleted
@@ -6185,19 +6580,29 @@ class FilterSortPresetDialog(QDialog):
     def result_preset(self) -> dict:
         """Call after exec() returns Accepted and was_deleted() is False."""
         checked = self._checked_types()
-        return {
+        out = {
             'name': self.name_edit.text().strip(),
             'date_filters': list(self._date_filters),
             'type_filter': {'types': checked} if checked else None,
             'text_filters': list(self._text_filters),
             'sort': list(self._sort_levels),
         }
+        if self.kind_view_radio.isChecked():
+            src = ({"type": file_browser_presets.SOURCE_FOLDERS, "folders": self._view_folders()}
+                   if self._view_source == file_browser_presets.SOURCE_FOLDERS
+                   else {"type": self._view_source})
+            out.update(kind=file_browser_presets.KIND_VIEW, source=src,
+                       hide_duplicates=self.view_hide_dup_chk.isChecked(),
+                       hide_seen=self.view_hide_seen_chk.isChecked())
+            if self._existing and self._existing.get('builtin'):
+                out['builtin'] = True
+        return out
 
 
 class ProcessDialog(QDialog):
     """Lets the user view header-scan history and re-run the file header scan."""
     header_scan_done       = Signal(object)
-    header_scan_tier_done  = Signal(int)   # emitted ONLY for an actual tier upgrade run — see _on_header_done
+    header_scan_tier_done  = Signal(int)   # a tier upgrade run finished (its tier), or stopped partway (0) — see _on_header_done
     header_types_cleared   = Signal()   # emitted before a rescan so the main window can reset
     nested_extraction_done = Signal()   # emitted after NestedArchiveWorker finishes
     embedded_media_scan_done = Signal()   # emitted after EmbeddedMediaScanWorker finishes
@@ -6214,7 +6619,7 @@ class ProcessDialog(QDialog):
     def __init__(self, zip_path, case_dir, ffs_adapter, ui_metadata,
                  delta=None, preselect_nested=False,
                  auto_archive_selection=False,
-                 preselect_tier1=False, preselect_embedded_media=False,
+                 preselect_header_scan=False, preselect_embedded_media=False,
                  is_android=False, guid_to_bundle=None, folder_map=None,
                  leveldb_coverage_fn=None, leveldb_index_fn=None,
                  tier_counts=None, request_tier3_count_fn=None,
@@ -6251,7 +6656,7 @@ class ProcessDialog(QDialog):
         # never matched anything before this.
         self._guid_to_bundle = guid_to_bundle or {}
         self._folder_map     = folder_map
-        # preselect_tier1/preselect_embedded_media (added 2026-09-26) are
+        # preselect_header_scan/preselect_embedded_media (added 2026-09-26) are
         # for FastZipBrowser._open_process_dialog_for_new_case — the
         # first-load flow that hands off from the Timestamp Display
         # dialog straight to here with sensible defaults pre-ticked
@@ -6338,10 +6743,12 @@ class ProcessDialog(QDialog):
         self._header_status_label = QLabel()
         self._header_status_label.setWordWrap(True)
         header_status_row.addWidget(self._header_status_label, 1)
-        scan_folders_btn = QPushButton("Scanned Folders…")
+        scan_folders_btn = QPushButton("Folders Left Out…")
         scan_folders_btn.setToolTip(
-            "Show which folders Tier 1/2 restrict to — files outside these "
-            "keep their plain extension-based type unless Tier 3 is used.")
+            "Standard reads every file except those in folders that hold no user "
+            "data (app installs, the phone's system files): this shows each one "
+            "with the reason. Files there keep their extension-based type unless "
+            "Everything is used. User Media and Search use the same list.")
         scan_folders_btn.clicked.connect(self._show_scan_folders)
         header_status_row.addWidget(scan_folders_btn)
         layout.addLayout(header_status_row)
@@ -6385,8 +6792,9 @@ class ProcessDialog(QDialog):
             "animations, Android libraries), listed in the log.\n"
             "An archive that would unpack to over 20 GB, or over 1000 times its size, "
             "or fill the case drive, is not unpacked and is listed as failed.\n"
-            "Extensionless archives are already covered by this case's own "
-            "header scan (at least Tier 1 always runs at case creation).")
+            "Archives with a wrong or missing extension are found by the "
+            "header scan, which runs first. Folders on the ignore list are "
+            "not unpacked.")
         layout.addWidget(self._chk_nested)
 
         # Embedded-media sweep (added 2026-09-22, see app/embedded_media_scan.py
@@ -6624,12 +7032,12 @@ class ProcessDialog(QDialog):
             self._chk_integrity.setChecked(False)
             self._chk_nested.setChecked(True)
             QTimer.singleShot(0, self._run_operations)
-        # preselect_tier1/preselect_embedded_media — the new-case flow's
+        # preselect_header_scan/preselect_embedded_media — the new-case flow's
         # own defaults (see FastZipBrowser._open_process_dialog_for_new_case)
         # — tick the boxes but deliberately never auto-run; the examiner
         # reviews and clicks Run themselves.
-        if preselect_tier1 and 1 in self._tier_radios:
-            self._tier_radios[1].setChecked(True)
+        if preselect_header_scan and 2 in self._tier_radios and self._tier_radios[2].isEnabled():
+            self._tier_radios[2].setChecked(True)
         if preselect_embedded_media:
             self._chk_embedded_media.setChecked(True)
 
@@ -6679,7 +7087,11 @@ class ProcessDialog(QDialog):
         self._integrity_hist_btn.setVisible(True)
 
     def _show_scan_folders(self):
-        _show_scan_folders_dialog(self, self._adapter)
+        try:
+            android = self._adapter.is_android(self._folder_map)
+        except Exception:
+            android = None
+        _show_scan_folders_dialog(self, self._adapter, android)
 
     def _show_integrity_history(self):
         history = self._load_integrity_history()
@@ -6974,7 +7386,7 @@ class ProcessDialog(QDialog):
         self._selected_upgrade_tier = 0
         self._checked_tier_radio_id = 0
         self._tier_radios = {}
-        for t in (1, 2, 3):
+        for t in (2, 3):    # Standard and Everything (Tier 1 no longer offered)
             already_done = t <= self._current_tier
             stale_highest = already_done and t == self._current_tier and self._current_tier_stale
             label = _HEADER_SCAN_TIER_LABELS[t]
@@ -6996,9 +7408,10 @@ class ProcessDialog(QDialog):
         for t, rb in self._tier_radios.items():
             rb.toggled.connect(lambda checked, t=t: self._on_process_tier_toggled(t, checked))
         self._candidate_count = 0
-        # The highest already-run tier (status only, disabled) — or Tier 1
-        # as a real, actionable default when nothing has run yet.
-        default_tier = min(max(self._current_tier, 1), 3)
+        # The highest already-run tier (status only, disabled) — or
+        # Standard as a real, actionable default when nothing (or only the
+        # older Tier 1) has run yet.
+        default_tier = min(max(self._current_tier, 2), 3)
         # Tier 3 never needs its own confirm gate for this programmatic
         # default selection — only a deliberate user click should ever
         # show that dialog. _tier_building_default is checked (via
@@ -7173,9 +7586,9 @@ class ProcessDialog(QDialog):
             text = ("Covers: every SQLite database, plist and web cache "
                     "record in the entire archive, including OS/system areas.")
         else:
-            text = ("Covers: SQLite databases, plists and web cache records inside app/user-"
-                    "accessible areas only — the same areas the header "
-                    "scan's own Tier 1/2 restrict to.")
+            text = ("Covers: SQLite databases, plists and web cache records everywhere "
+                    "except the folders that hold no user data — the same as the header "
+                    "scan and User Media — minus the ignore list.")
         text += (" Includes content recovered from freed pages, in-page "
                 "freeblocks, and WAL history, not just what's currently live.")
         self._embedded_scope_label.setText(text)
@@ -7557,8 +7970,18 @@ class ProcessDialog(QDialog):
                 # keys can otherwise diverge (the creation-time path's
                 # optimistic write happens far earlier, before its scan
                 # even starts).
-                if not cancelled and self._pending_upgrade_tier > 0:
+                if cancelled:
+                    # _start_header_scan cleared the earlier results before
+                    # this scan began, so no tier is complete any more: the
+                    # old one must not stay on record over results that are
+                    # partly gone (2026-12-12). The banner says so.
                     with closing(_open_results_db(self._case_dir)) as results_db:
+                        save_case_setting(results_db, 'header_scan_tier', '0')
+                        save_case_setting(results_db, 'header_scan_complete_tier', '0')
+                        save_case_setting(results_db, HEADER_SCAN_STOPPED_KEY, '1')
+                elif self._pending_upgrade_tier > 0:
+                    with closing(_open_results_db(self._case_dir)) as results_db:
+                        save_case_setting(results_db, HEADER_SCAN_STOPPED_KEY, '0')
                         save_case_setting(results_db, 'header_scan_tier',
                                           str(self._pending_upgrade_tier))
                         save_case_setting(results_db, 'header_scan_complete_tier',
@@ -7572,6 +7995,8 @@ class ProcessDialog(QDialog):
                 pass
 
         self.header_scan_done.emit(results)
+        if cancelled:
+            self.header_scan_tier_done.emit(0)      # the banner shows it stopped
         if not cancelled and self._pending_upgrade_tier > 0:
             self.header_scan_tier_done.emit(self._pending_upgrade_tier)
             # stages done before that go by type run again
@@ -7594,10 +8019,11 @@ class ProcessDialog(QDialog):
             # identical to what n_found always was).
             new, mismatch = _classify_header_scan_results(results)
             if cancelled:
-                msg = (f"Cancelled — {new:,} newly identified before cancellation")
+                msg = (f"Header scan stopped partway — {new:,} newly identified before it stopped")
                 if mismatch:
                     msg += f", {mismatch:,} mismatched extension{'s' if mismatch != 1 else ''} found"
-                msg += "."
+                msg += (". No header scan is recorded as complete for this case now; "
+                        "run Standard again.")
             else:
                 msg = (f"Header scan done — {new:,} newly identified")
                 if mismatch:
@@ -7877,22 +8303,30 @@ class ProcessDialog(QDialog):
             return 'data integrity hash', self._integrity_worker
         return None
 
-    def _ask_cancel_choice(self, stage_name: str) -> str | None:
-        """'all', 'stage', or None (keep running). Before 2026-11-20 Cancel
-        silently stopped the running stage and the integrity hash, and the
-        later stages then started anyway (a header-scan cancel also skipped
-        archive extraction), so one press never meant "stop"."""
+    def _ask_cancel_choice(self, stage_name: str, hash_too: bool = False) -> str | None:
+        """'all', 'stage', 'hash' or None (keep running). Before 2026-11-20
+        Cancel silently stopped the running stage and the integrity hash,
+        and the later stages then started anyway (a header-scan cancel also
+        skipped archive extraction), so one press never meant "stop".
+        *hash_too*: the integrity hash is running beside *stage_name*, so it
+        gets its own button (2026-12-12): "Skip this stage" pressed to get
+        rid of the hash used to stop the header scan or the sweep instead."""
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle("Cancel Process Case")
         box.setText(f"Stop every stage, or skip only the one running now ({stage_name})?")
-        box.setInformativeText(
-            "Skip this stage: the stages after it still run, and the data "
-            "integrity hash keeps running.\n"
-            "Stop all stages: nothing more starts and the hash stops too.\n"
-            "What is already saved is kept either way.")
+        lines = [f"Skip {stage_name}: it is not recorded as finished, and the "
+                 "stages after it still run."]
+        if hash_too:
+            lines.append("Skip the integrity hash: only the hash stops; "
+                         f"{stage_name} and the stages after it carry on.")
+        lines.append("Stop all stages: nothing more starts and the hash stops too.")
+        lines.append("What is already saved is kept either way.")
+        box.setInformativeText("\n".join(lines))
         all_btn = box.addButton("Stop all stages", QMessageBox.ButtonRole.DestructiveRole)
-        skip_btn = box.addButton("Skip this stage", QMessageBox.ButtonRole.AcceptRole)
+        skip_btn = box.addButton(f"Skip {stage_name}", QMessageBox.ButtonRole.AcceptRole)
+        hash_btn = (box.addButton("Skip the integrity hash", QMessageBox.ButtonRole.AcceptRole)
+                    if hash_too else None)
         keep_btn = box.addButton("Keep running", QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(keep_btn)
         box.setEscapeButton(keep_btn)
@@ -7902,7 +8336,13 @@ class ProcessDialog(QDialog):
             return 'all'
         if clicked is skip_btn:
             return 'stage'
+        if hash_btn is not None and clicked is hash_btn:
+            return 'hash'
         return None
+
+    def _integrity_hash_running(self) -> bool:
+        w = getattr(self, '_integrity_worker', None)
+        return bool(w and w.isRunning())
 
     def _on_cancel(self):
         if getattr(self, '_waiting_for_case_open', False):
@@ -7913,8 +8353,15 @@ class ProcessDialog(QDialog):
         stage = self._running_stage()
         if stage is None:
             return                       # between stages: nothing running to cancel
-        choice = self._ask_cancel_choice(stage[0])
+        choice = self._ask_cancel_choice(
+            stage[0], hash_too=(stage[1] is not self._integrity_worker
+                                and self._integrity_hash_running()))
         if choice is None:
+            return
+        if choice == 'hash':
+            if self._integrity_hash_running():
+                self._integrity_cancelled = True
+                self._integrity_worker.requestInterruption()
             return
         if choice == 'all':
             self._cancel_all = True
@@ -8075,8 +8522,10 @@ class ProcessDialog(QDialog):
             total_hits = summary.get('total_hits', 0)
             recovered = (summary.get('recovered_pictures', 0)
                         + summary.get('recovered_videos', 0))
-            msg = (f"Embedded-media sweep done — {total_hits:,} item(s) found "
-                  f"across {summary.get('total_files', 0):,} file(s)")
+            complete = summary.get('complete', True)
+            msg = (f"Embedded-media sweep {'done' if complete else 'stopped partway — not finished'}"
+                  f" — {total_hits:,} item(s) found "
+                  f"{'across' if complete else 'so far, of'} {summary.get('total_files', 0):,} file(s)")
             if recovered:
                 msg += f", {recovered:,} recovered from deleted content"
             skip_notes = []
@@ -8089,7 +8538,19 @@ class ProcessDialog(QDialog):
             if skip_notes:
                 msg += f" ({', '.join(skip_notes)}, skipped)"
             msg += "."
+            if not complete:
+                msg += (" It is not recorded as finished: the views that need it "
+                        "will ask for it again, and the next run reads only the "
+                        "files it did not reach.")
             self._status_label.setText(msg)
+            if self._case_dir and complete:
+                try:
+                    with closing(_open_results_db(self._case_dir)) as db:
+                        _save_ignore_list_used(
+                            db, 'embedded_media',
+                            everything=not self._rb_embedded_scope_app.isChecked())
+                except Exception:
+                    pass
         self.embedded_media_scan_done.emit()
         self._continue_after_embedded_media()
 
@@ -8403,6 +8864,11 @@ def _embedded_names_outdated(hits) -> bool:
     return False
 
 
+def _ems_cache_body_files(container: str, location: str) -> tuple:
+    import embedded_media_scan as _ems
+    return _ems.cache_body_files(container, location)
+
+
 def _embedded_inject_plan(hits, cache_sources, meta_of, metadata=None) -> dict:
     """What _inject_embedded_media adds for *hits* (names already current),
     worked out without touching the window's state (Qt-free; made by
@@ -8415,6 +8881,7 @@ def _embedded_inject_plan(hits, cache_sources, meta_of, metadata=None) -> dict:
         by_container.setdefault(h['source_ui_path'], []).append(h)
     meta, overrides, folders = {}, {}, []
     containers, cache_children, virtual = set(), set(), set()
+    cache_body_files: set = set()
     for container, container_hits in by_container.items():
         container_meta = meta_of(container) or {}
         children = []
@@ -8453,6 +8920,7 @@ def _embedded_inject_plan(hits, cache_sources, meta_of, metadata=None) -> dict:
                 child['source_url'] = (cache_sources.get(container) or {}).get('url') or ''
                 child['_cache_record'] = container
                 cache_children.add(vpath)
+                cache_body_files.update(_ems_cache_body_files(container, h.get('location') or ''))
             meta[vpath] = child
             # Typed from the bytes the sweep classified, as a fallback
             # for a name whose extension says nothing (setdefault).
@@ -8469,6 +8937,7 @@ def _embedded_inject_plan(hits, cache_sources, meta_of, metadata=None) -> dict:
     return {'folders': folders, 'meta': meta, 'overrides': overrides,
             'containers': frozenset(containers), 'virtual': frozenset(virtual),
             'cache_children': frozenset(cache_children),
+            'cache_body_files': frozenset(cache_body_files),
             'meta_keys': _meta_col_keys_for({p: meta[p] for p in virtual}),
             'not_stored': file_table.stored_keys_absent(metadata, meta)
             if metadata is not None else None}
@@ -8843,6 +9312,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._meta_col_keys: tuple = ()
         # Media children extracted from web cache records (_inject_embedded_media).
         self._cache_media_children: frozenset = frozenset()
+        self._cache_body_files: frozenset = frozenset()
 
 
         main_widget = QWidget()
@@ -10097,16 +10567,33 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             w.setEnabled(enabled)
 
     def _refresh_preset_combo(self, select: str | None = None) -> None:
-        self.preset_combo.blockSignals(True)
-        self.preset_combo.clear()
-        self.preset_combo.addItem(self._NO_PRESET_LABEL)
-        for p in file_browser_presets.load():
-            self.preset_combo.addItem(p['name'])
+        """"(No Preset)", then the Filters, then the Views, each under a
+        heading that can't be chosen (owner 2026-12-12)."""
+        combo = self.preset_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(self._NO_PRESET_LABEL)
+        for heading, group in (("Filters", file_browser_presets.filters()),
+                               ("Views", file_browser_presets.views())):
+            if not group:
+                continue
+            combo.insertSeparator(combo.count())
+            combo.addItem(heading)
+            combo.model().item(combo.count() - 1).setEnabled(False)
+            for p in group:
+                combo.addItem(p['name'])
+                combo.setItemData(combo.count() - 1,
+                                  "Selects the files it finds, then filters them"
+                                  if file_browser_presets.is_view(p)
+                                  else "Filters the files listed now",
+                                  Qt.ItemDataRole.ToolTipRole)
         target = select if select is not None else self._NO_PRESET_LABEL
-        idx = self.preset_combo.findText(target)
-        self.preset_combo.setCurrentIndex(idx if idx >= 0 else 0)
-        self.preset_combo.blockSignals(False)
-        self.preset_edit_btn.setEnabled(self.preset_combo.currentText() != self._NO_PRESET_LABEL)
+        idx = combo.findText(target)
+        if idx >= 0 and not combo.model().item(idx).isEnabled():
+            idx = -1                          # a heading's text, not a preset
+        combo.setCurrentIndex(idx if idx >= 0 else 0)
+        combo.blockSignals(False)
+        self.preset_edit_btn.setEnabled(combo.currentText() != self._NO_PRESET_LABEL)
 
     def _on_preset_selected(self, name: str) -> None:
         self.preset_edit_btn.setEnabled(name != self._NO_PRESET_LABEL)
@@ -10115,11 +10602,30 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._set_plain_filter_enabled(True)
             self._apply_filter()
             return
+        preset = file_browser_presets.find(name)
+        if file_browser_presets.is_view(preset):
+            # a view selects its files first (asks before replacing the
+            # selection, and to process when it needs it); the dropdown
+            # shows it once it is open, else goes back to what it showed
+            self._open_view(preset, 'files')
+            QTimer.singleShot(0, lambda: self._refresh_preset_combo(
+                select=self._active_preset_name))
+            return
         self._active_preset_name = name
         self._set_plain_filter_enabled(False)
-        preset = file_browser_presets.find(name)
         if preset is not None:
             self._apply_preset(preset)
+
+    def _apply_view_to_file_browser(self, view: dict | None) -> None:
+        """A view opened from the File Browser's dropdown: its filter and
+        sort become the active preset (kept on every folder rebuild, as a
+        filter's is: _apply_active_filter)."""
+        if not view:
+            return
+        self._active_preset_name = view['name']
+        self._set_plain_filter_enabled(False)
+        self._refresh_preset_combo(select=view['name'])
+        self._apply_preset(view)
 
     def _apply_preset(self, preset: dict) -> None:
         """Translate *preset* (app/file_browser_presets.py's own dict
@@ -10199,29 +10705,50 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         preset = file_browser_presets.find(name)
         if preset is None:
             return
-        headers = self.file_model._headers if self.file_model else self.file_headers
-        dlg = FilterSortPresetDialog(
-            headers, self._current_type_values_for_preset_dialog(), preset, self)
+        dlg = self._preset_dialog(preset)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         if dlg.was_deleted():
             file_browser_presets.delete(name)
             was_active = (self._active_preset_name == name)
-            self._refresh_preset_combo()
+            if (getattr(self, '_active_view', None) or {}).get('name') == name:
+                self._leave_view()
+            self._refresh_views_everywhere()
             if was_active:
                 self._on_preset_selected(self._NO_PRESET_LABEL)
             return
         new_preset = dlg.result_preset()
         file_browser_presets.upsert(new_preset)
         was_active = (self._active_preset_name == name)
+        if dlg.open_requested():
+            self._refresh_views_everywhere()
+            self._open_view(new_preset, 'files')
+            return
+        if file_browser_presets.is_view(new_preset):
+            # an edited view is used the next time it is opened (or now:
+            # Save & Open); the dropdown keeps what it showed
+            if was_active:
+                self._active_preset_name = new_preset['name']
+            self._refresh_views_everywhere()
+            return
         self._refresh_preset_combo(select=new_preset['name'])
+        self._refresh_media_view_combo()
         if was_active or new_preset['name'] == name:
             self._on_preset_selected(new_preset['name'])
 
-    def _new_preset(self) -> None:
+    def _preset_dialog(self, preset: dict | None) -> 'FilterSortPresetDialog':
+        """The Filter / View dialog, with the folder open now and the
+        ticked folders on offer for a view's folders."""
         headers = self.file_model._headers if self.file_model else self.file_headers
-        dlg = FilterSortPresetDialog(
-            headers, self._current_type_values_for_preset_dialog(), None, self)
+        fm, md = self.folder_map, self.full_metadata
+        return FilterSortPresetDialog(
+            headers, self._current_type_values_for_preset_dialog(), preset, self,
+            current_folder=getattr(self, '_view_path', None) or None,
+            ticked_folders=self._checked_folders,
+            folder_exists=lambda f: f in fm or (md is not None and f in md))
+
+    def _new_preset(self) -> None:
+        dlg = self._preset_dialog(None)
         if dlg.exec() != QDialog.DialogCode.Accepted or dlg.was_deleted():
             return
         new_preset = dlg.result_preset()
@@ -10233,6 +10760,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                     QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                 return
         file_browser_presets.upsert(new_preset)
+        self._refresh_views_everywhere()
+        if file_browser_presets.is_view(new_preset):
+            if dlg.open_requested():
+                self._open_view(new_preset, 'files')
+            return
         self._refresh_preset_combo(select=new_preset['name'])
         self._on_preset_selected(new_preset['name'])
 
@@ -10431,12 +10963,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if self.splitter.sizes()[0] == 0 and self._tree_splitter_sizes:
             self.splitter.setSizes(self._tree_splitter_sizes)
         if index == 1:
-            # Showing the embedded-media sweep's own results, OR the
-            # "User Media" filter's own archive-wide results (added
-            # 2026-09-27) — leave either alone rather than silently
-            # reverting to the last-selected folder, per
-            # _show_embedded_media_hits'/_show_user_created_media's own
-            # docstrings. Only picking an ordinary folder again
+            # Showing the embedded-media sweep's own results, OR a view's
+            # files (_show_view_files) — leave either alone rather than
+            # silently reverting to the last-selected folder. Only picking an ordinary folder again
             # (_load_media_from_file_model, which clears both flags)
             # exits either view.
             if self._media_showing_embedded or self._media_showing_user_only:
@@ -10845,6 +11374,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         import chrome_cache
         if chrome_cache.looks_like_record(data):
             return chrome_cache.format_record_text(data)
+        import webkit_cache
+        import firefox_cache
+        text = webkit_cache.format_record_text(data) or firefox_cache.format_entry_text(data)
+        if text:
+            return text
         if data[:6] == b'bplist':
             # Binary plist — not text at all, but decodable structured data.
             # artifact_runner.decode_plist_blob is the project's one real
@@ -11461,6 +11995,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
         self._view_path = folder_path
         self._update_nested_time_note()
+        # A view's folders are its Selected Only tree; a folder of the full
+        # filesystem is outside it, so the view is left, and says so
+        # (owner 2026-12-12). The selection and the filter stay.
+        if (getattr(self, '_active_view', None) is not None
+                and not self._tree_item_root_is_selected_only(item)):
+            self._leave_view(f"Left the view \"{self._active_view['name']}\": "
+                             f"this folder isn't part of it.")
         # Recursive-by-default view for the "Selected Only" tree — added
         # 2026-10-03, direct request. Only applies when *item* actually
         # belongs to that branch (never "/ [Full Filesystem]", regardless
@@ -12733,8 +13274,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         own convention) as well as the un-slashed iOS shortcut paths."""
         for p in prefixes:
             p = p.rstrip('/')
-            if ui_path == p or ui_path.startswith(p + '/'):
-                return True
+            if not p or ui_path == p or ui_path.startswith(p + '/'):
+                return True            # '' is the whole partition
         return False
 
     def _build_jump_menu(self, menu, items):
@@ -12813,14 +13354,16 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             if not prefs.get('case_data_root', '').strip():
                 QTimer.singleShot(0, self._open_preferences)
 
-    def _open_preferences(self):
+    def _open_preferences(self, start_tab: int | None = None):
         example = self._ffs_archives[0] if self._ffs_archives else None
-        dlg = PreferencesDialog(parent=self, example_archive=example)
+        dlg = PreferencesDialog(parent=self, example_archive=example, start_tab=start_tab)
         if dlg.exec():
             self._ffs_archives = self._load_ffs_archives()
             self.update_dropdown_ui()
             self._populate_recent_menu()
             self._apply_ai_pref_visibility()
+            if dlg.case_action:
+                self._run_media_review_action(dlg.case_action)
 
     def _open_keyword_lists_dialog(self) -> None:
         from keyword_lists_dialog import KeywordListsDialog
@@ -13024,7 +13567,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
     def _open_process_dialog(self, preselect_nested=False, resume_search=False,
                              auto_archive_selection=False,
-                             preselect_tier1=False, preselect_embedded_media=False):
+                             preselect_header_scan=False, preselect_embedded_media=False):
         if not self.zip_path:
             QMessageBox.information(self, "No Archive", "Open an FFS archive first.")
             return
@@ -13036,7 +13579,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             delta=self._local_extra_delta,
             preselect_nested=preselect_nested,
             auto_archive_selection=auto_archive_selection,
-            preselect_tier1=preselect_tier1,
+            preselect_header_scan=preselect_header_scan,
             preselect_embedded_media=preselect_embedded_media,
             is_android=self._is_android_archive(),
             guid_to_bundle=self.guid_to_bundle,
@@ -13149,7 +13692,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # (frozen in on_metadata_ready) so whatever it still held can be freed.
         gc.unfreeze()
         gc.enable()   # in case a previous load paused it and never finished
-        self._user_media_last_label = None   # that count belonged to the previous case
+        self._reset_views_for_new_case()     # its counts and view were the previous case's
         self._selected_only_tree_stale = False
         self._case_dir = case_dir
         # how long opening takes and how much of the machine it uses
@@ -13347,7 +13890,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._process_dialog_waits = 0
         if getattr(self, '_system_notice_pending', False):
             self._show_system_check_dialog()   # what the case leaves out, first
-        self._open_process_dialog(preselect_nested=True, preselect_tier1=True,
+        self._open_process_dialog(preselect_nested=True, preselect_header_scan=True,
                                   preselect_embedded_media=True)
 
     def on_metadata_ready(self, data, folder_map, guid_map, zip_names, ffs_adapter, missing_plist_paths, folder_sizes, zip_ui_paths=None, metadata_only_folders=None):
@@ -13370,6 +13913,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.guid_to_bundle = guid_map
         self.zip_names = zip_names
         self._adapter = ffs_adapter
+        # the shared ignore list's app entries resolve through this case's
+        # GUID map, in this process and in Process Case's stage process
+        ffs_adapter.set_guid_map(guid_map, folder_map)
         self._android_user_data_path = (
             extras['android_user_data'] if 'android_user_data' in extras
             else self._detect_android_user_data(folder_map))
@@ -13795,14 +14341,14 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._refresh_header_scan_indicator()
             self._refresh_embedded_media_button()
             self._refresh_current_file_view(preserve_filter=True)
-            # The bookmark panel's "User Media (N)" count was first built
+            # The User Media count (Views dropdown) was first built
             # at tree-done, BEFORE these header-type overrides existed —
             # _is_media_file counts a header-detected picture/video as
             # media, so that early count was short. Real report
             # 2026-10-17: CTF26 showed "User Media (1,294)" but clicking
             # it selected 3,913 files; reproduced exactly (0 overrides →
             # 1,294; 5,049 overrides loaded → 3,913). Recount now.
-            self._refresh_bookmark_panel()     # starts the User Media list
+            self._refresh_view_counts()        # starts the User Media list
             # A new case: Process Case opens once the tree is in
             # (_after_case_ready). Times show in UTC; the Timestamp Display
             # dialog is no longer shown first (owner, 2026-11-21), it stays
@@ -14095,7 +14641,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._header_type_overrides.clear()
         self._reapply_leveldb_type_overrides()
         self._refresh_folder_view()
-        self._refresh_bookmark_panel()   # "User Media (N)" depends on these types
+        self._refresh_view_counts()   # the User Media count depends on these types
 
     def _on_header_scan_done(self, results: dict, tier: int | None = None):
         """*tier* is only passed by the fresh-case-open path (the worker
@@ -14143,7 +14689,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
     def _after_header_types_applied(self):
         self._refresh_current_file_view(preserve_filter=True)
-        self._refresh_bookmark_panel()   # "User Media (N)" depends on these types
+        self._refresh_view_counts()   # the User Media count depends on these types
 
     _HEADER_TYPES_SLICE = 20_000
 
@@ -14178,9 +14724,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
     _HEADER_SCAN_TIER_TEXT = {
         0: "Header scan: Off (extension-based typing only)",
-        1: "Header scan: Tier 1 — unknown-extension files, app/user-accessible areas",
-        2: "Header scan: Tier 2 — all files, app/user-accessible areas",
-        3: "Header scan: Tier 3 — all files, whole user partition",
+        1: "Header scan: Tier 1 (older scan) — unknown-extension files only",
+        2: "Header scan: Standard — every file except folders that hold no user data",
+        3: "Header scan: Everything — every file in the extraction",
     }
 
     # Same dict object as the module-level _HEADER_SCAN_TIER_COVERAGE
@@ -14192,6 +14738,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
     # MRO regardless of which file the accessing method lives in (the
     # same technique already used for _HEADER_SCAN_TIER_TEXT above).
     _HEADER_SCAN_TIER_COVERAGE = _HEADER_SCAN_TIER_COVERAGE
+
 
     def _refresh_header_scan_indicator(self):
         """Updates the blue header-scan-tier banner — see TODO.md item 20.
@@ -14222,6 +14769,20 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 complete_tier = int(load_case_setting(db, 'header_scan_complete_tier', '0'))
         except Exception:
             pass
+        stopped = False
+        try:
+            with closing(_open_results_db(self._case_dir)) as db:
+                stopped = load_case_setting(db, HEADER_SCAN_STOPPED_KEY, '0') == '1'
+        except Exception:
+            pass
+        if stopped and complete_tier == 0:
+            full = ("Header scan stopped partway: the earlier results were cleared "
+                    "when it started, so no tier is complete. Run Standard again "
+                    "(Process Case…).")
+            self._set_header_banner(self._header_scan_banner,
+                                    "Header scan: stopped partway ⚠ rerun needed",
+                                    full, ERROR_COLOR)
+            return
         text = self._HEADER_SCAN_TIER_TEXT.get(tier, self._HEADER_SCAN_TIER_TEXT[0])
         in_progress = tier > complete_tier
         if in_progress:
@@ -14342,6 +14903,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._embedded_media_containers = plan['containers']
         self._nested_virtual_paths = self._nested_virtual_paths | plan['virtual']
         self._cache_media_children = plan['cache_children']
+        # files that only hold a cache record's body (a Firefox entry, a
+        # WebKit -blob and its Blobs/ copy): shown as the record's child,
+        # so not counted again as the user's own media
+        self._cache_body_files = plan.get('cache_body_files', frozenset())
         # Only the entries injected here can add a column (e.g. a cache
         # record's "Source URL"): checking them, not all 830k entries again,
         # was a 0.55-1.2 s window freeze at every IOS17 open (2026-11-03).
@@ -14734,7 +15299,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 f"Removed from embedded-media skip list: {', '.join(entries)}", 6000)
         else:
             entry = self._app_scoped_skip_entry(ui_path)
-            embedded_media_skip_list.add_entry(entry, platform)
+            reason = _ask_skip_reason(self, entry)
+            if reason is None:
+                return
+            embedded_media_skip_list.add_entry(entry, platform, *reason)
             self.status_bar.showMessage(
                 f"Added to embedded-media skip list: {entry}", 6000)
 
@@ -14923,7 +15491,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         def refresh():
             self._refresh_current_file_view(preserve_filter=True, select_path=primary)
             if results:
-                self._refresh_bookmark_panel()   # "User Media (N)" depends on these types
+                self._refresh_view_counts()   # the User Media count depends on these types
             self.status_bar.showMessage(
                 f"Header scan: {n_updated} of {n_total} file(s) identified"
             )
@@ -15328,8 +15896,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # handful of bookmarked images among hundreds of others),
         # making the bookmarked ones hard to spot. Unchecked by default
         # (unchanged "show everything in this folder" behavior) — see
-        # _show_bookmark_group/_show_user_created_media for where the
-        # default is forced differently per entry point ("User Media"
+        # _show_bookmark_group/_show_view_files for where the
+        # default is forced differently per entry point (a view
         # defaults to checked, since its whole point is showing only
         # the relevant media, not everything in whatever folder it
         # happens to sit in).
@@ -15592,9 +16160,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                                      self.folder_map, self._is_folder_path)
 
     def _reset_not_relevant_marks(self) -> None:
-        """"Reset" — added 2026-10-03, see the button's own construction
-        comment in _apply_bookmark_groups for the direct request this
-        answers. Un-marks EVERY file this case's media_seen table holds
+        """Preferences ▸ Media Browser ▸ "Reset 'Not Relevant' Marks…"
+        (added 2026-10-03 on the User Media bookmark row, moved
+        2026-12-12; direct request: "a button[,] like deselect for
+        selected files[,] call[ed] reset[,] so that the file[s] that have
+        been marked as not relevant are [re-]added"). Un-marks EVERY file this case's media_seen table holds
         as seen (the only way a file gets there is "Not Relevant" — see
         app/media_viewer.py's _on_media_not_relevant) and re-adds them
         all to the tick-based selection — a full, case-wide reversal,
@@ -15635,7 +16205,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             page = self._media_page_index
             self._recompute_media_all_paths(then=lambda: (self._load_media_page(page),
                                                           self._update_media_status_text()))
-        self._refresh_bookmark_panel()
+        self._refresh_view_counts()       # "to review" counts
         self.status_bar.showMessage(
             f"Reset — {len(seen_paths):,} file(s) no longer marked \"Not "
             "Relevant\" and re-selected.")
@@ -15687,86 +16257,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._bookmark_list.setItemWidget(sel_item, row_widget)
         sel_item.setSizeHint(row_widget.sizeHint())
         self._refresh_selected_files_panel_label()   # counted off the GUI thread
-        # "User Media" — a SECOND live, synthetic entry, right below
-        # "Selected Files" and above every real saved group — moved
-        # here 2026-10-03 from a Media Browser status-row button (see
-        # app/media_viewer.py's _show_user_created_media), direct
-        # request: "have it as a bookmark[,] have it above evidence
-        # like selected files." Its own "(N)" count is real, not a
-        # placeholder — _user_media_paths() is a cheap in-memory scan,
-        # fine to re-run on every panel refresh (bookmark add/delete/
-        # color-change, case load — never on every tick, unlike
-        # "Selected Files" own count).
-        # The count is filled in by _apply_user_media_count once the list is
-        # built off the GUI thread (_user_media_paths_async, started below);
-        # until then the row keeps this case's last count, so refreshing the
-        # panel (a bookmark change, "Not Relevant") doesn't flicker.
-        um_label = (getattr(self, '_user_media_last_label', None)
-                    or "User Media  (counting…)")
-        um_item = BookmarkItem()
-        um_item.setData(Qt.ItemDataRole.UserRole, _USER_MEDIA_SENTINEL)
-        um_item.setToolTip(_USER_MEDIA_TOOLTIP)
-        self._user_media_item = um_item
-        self._bookmark_list.addItem(um_item)
-        # A real inline widget, same two-button shape as "Selected
-        # Files" above — "Reset" moved HERE 2026-10-03, direct
-        # follow-up correction: "the reset button needs to be on the
-        # user media row" (it was first built next to "Deselect" on
-        # the Selected Files row, which is the wrong conceptual home —
-        # "Reset" is specifically about reversing "Not Relevant"
-        # marks, the mechanism behind THIS row's own "not yet viewed"
-        # count, not about the tick-based selection in general).
-        um_row_widget = QWidget()
-        um_row_layout = QHBoxLayout(um_row_widget)
-        um_row_layout.setContentsMargins(4, 1, 4, 1)
-        um_row_layout.setSpacing(4)
-        self._user_media_row_btn = QPushButton(um_label)
-        self._user_media_row_btn.setFlat(True)
-        self._user_media_row_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._user_media_row_btn.setStyleSheet("text-align: left;")
-        self._user_media_row_btn.setToolTip(um_item.toolTip())
-        self._user_media_row_btn.clicked.connect(self._show_user_created_media)
-        um_row_layout.addWidget(self._user_media_row_btn, 1)
-        # "Reset" lives in the right-click menu, not inline here — see
-        # _show_bookmark_panel_menu's own _USER_MEDIA_SENTINEL branch for
-        # the feature's own history/semantics.
-        self._user_media_folders_btn = QPushButton("Folders…")
-        self._user_media_folders_btn.setFlat(True)
-        self._user_media_folders_btn.setToolTip(
-            "Show which folders this filter actually looks in.")
-        self._user_media_folders_btn.clicked.connect(
-            lambda: _show_user_media_folders_dialog(self, self._adapter))
-        um_row_layout.addWidget(self._user_media_folders_btn, 0)
-        # "Reset" moved into the right-click menu 2026-10-10, direct
-        # request — see _show_bookmark_panel_menu's own _USER_MEDIA_
-        # SENTINEL branch, alongside the other two review actions this
-        # row already has there.
-        self._bookmark_list.setItemWidget(um_item, um_row_widget)
-        um_item.setSizeHint(um_row_widget.sizeHint())
-        self._user_media_paths_async(self._apply_user_media_count, 'panel')
-        # "Web Cache Media" — its own review list next to User Media, only
-        # when the embedded-media sweep has found any (owner decision
-        # 2026-11-15: cache media stays out of User Media, A-75, but must
-        # not be left without a list).
-        n_rows = 2
-        if getattr(self, '_cache_media_children', None):
-            n_wc = len(self._cache_media_children)
-            wc_item = BookmarkItem(f"Web Cache Media  ({n_wc:,} · counting…)")
-            wc_item.setData(Qt.ItemDataRole.UserRole, _WEB_CACHE_MEDIA_SENTINEL)
-            wc_item.setToolTip(_WEB_CACHE_MEDIA_TOOLTIP)
-            self._bookmark_list.addItem(wc_item)
-            n_rows = 3
-            # "to review" reads the seen marks and checks the ignore list
-            # for every cache file: off the window (2026-12-05)
-
-            def wc_counted(left, item=wc_item, n=n_wc):
-                try:
-                    item.setText(f"Web Cache Media  ({n:,} · {left:,} to review)")
-                except RuntimeError:
-                    pass                    # the panel was rebuilt meanwhile
-            off_window.run('web cache media count',
-                           lambda: len(self._web_cache_media_paths()), done=wc_counted,
-                           still_valid=lambda c=self._case_dir: self._case_dir == c)
+        # The User Media / Web Cache Media counts are the Media Browser's
+        # Views dropdown now (_refresh_view_counts); a panel refresh is when
+        # they can change (case open, a bookmark, "Not Relevant").
+        self._refresh_view_counts()
         for g in groups:
             item = BookmarkItem(f"{g['name']}  ({g['count']:,})")
             item.setData(Qt.ItemDataRole.UserRole, g['id'])
@@ -15783,9 +16277,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._bookmark_list.addItem(item)
             self._bm_add_children(item, g, record_counts or {})
         # Fix the list height to exactly fit its rows (up to a cap), then
-        # scroll. +2 for the synthetic "Selected Files"/"User Media" rows
-        # above, which are always present regardless of how many real
-        # groups exist.
+        # scroll.
         self._bookmark_list.fit_height()        # grows as branches open (BookmarkTree)
         QTimer.singleShot(0, self._fit_bookmark_panel_size)
         # Keep search scope combo in sync with current bookmark groups.
@@ -15793,17 +16285,44 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if hasattr(self, 'search_scope_combo'):
             self._refresh_search_scope_combo(groups)
 
+    def _show_user_media_folders(self) -> None:
+        """The User Media and Web Cache Media views' "Folders…": Preferences ▸
+        Media & Views, which says what each view shows, where it looks and
+        what it leaves out (the small "User Media Folders" dialog until
+        2026-12-12)."""
+        self._open_preferences(start_tab=PreferencesDialog.TAB_MEDIA)
+
+    def _refresh_view_counts(self) -> None:
+        """Count the built-in views for the Media Browser's Views dropdown,
+        off the GUI thread: User Media (N · M to review) and Web Cache Media
+        (N · M to review), the same numbers the Bookmarks panel rows showed."""
+        if not self._case_dir:
+            return
+        self._user_media_paths_async(self._apply_user_media_count, 'panel')
+        n_wc = len(getattr(self, '_cache_media_children', None) or ())
+        if not n_wc:
+            self._set_view_count_label(file_browser_presets.WEB_CACHE_VIEW,
+                                       "Web Cache Media  (none on this case)")
+            return
+
+        def wc_counted(left, n=n_wc):
+            self._set_view_count_label(file_browser_presets.WEB_CACHE_VIEW,
+                                       f"Web Cache Media  ({n:,} · {left:,} to review)")
+        # "to review" reads the seen marks and checks the ignore list for
+        # every cache file: off the window (2026-12-05)
+        off_window.run('web cache media count',
+                       lambda: len(self._web_cache_media_paths()), done=wc_counted,
+                       still_valid=lambda c=self._case_dir: self._case_dir == c)
+
     def _apply_user_media_count(self, user_media: list) -> None:
-        """Fill in the bookmark panel's "User Media (N)" row once
-        _user_media_paths_async has built the list off the GUI thread."""
+        """The User Media count once _user_media_paths_async has built the
+        list off the GUI thread. Two values while "Hide Duplicates" is on —
+        added 2026-10-17, direct request: "make it that user media is
+        altered by the hide duplicates... that it show the two values."
+        N = files choosing the view selects; M = thumbnails left to review
+        once duplicates collapse (the same collapse the grid uses), counted
+        off the window: it walks every User Media file (2026-12-05)."""
         n_user_media = len(user_media)
-        # Two values while the Media Browser's "Hide Duplicates" is on —
-        # added 2026-10-17, direct request: "make it that user media is
-        # altered by the hide duplicates... that it show the two values."
-        # N = files clicking this selects (matches "Selected Files");
-        # M = thumbnails actually left to review once duplicates collapse
-        # (the same collapse the grid uses), counted off the window: it
-        # walks every User Media file (2026-12-05).
         dup_files = getattr(self, '_duplicate_files', {}) or {}
         if getattr(self, '_media_hide_duplicates', False) and dup_files:
             import media_viewer
@@ -15816,22 +16335,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._show_user_media_count(n_user_media, n_user_media)
 
     def _show_user_media_count(self, n_user_media: int, n_to_review: int) -> None:
-        """The bookmark panel's "User Media" row text (_apply_user_media_count)."""
-        um_label = (f"User Media  ({n_user_media:,} · {n_to_review:,} to review)"
-                    if n_to_review != n_user_media
-                    else f"User Media  ({n_user_media:,})")
-        tooltip = _USER_MEDIA_TOOLTIP + (
-            "\n\nWith \"Hide Duplicates\" on: the first number is "
-            "how many files get selected; \"to review\" is how many "
-            "thumbnails you'll see once identical copies are hidden."
-            if n_to_review != n_user_media else "")
-        self._user_media_last_label = um_label
-        try:
-            self._user_media_row_btn.setText(um_label)
-            self._user_media_row_btn.setToolTip(tooltip)
-            self._user_media_item.setToolTip(tooltip)
-        except (AttributeError, RuntimeError):
-            pass   # the panel was rebuilt meanwhile; its own count is on the way
+        self._set_view_count_label(
+            file_browser_presets.USER_MEDIA_VIEW,
+            f"User Media  ({n_user_media:,} · {n_to_review:,} to review)"
+            if n_to_review != n_user_media else f"User Media  ({n_user_media:,})")
 
     def _bookmark_color_swatch(self, color: str | None) -> QPixmap:
         """A small solid-color square QPixmap for a bookmark group's own
@@ -15869,21 +16376,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._active_bookmark_group_paths = set()
             self._rebuild_file_view_from_checked()
             return
-        if group_id == _WEB_CACHE_MEDIA_SENTINEL:
-            self._show_web_cache_media()
-            return
-        if group_id == _USER_MEDIA_SENTINEL:
-            # Both real click paths (this list item, AND the row's own
-            # inline "User Media (N)" button — _apply_bookmark_groups'
-            # _user_media_row_btn) call this SAME method directly —
-            # it now owns its own tab-switch and at-risk check
-            # internally (see its own docstring), so no separate
-            # wrapper is needed any more (removed 2026-10-03, along
-            # with the eager tab-switch that used to live here: a
-            # Cancel from the at-risk dialog must do nothing at all,
-            # not even change tabs).
-            self._show_user_created_media()
-            return
         if group_id is not None:
             # a group: the summary of every bookmark in it (Files shows its files)
             self._bm_show_summary(int(group_id))
@@ -15904,8 +16396,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             # Neither synthetic row ("Selected Files", "User Media")
             # has a color/deletion concept of its own — only real,
             # saved groups get these.
-            if group_id not in (_SELECTED_FILES_SENTINEL, _USER_MEDIA_SENTINEL,
-                                _WEB_CACHE_MEDIA_SENTINEL):
+            if group_id != _SELECTED_FILES_SENTINEL:
                 menu.addSeparator()
                 color_act = QAction("Change Color…", self)
                 color_act.triggered.connect(partial(self._change_bookmark_group_color, group_id))
@@ -15913,72 +16404,23 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 del_act = QAction(f"Delete '{item.text().split('  (')[0]}'", self)
                 del_act.triggered.connect(partial(self._delete_bookmark_group, group_id))
                 menu.addAction(del_act)
-            elif group_id == _USER_MEDIA_SENTINEL:
-                # Two review actions — added 2026-10-03, direct
-                # request: "add [a] right[-]click option to user
-                # [media] files[.] first show hidden media files...
-                # select all the media files that were classed as
-                # user media files but the user has indicated are
-                # [ir]relevant[.] an[other] option... show... all the
-                # media files that are in the location[s] tracked as
-                # user folder[s] but have been removed via the
-                # exclu[de] option." Both switch to the Media Browser
-                # tab (same as the row's own left-click action) and
-                # load a pure REVIEW grid — see
-                # MediaViewerMixin._show_user_media_seen_files/
-                # _show_user_media_ignored_files's own docstrings for
-                # why neither ticks/selects anything.
-                menu.addSeparator()
-                seen_act = QAction("Show Media Marked \"Not Relevant\"…", self)
-                seen_act.triggered.connect(self._show_user_media_seen_row)
-                menu.addAction(seen_act)
-                ignored_act = QAction("Show Media Excluded by Ignore List…", self)
-                ignored_act.triggered.connect(self._show_user_media_ignored_row)
-                menu.addAction(ignored_act)
-                # "Reset" — originally an inline button, moved into this
-                # menu 2026-10-10, direct request. Original direct
-                # request: "i would also like a button[,] like deselect
-                # for selected files[,] call[ed] reset[,] so that the
-                # file[s] that have been marked as not relevant are
-                # [re-]added to the [Selected Files] group." Full
-                # reversal of every "Not Relevant" click ever made on
-                # this case (not just the last batch — that's what the
-                # Media Browser's own "Undo" button already covers):
-                # unmarks every file this project's media_seen table
-                # holds as seen — the ONLY way a file ever gets marked
-                # seen at all is via "Not Relevant" (see
-                # app/media_viewer.py's own _on_media_not_relevant) — and
-                # re-adds them all to the tick-based selection, undoing
-                # both halves of what "Not Relevant" did, not just the
-                # selection half, since "reset" otherwise read as a
-                # confusing partial state (selected again, but still
-                # excluded from this row's own not-yet-viewed count).
-                reset_act = QAction("Reset \"Not Relevant\" Marks", self)
-                reset_act.setToolTip(
-                    "Un-mark every file ever marked \"Not Relevant\" in "
-                    "this case as seen, and re-select them all.")
-                reset_act.triggered.connect(self._reset_not_relevant_marks)
-                menu.addAction(reset_act)
         menu.exec(self._bookmark_list.viewport().mapToGlobal(point))
 
-    def _show_user_media_seen_row(self) -> None:
-        """Switches to the Media Browser tab then runs
-        MediaViewerMixin._show_user_media_seen_files — the right-click
-        "Show Media Marked 'Not Relevant'" action on the "User Media"
-        bookmark-panel row. A pure review action — unlike
-        _show_user_created_media, it never touches the selection, so
-        it switches tabs unconditionally with no at-risk check of its
-        own."""
+    def _run_media_review_action(self, action: str) -> None:
+        """Preferences ▸ Media Browser ▸ This case (moved there 2026-12-12
+        from the User Media bookmark row's right-click menu, owner: "these
+        can go in the case setting dialog"). 'seen': the User Media files
+        marked "Not Relevant"; 'ignored': those the ignore list leaves out
+        (both a review grid that selects nothing); 'reset': un-mark every
+        "Not Relevant" file of the case."""
+        if action == 'reset':
+            self._reset_not_relevant_marks()
+            return
         self.center_tabs.setCurrentIndex(1)
-        self._show_user_media_seen_files()
-
-    def _show_user_media_ignored_row(self) -> None:
-        """Switches to the Media Browser tab then runs
-        MediaViewerMixin._show_user_media_ignored_files — the
-        right-click "Show Media Excluded by Ignore List" action on the
-        "User Media" bookmark-panel row."""
-        self.center_tabs.setCurrentIndex(1)
-        self._show_user_media_ignored_files()
+        if action == 'seen':
+            self._show_user_media_seen_files()
+        elif action == 'ignored':
+            self._show_user_media_ignored_files()
 
     def _selection_at_risk(self) -> bool:
         """True when there's a live, tick-based selection that a
@@ -16370,6 +16812,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # entries even got ticked. See this attribute's own docstring
         # (__init__) for the full feature.
         self._replace_selection_from_bookmark_entries(entries)
+        self._leave_view()                     # a group's files replace the view's
         self._active_bookmark_group_id = group_id
         self._active_bookmark_group_paths = {e['ui_path'] for e in entries}
         # "Only Show Selected" defaults OFF for an ordinary group (see
@@ -18004,16 +18447,15 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         Data/PluginKitPlugin, Shared/AppGroup on iOS; data/data on
         Android) — cur_path one level below one of these IS the app-
         identifying (GUID/bundle-id, or Android package name) folder.
-        media_only_paths is _user_media_include_prefixes() MINUS
-        container_parents() — the same "User Media" filter's own location
-        list, with the container-parent entries it also happens to share
-        subtracted out, leaving exactly the real media folders themselves
-        (DCIM/PhotoData on iOS, data/media on Android) — cur_path EQUAL
-        to one of these IS the landmark itself, not one level below it."""
+        media_only_paths is FfsAdapter.media_folders() (the scan rules'
+        "media_folder" rows: DCIM/PhotoData on iOS, data/media on Android;
+        the User Media folder list until it became every scan folder,
+        2026-12-12) — cur_path EQUAL to one of these IS the landmark
+        itself, not one level below it."""
         container_paths = set(
             self._adapter.container_parents(self.folder_map)) if self._adapter else set()
-        media_only_paths = {
-            p.rstrip('/') for p in self._user_media_include_prefixes()} - container_paths
+        media_only_paths = ({p.rstrip('/') for p in self._adapter.media_folders()}
+                            - container_paths) if self._adapter else set()
         return container_paths, media_only_paths
 
     def _rebuild_selected_only_children(self, then=None) -> None:

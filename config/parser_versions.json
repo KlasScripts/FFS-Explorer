@@ -60,13 +60,13 @@
     },
     "android:chrome_cache_media": {
       "changelog": {},
-      "hash": "26461540b008a245",
-      "version": 3
+      "hash": "b49d45a6fe5fdf2b",
+      "version": 4
     },
     "android:chrome_cache_pages": {
       "changelog": {},
-      "hash": "d430634cb17239e8",
-      "version": 7
+      "hash": "3205ec1652891f69",
+      "version": 8
     },
     "android:chrome_cookies": {
       "changelog": {},

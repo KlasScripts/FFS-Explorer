@@ -1,6 +1,8 @@
 """Process Case's Cancel asks first (ProcessDialog._on_cancel):
-"Skip this stage" stops only the stage running when Cancel was pressed (not
+"Skip <stage>" stops only the stage running when Cancel was pressed (not
 the integrity hash beside it), and the next stage then starts uncancelled;
+"Skip the integrity hash" (offered while the hash runs beside a stage)
+stops only the hash;
 "Stop all stages" stops every worker, the hash too, and no further stage
 starts; "Keep running" changes nothing. Before 2026-11-20 one press stopped
 the stage and the hash and the later stages started anyway, and duplicate
@@ -61,11 +63,13 @@ def _dialog(PD, choice, **workers):
         _scan_cancelled=False, _cancel_all=False, _integrity_cancelled=False,
         _waiting_for_case_open=False, _leveldb_indexing_active=False,
         _status_label=Label(), _cancel_btn=Btn(), finished=0, asked=[])
-    for meth in ('_on_cancel', '_running_stage', '_stop_all_requested'):
+    for meth in ('_on_cancel', '_running_stage', '_stop_all_requested',
+                 '_integrity_hash_running'):
         attrs[meth] = getattr(PD, meth)
 
-    def ask(self, stage_name):
+    def ask(self, stage_name, hash_too=False):
         self.asked.append(stage_name)
+        self.hash_offered = hash_too
         return choice
 
     def finish(self):
@@ -97,6 +101,28 @@ def test_stop_all_stops_everything(PD):
     assert 'remaining stages were not run' in d._status_label.text()
 
 
+def test_skip_the_hash_leaves_the_running_stage(PD):
+    """2026-12-12: with the hash beside a stage, the hash has its own
+    button; "Skip this stage" pressed to get rid of the hash used to stop
+    the header scan or the sweep instead."""
+    scan, hash_ = Worker(), Worker()
+    d = _dialog(PD, 'hash', _scan_worker=scan, _integrity_worker=hash_)
+    d._on_cancel()
+    assert d.asked == ['header scan'] and d.hash_offered
+    assert hash_.interrupted and d._integrity_cancelled
+    assert not scan.interrupted and not d._scan_cancelled and not d._cancel_all
+
+
+def test_hash_button_only_when_the_hash_is_running(PD):
+    scan = Worker()
+    d = _dialog(PD, None, _scan_worker=scan, _integrity_worker=Worker(running=False))
+    d._on_cancel()
+    assert d.hash_offered is False
+    d = _dialog(PD, None, _integrity_worker=Worker())   # the hash is the stage
+    d._on_cancel()
+    assert d.asked == ['data integrity hash'] and d.hash_offered is False
+
+
 def test_keep_running_changes_nothing(PD):
     scan = Worker()
     d = _dialog(PD, None, _scan_worker=scan)
@@ -116,7 +142,7 @@ def test_stage_that_ended_during_the_question_is_not_cancelled(PD):
     scan = Worker()
     d = _dialog(PD, 'stage', _scan_worker=scan)
 
-    def ask(stage_name):
+    def ask(stage_name, hash_too=False):
         scan.running = False                         # ended while the box was open
         return 'stage'
     d._ask_cancel_choice = ask
@@ -136,7 +162,7 @@ def test_stop_all_after_the_run_ended_keeps_its_message(PD):
     d = _dialog(PD, 'all', _scan_worker=scan)
     d._status_label.setText('Header scan done.')
 
-    def ask(stage_name):
+    def ask(stage_name, hash_too=False):
         scan.running = False                         # the run ended meanwhile
         return 'all'
     d._ask_cancel_choice = ask

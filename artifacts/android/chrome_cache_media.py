@@ -70,7 +70,7 @@ timestamp_fields = {"response_date_epoch": "s"}
 def run(paths):
     import chrome_cache
 
-    rows = chrome_cache.parse_all_entries(paths)
+    rows = chrome_cache.parse_all_entries(paths, keep="media")
     out = []
     for r in rows:
         ct = (r["content_type"] or "").lower()

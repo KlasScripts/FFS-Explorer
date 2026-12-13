@@ -34,6 +34,11 @@ def _header_candidate_matches(ui_path: str, scan_folders: tuple, tier: int,
     Caches/ minus its own confirmed-noise subfolders) — tiers 1/2 only,
     same as scan_folders() itself; tier 3 is already unrestricted and
     ignores it.
+
+    The shared ignore list is NOT applied here (owner decision,
+    2026-12-12): its files are still read and typed, so they stay
+    reviewable ("Show Media Excluded by Ignore List") and their counts in
+    Preferences stay right. Only the later stages skip them.
     """
     if tier <= 0:
         return False

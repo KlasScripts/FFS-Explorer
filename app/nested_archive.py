@@ -144,14 +144,21 @@ def classify_unpacked(name: str, data: bytes, get_file_type) -> str:
     Done at unpack time, with the bytes already in memory, so files that
     only exist inside a nested archive get their types without waiting for
     the next header scan (which runs before unpacking in Process Case and
-    never sees them). Added 2026-10-22 (owner report)."""
+    never sees them). Added 2026-10-22 (owner report).
+
+    Every file's bytes are checked, whatever its extension, since
+    2026-12-12 (owner: the header scan reads every file in the scanned
+    folders, Standard, and zips must match): before, a known extension was
+    taken as it stood, so a picture renamed to .txt inside a zip was never
+    found. Same precedence as the header scan's results: a detected type
+    wins over the extension (header_scan._classify; _header_type_overrides)."""
     ft = get_file_type(name)
-    if ft != 'Other' or not data:
+    if not data:
         return ft
     detected = header_scan.classify_magic(data[:16])
     if detected is None and len(data) <= header_scan.TEXT_SIZE_LIMIT and header_scan.is_text(data):
         detected = 'Text'
-    return detected or 'Other'
+    return detected or ft
 
 
 def unpacked_file_index(case_dir: str) -> dict:

@@ -98,12 +98,76 @@ def bundled_seed_path(platform: str) -> str | None:
 
 def _merge_bundled_seed(platform: str) -> None:
     """Once per run: add shipped entries this install hasn't been given
-    before (see config_seed.merge_seed)."""
+    before (see config_seed.merge_seed), with their reasons; and give an
+    entry already here the shipped reason when it has none yet (reasons
+    were added 2026-12-13, after most installs had the entries)."""
     if _seed_merged[platform]:
         return
     _seed_merged[platform] = True
-    config_seed.merge_seed(bundled_seed_path(platform), store_path(platform),
-                           lambda entries, seeded: _write(platform, entries, seeded))
+    seed = bundled_seed_path(platform)
+    shipped = _doc_details(config_seed.read_doc(seed)) if seed else {}
+
+    def write(entries, seeded):
+        det = _details(platform)
+        for k, v in shipped.items():
+            det.setdefault(k, dict(v))
+        _write(platform, entries, seeded, det)
+    config_seed.merge_seed(seed, store_path(platform), write)
+    _apply_withdrawn(platform, config_seed.read_doc(seed) if seed else {})
+    det = _details(platform)
+    have = set(config_seed.read_doc(store_path(platform)).get("entries", []))
+    missing = {k: v for k, v in shipped.items() if k in have and not det.get(k, {}).get("why")}
+    if missing:
+        det.update({k: dict(v) for k, v in missing.items()})
+        try:
+            _write(platform, have, None, det)
+        except OSError:
+            pass
+
+
+def _apply_withdrawn(platform: str, shipped_doc: dict) -> None:
+    """Take off this install's list an entry an earlier release shipped and
+    a later one withdrew (the shipped file's "withdrawn": {entry: reason}),
+    e.g. Apple Maps' MapTiles.sqlitedb, which holds street-level photos of
+    places (2026-12-13). Only an entry this install was GIVEN (seeded): one
+    the examiner added themselves stays."""
+    withdrawn = shipped_doc.get("withdrawn", {}) if isinstance(shipped_doc, dict) else {}
+    if not isinstance(withdrawn, dict) or not withdrawn:
+        return
+    path = store_path(platform)
+    doc = config_seed.read_doc(path)
+    have = {e for e in doc.get("entries", []) if isinstance(e, str)}
+    seeded = config_seed.seeded_entries(path)
+    gone = {e for e in withdrawn if e in have and e in seeded}
+    if not gone:
+        return
+    det = _details(platform)
+    for e in gone:
+        det.pop(e, None)
+    try:
+        # no longer counted as given, so if the examiner adds it back
+        # themselves it stays
+        _write(platform, have - gone, seeded - gone, det)
+    except OSError:
+        pass
+
+
+def _doc_details(doc) -> dict:
+    det = doc.get("details", {}) if isinstance(doc, dict) else {}
+    return {k: dict(v) for k, v in det.items() if isinstance(v, dict)} if isinstance(det, dict) else {}
+
+
+def _details(platform: str) -> dict:
+    """{entry: {"why", "checked"}} as stored beside the entries."""
+    return _doc_details(config_seed.read_doc(store_path(platform)))
+
+
+def rules(platform: str) -> list:
+    """Every entry with its reason, for the View/Edit List dialog:
+    dicts with entry, why and checked ('' when none was recorded)."""
+    det = _details(platform)
+    return [{"entry": e, "why": det.get(e, {}).get("why", ""),
+             "checked": det.get(e, {}).get("checked", "")} for e in load(platform)]
 
 
 def load(platform: str) -> list:
@@ -134,23 +198,34 @@ def load(platform: str) -> list:
     return data
 
 
-def _write(platform: str, entries: set, seeded: set | None = None) -> None:
+def _write(platform: str, entries: set, seeded: set | None = None,
+           details: dict | None = None) -> None:
     path = store_path(platform)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if seeded is None:      # keep the record of shipped entries already given
         seeded = config_seed.seeded_entries(path)
+    if details is None:
+        details = _details(platform)
     doc = {
         "_note": ("Databases/plists confirmed not worth scanning for "
                  "embedded media, on this ONE platform -- hand-maintained "
                  "via the Process Case dialog's own 'View/Edit List' "
-                 "button, or a file's right-click menu. See "
+                 "button, or a file's right-click menu. Each entry's "
+                 "'details' say why it is skipped and what it was checked "
+                 "against (shown in View/Edit List). See "
                  "embedded_media_skip_list.py."),
-        "version": 1,
+        "version": 2,
         "platform": platform,
         "entries": sorted(entries),
+        "details": {e: details[e] for e in sorted(entries) if e in details},
     }
     if seeded:
         doc[config_seed.SEEDED_KEY] = sorted(seeded)
+    # run from source this file is also the shipped one: keep its
+    # withdrawals (_apply_withdrawn)
+    withdrawn = config_seed.read_doc(path).get("withdrawn")
+    if isinstance(withdrawn, dict) and withdrawn:
+        doc["withdrawn"] = withdrawn
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(doc, f, indent=2)
@@ -158,21 +233,31 @@ def _write(platform: str, entries: set, seeded: set | None = None) -> None:
     _cache[platform]["stat"] = None   # force a re-read on the next load()
 
 
-def add_entry(entry: str, platform: str) -> None:
+def add_entry(entry: str, platform: str, why: str = "", checked: str = "") -> None:
+    """Add *entry* with the reason it is skipped (*why*, required since
+    2026-12-13 so an examiner can always see why a database was not
+    searched) and what it was checked against."""
     _check_platform(platform)
     entry = (entry or "").strip()
+    why = (why or "").strip()
     if not entry:
         return
+    if not why:
+        raise ValueError("Say why this database is skipped.")
     entries = set(load(platform))
     entries.add(entry)
-    _write(platform, entries)
+    det = _details(platform)
+    det[entry] = {"why": why, "checked": (checked or "").strip()}
+    _write(platform, entries, None, det)
 
 
 def remove_entry(entry: str, platform: str) -> None:
     _check_platform(platform)
     entries = set(load(platform))
     entries.discard(entry)
-    _write(platform, entries)
+    det = _details(platform)
+    det.pop(entry, None)
+    _write(platform, entries, None, det)
 
 
 def _entry_matches(e_lower: str, name_lower: str, path_lower: str) -> bool:

@@ -37,6 +37,7 @@ import media_metadata_scan
 import nested_archive
 import off_window
 import startup_log
+import webkit_cache
 from db_utils import (_open_cache_db, _open_results_db,
                       save_blob, load_blob,
                       save_header_types, load_header_types,
@@ -46,7 +47,7 @@ from db_utils import (_open_cache_db, _open_results_db,
                       load_embedded_media_hits, load_cache_record_sources,
                       replace_embedded_media_hits, save_cache_record_sources,
                       save_processing_registry_entries, processed_ui_paths,
-                      indexed_leveldb_folders)
+                      indexed_leveldb_folders, save_case_setting, load_case_setting)
 from file_table import fields_of as _ft_fields_of
 from file_types import _get_file_type
 from header_counts import _header_candidate_matches
@@ -179,11 +180,14 @@ def _discover_all_archives(
     """
     scan_roots = None if unscoped else tuple(ffs_adapter.archive_discovery_folders())
     excludes = () if unscoped else tuple(ffs_adapter.scan_excludes())
+    ignored = None if unscoped else ffs_adapter.ignore_test()   # the shared ignore list
     results = []
     for ui_path in ui_metadata:          # paths first: the entry only for a match
         if scan_roots is not None and not ui_path.startswith(scan_roots):
             continue
         if excludes and ui_path.startswith(excludes):
+            continue
+        if ignored is not None and ignored(ui_path):
             continue
         name = ui_path.rsplit('/', 1)[-1]
         ft = _get_file_type(name)
@@ -227,11 +231,14 @@ def _collect_nested_archive_candidates(
     """
     scan_roots = tuple(ffs_adapter.scan_folders())
     excludes = tuple(ffs_adapter.scan_excludes())
+    ignored = ffs_adapter.ignore_test()          # the shared ignore list
     results = []
     for ui_path in ui_metadata:
         if not ui_path.startswith(scan_roots):
             continue
         if excludes and ui_path.startswith(excludes):
+            continue
+        if ignored is not None and ignored(ui_path):
             continue
         name = ui_path.rsplit('/', 1)[-1]
         ft   = _get_file_type(name)
@@ -361,11 +368,14 @@ def _collect_media_metadata_candidates(
     Picture/Video/Graphics classification is."""
     scan_folders = tuple(ffs_adapter.scan_folders())
     excludes = tuple(ffs_adapter.scan_excludes())
+    ignored = ffs_adapter.ignore_test()          # the shared ignore list
     targets = []
     for ui_path in ui_metadata:
         if not ui_path.startswith(scan_folders):
             continue
         if excludes and ui_path.startswith(excludes):
+            continue
+        if ignored is not None and ignored(ui_path):
             continue
         name = ui_path.rsplit('/', 1)[-1]
         if name.lower().endswith('.gif'):
@@ -622,9 +632,37 @@ def media_metadata_on_record(case_dir) -> bool:
         return False
 
 
+EMBEDDED_MEDIA_COMPLETE_KEY = 'embedded_media_complete'
+
+
+def _set_embedded_media_complete(case_dir, complete: bool) -> None:
+    """case_settings 'embedded_media_complete': '1' only once a sweep has
+    reached its last file; cleared when a sweep starts."""
+    try:
+        with closing(_open_results_db(case_dir)) as db:
+            save_case_setting(db, EMBEDDED_MEDIA_COMPLETE_KEY, '1' if complete else '0')
+    except Exception:
+        pass
+
+
 def embedded_media_on_record(case_dir) -> bool:
-    """True when this case has had an embedded-media sweep (files are
-    recorded as scanned as it goes)."""
+    """True when this case's last embedded-media sweep finished. Before
+    2026-12-12 one swept file was enough, so a sweep stopped partway
+    ("Skip this stage") counted as done and the views opened on it. A
+    case swept before then has no mark and is offered the sweep again;
+    the registry means only the files it never reached are read."""
+    if not case_dir:
+        return False
+    try:
+        with closing(_open_results_db(case_dir)) as db:
+            return load_case_setting(db, EMBEDDED_MEDIA_COMPLETE_KEY, '0') == '1'
+    except Exception:
+        return False
+
+
+def embedded_media_ever_run(case_dir) -> bool:
+    """True when any file of this case has been swept, finished or not
+    (files are recorded as scanned as the sweep goes)."""
     if not case_dir:
         return False
     try:
@@ -665,7 +703,7 @@ def due_after_header_upgrade(case_dir) -> list[str]:
     due = []
     if media_metadata_on_record(case_dir):
         due.append(STAGE_MEDIA_METADATA)
-    if embedded_media_on_record(case_dir):
+    if embedded_media_ever_run(case_dir):
         due.append(STAGE_EMBEDDED_MEDIA)
     return due
 
@@ -677,7 +715,7 @@ def due_after_unpacking(case_dir) -> list[str]:
     (it scans only files it hasn't seen). In the order the dialog names
     them."""
     due = [STAGE_LEVELDB, STAGE_MEDIA_METADATA, STAGE_DUPLICATES]
-    if embedded_media_on_record(case_dir):
+    if embedded_media_ever_run(case_dir):
         due.append(STAGE_EMBEDDED_MEDIA)
     return due
 
@@ -856,29 +894,66 @@ def unpack_archives(zip_path, case_dir, candidates, ui_metadata, ffs_adapter, *,
 
 def integrity_hash(zip_path, *, progress=None, cancel_check=None) -> str:
     """SHA-256 of the archive as hex, '' on cancel or a read error.
-    *progress(bytes_done, bytes_total)* at most every 0.2 s."""
+    *progress(bytes_done, bytes_total)* at most every 0.2 s.
+
+    The next chunk is read on a second thread while this one hashes the
+    last (hashlib lets go of Python's lock while it hashes), so the time is
+    the slower of reading and hashing, not both added (2026-12-13, Mac:
+    SHA-256 3.2 GB/s, the drive 6.7 GB/s). SHA-256 itself can't be split
+    across cores: each block depends on the one before."""
+    import queue
+    import threading
     cancel_check = cancel_check or _never
     sha = hashlib.sha256()
+    chunks: queue.Queue = queue.Queue(maxsize=4)
+    stop = threading.Event()
+    failed: list = []
+
+    def reader():
+        try:
+            with open(zip_path, 'rb') as f:
+                while not stop.is_set():
+                    chunk = f.read(16 * 1024 * 1024)
+                    while not stop.is_set():
+                        try:
+                            chunks.put(chunk, timeout=0.2)
+                            break
+                        except queue.Full:
+                            continue
+                    if not chunk:
+                        return
+        except OSError as exc:
+            failed.append(exc)
+            chunks.put(b'')
     try:
         total = os.path.getsize(zip_path)
-        done_bytes = 0
-        last_emit = 0.0
-        with open(zip_path, 'rb') as f:
-            while True:
-                if cancel_check():
-                    return ''
-                chunk = f.read(8 * 1024 * 1024)
-                if not chunk:
-                    break
-                sha.update(chunk)
-                done_bytes += len(chunk)
-                now = time.monotonic()
-                if progress and now - last_emit >= 0.2:
-                    last_emit = now
-                    progress(done_bytes, total)
-        return sha.hexdigest()
     except OSError:
         return ''
+    t = threading.Thread(target=reader, name='integrity-hash-read', daemon=True)
+    t.start()
+    done_bytes = 0
+    last_emit = 0.0
+    try:
+        while True:
+            if cancel_check():
+                return ''
+            try:
+                chunk = chunks.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if not chunk:
+                break
+            sha.update(chunk)
+            done_bytes += len(chunk)
+            now = time.monotonic()
+            if progress and now - last_emit >= 0.2:
+                last_emit = now
+                progress(done_bytes, total)
+    finally:
+        stop.set()
+    if failed or done_bytes != total:
+        return ''
+    return sha.hexdigest()
 
 
 # ── Embedded-media sweep ────────────────────────────────────────────────────
@@ -896,6 +971,8 @@ def _build_sweep_jobs(zip_path, ui_metadata, ffs_adapter, delta, unpacked, z,
             needed.append(ui_path + '-journal')
         elif kind == 'cache' and ui_path.endswith('_s'):
             needed.append(ui_path[:-2] + '_0')   # its Content-Type is there
+        elif kind == 'cache' and webkit_cache.is_record_path(ui_path):
+            needed.append(ui_path + '-blob')     # its body, when not inline
     in_zip = {p: (off, size) for p, off, size in _resolve_file_candidates(
         zip_path, needed, ffs_adapter, z=z, delta=delta)}
 
@@ -914,8 +991,11 @@ def _build_sweep_jobs(zip_path, ui_metadata, ffs_adapter, delta, unpacked, z,
     for kind, ui_path in candidates:
         wal = source(ui_path + '-wal') if kind == 'sqlite' else None
         journal = source(ui_path + '-journal') if kind == 'sqlite' else None
-        partner = (source(ui_path[:-2] + '_0')
-                   if kind == 'cache' and ui_path.endswith('_s') else None)
+        partner = None
+        if kind == 'cache' and ui_path.endswith('_s'):
+            partner = source(ui_path[:-2] + '_0')
+        elif kind == 'cache' and webkit_cache.is_record_path(ui_path):
+            partner = source(ui_path + '-blob')
         jobs.append((kind, ui_path, scan_dir, scan_scope, source(ui_path), wal, partner, journal))
     jobs.sort(key=lambda j: -(ui_metadata.get(j[1], {}).get('size') or 0))
     return jobs
@@ -996,6 +1076,9 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
     import embedded_media_scan as ems
     cancel_check = cancel_check or _never
     guid_to_bundle = guid_to_bundle or {}
+    # not finished until this run reaches its last file (a run stopped
+    # partway must not leave an earlier run's "finished" in place)
+    _set_embedded_media_complete(case_dir, False)
     if overrides is None:
         overrides = header_type_overrides(case_dir)
 
@@ -1022,6 +1105,13 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
     # Chromium Simple Cache records from any app (embedded_media_scan.
     # is_simple_cache_record), same scope as databases/plists.
     cache_paths = ems.enumerate_cache_records(meta, scan_folders, excludes)
+    # the shared ignore list (an app such as Netflix), on top of the
+    # sweep's own skip list below; only when the sweep is folder-scoped
+    ignored = ffs_adapter.ignore_test() if scan_folders is not None else None
+    if ignored is not None:
+        sqlite_paths = [p for p in sqlite_paths if not ignored(p)]
+        plist_paths = [p for p in plist_paths if not ignored(p)]
+        cache_paths = [p for p in cache_paths if not ignored(p)]
     n_databases, n_plists = len(sqlite_paths), len(plist_paths)
 
     n_skip_listed = 0
@@ -1135,11 +1225,14 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
             last_save = time.monotonic()
     _save()
 
+    complete = not cancel_check()
+    if complete:
+        _set_embedded_media_complete(case_dir, True)
     if progress:
         progress(total, total, '', 0, dict(counts))
     return {'total_files': total, 'total_hits': n_hits,
             'already_scanned': len(already_scanned),
-            'skip_listed': n_skip_listed, **counts}
+            'skip_listed': n_skip_listed, 'complete': complete, **counts}
 
 
 # ── EXIF / video metadata ───────────────────────────────────────────────────

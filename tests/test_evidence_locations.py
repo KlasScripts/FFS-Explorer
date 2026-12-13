@@ -18,7 +18,7 @@ _NOT_SCANNED = {'containers/Bundle/Application'}
 
 
 def _in_scope(path, platform):
-    m = lambda p, q: p == q.rstrip('/') or p.startswith(q.rstrip('/') + '/')
+    m = lambda p, q: not q.rstrip('/') or p == q.rstrip('/') or p.startswith(q.rstrip('/') + '/')
     return (any(m(path, q) for q in scan_rules.include_prefixes(platform))
             and not any(m(path, q) for q in scan_rules.exclude_prefixes(platform)))
 
@@ -40,36 +40,52 @@ def test_every_jump_target_is_an_evidence_folder(platform, items):
     assert not missing, missing
 
 
-def test_user_media_is_unchanged_by_the_new_folders():
-    """The new evidence folders are scanned, never shown as User Media."""
-    assert set(scan_rules.user_media_prefixes('android')) == {'data/data/', 'data/media/'}
-    assert set(scan_rules.user_media_prefixes('ios')) == {
-        'mobile/Containers/Data/Application', 'mobile/Containers/Data/PluginKitPlugin',
-        'mobile/Containers/Shared/AppGroup', 'mobile/Media/DCIM', 'mobile/Media/PhotoData'}
+def test_user_media_looks_in_every_scan_folder():
+    """User Media uses the scan folders themselves (owner, 2026-12-12); the
+    "media_folder" rows are only the Selected Only tree's landmarks."""
+    from adapters.ffs import FfsAdapter
+    for fmt in (FfsAdapter.FORMAT_CELLEBRITE, FfsAdapter.FORMAT_ZIP_EXTRAS, FfsAdapter.FORMAT_GRAYKEY):
+        ad = FfsAdapter(fmt, 'filesystem2', 'filesystem1')
+        assert ad.user_media_folders() == ad.scan_folders()
+    assert set(scan_rules.media_folder_prefixes('android')) == {'data/media/'}
+    assert set(scan_rules.media_folder_prefixes('ios')) == {'mobile/Media/DCIM', 'mobile/Media/PhotoData'}
 
 
 @pytest.mark.parametrize('platform', ['ios', 'android'])
 def test_rule_files_are_well_formed(platform):
+    """An exclude list since 2026-12-13 (owner): every row is either a
+    folder that holds no user data, with its reason and what it was
+    checked against, or a Selected Only landmark (media_folder)."""
     with open(os.path.join(ROOT, 'config', f'scan_rules_{platform}.json'), encoding='utf-8') as f:
         rules = json.load(f)['rules']
     paths = [r['path'] for r in rules]
     assert len(paths) == len(set(paths)), "a folder is listed twice"
     for r in rules:
-        assert r.get('include') in (0, 1), r
-        assert r.get('user_media') in ('not_user_media', 'user_media_only', 'also_user_media'), r
+        assert 'user_media' not in r, r            # one folder list since 2026-12-12
         assert not r['path'].startswith(('/', 'private/var/')), r   # canonical form
-    inc = [r['path'].rstrip('/') for r in rules if r['include'] == 1]
-    for r in rules:
-        if r['include'] == 0:    # an exclude always sits inside an include
-            p = r['path'].rstrip('/')
-            assert any(p.startswith(i + '/') for i in inc), r
+        if r.get('media_folder'):
+            assert r['media_folder'] == 1 and 'include' not in r, r
+            continue
+        if r.get('embedded_media_exclude'):        # sweep only, still in scope (2026-12-13)
+            assert r['embedded_media_exclude'] == 1 and 'include' not in r, r
+            assert r.get('why', '').strip() and r.get('checked', '').strip(), r
+            continue
+        assert r.get('include') == 0, r           # no include rows: everything else is in
+        assert r.get('why', '').strip() and r.get('checked', '').strip(), r
+    assert scan_rules.include_prefixes(platform) == ('',)
 
 
 def test_android_covers_other_users_and_device_encrypted_data():
-    inc = set(scan_rules.include_prefixes('android'))
+    """Every user's folders (second users, work profile, Secure Folder,
+    Private Space) are in: no exclude sits in a per-user data folder."""
+    exc = scan_rules.exclude_prefixes('android')
     for p in ('data/user/', 'data/user_de/', 'data/system/', 'data/system_ce/',
-              'data/system_de/', 'data/misc/', 'data/misc_ce/', 'data/misc_de/'):
-        assert p in inc, p
+              'data/system_de/', 'data/misc/', 'data/misc_ce/', 'data/misc_de/',
+              'data/media/', 'data/data/', 'data/overlays/sticker/'):
+        for u in ('', '0/', '10/', '150/'):
+            assert _in_scope(p + u + 'x', 'android'), p + u
+    assert not any(e.startswith(('data/user', 'data/media', 'data/data', 'data/system',
+                                 'data/misc')) for e in exc), exc
 
 
 def test_resolve_takes_the_first_location_this_extraction_has():

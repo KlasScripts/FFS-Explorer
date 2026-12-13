@@ -1,12 +1,146 @@
 {
-  "_note": "Folders/files excluded from the Media Browser's own \"User Media\" filter -- hand-maintained via that button's right-click menu, or Preferences' own \"Manage Ignore List...\" button. See user_media_ignore_list.py.",
-  "version": 1,
+  "_note": "The shared ignore list: left out of User Media, Web Cache Media, zip unpacking, EXIF and the embedded-media sweep (the header scan and Keyword Search still read them). An entry is a path, a '*' pattern, or an app rule 'app|<ios|android>|<app id>|<folder>' (folder '/' = the whole app); 'details' holds each entry's name, why it is skipped and what is still included. Edited in Preferences \u25b8 Media & Views \u25b8 Manage Ignore List. See user_media_ignore_list.py.",
+  "version": 2,
   "entries": [
+    "*.9.png",
+    "*/drawable-*dpi*",
+    "*/mipmap-*dpi*",
     "*@2x.png*",
     "*@3x.png*",
     "*__MACOSX/*._*",
-    "*.9.png",
-    "*/drawable-*dpi*",
-    "*/mipmap-*dpi*"
-  ]
+    "app|android|bbc.iplayer.android|/",
+    "app|android|com.audible.application|/",
+    "app|android|com.disney.disneyplus|/",
+    "app|android|com.google.android.apps.tips|/",
+    "app|android|com.netflix.mediaclient|/",
+    "app|android|com.supercell.clashofclans|/update/events",
+    "app|android|com.waze|/waze/skins",
+    "app|ios|com.apple.Maps|/Library/Caches/MapsIcons",
+    "app|ios|com.apple.tips|/",
+    "app|ios|com.audible.iphone|/",
+    "app|ios|com.disney.disneyplus|/",
+    "app|ios|com.netflix.Netflix|/",
+    "app|ios|com.spotify.client|/Library/Caches/com.spotify.client/nsurlcache/fsCachedData",
+    "app|ios|com.waze.iphone|/Documents/skins",
+    "app|ios|com.waze.iphone|/Library/Caches/skins",
+    "app|ios|group.com.apple.tips|/",
+    "mobile/Media/iTunes_Control/iTunes/Artwork"
+  ],
+  "details": {
+    "*.9.png": {
+      "name": "UI Graphics (nine-patch)",
+      "why": "Android's stretchable interface-picture format; its border-pixel structure can't be a photo (2026-10-10).",
+      "kept": ""
+    },
+    "*/drawable-*dpi*": {
+      "name": "UI Graphics (Android resource)",
+      "why": "Android's reserved folder names for app interface pictures by screen density (2026-10-10).",
+      "kept": ""
+    },
+    "*/mipmap-*dpi*": {
+      "name": "UI Graphics (Android resource)",
+      "why": "Android's reserved folder names for app icons by screen density (2026-10-10).",
+      "kept": ""
+    },
+    "*@2x.png*": {
+      "name": "UI Graphics (@2x)",
+      "why": "Apple's Retina asset naming for app interface pictures; every one checked on 3 iPhones was an icon (2026-10-10). Only .png: @2x .jpg files were real browser tab snapshots, so they stay in.",
+      "kept": ""
+    },
+    "*@3x.png*": {
+      "name": "UI Graphics (@3x)",
+      "why": "As @2x: app interface pictures in Apple's asset naming (2026-10-10).",
+      "kept": ""
+    },
+    "*__MACOSX/*._*": {
+      "name": "Zip Metadata (macOS)",
+      "why": "The resource-fork sidecar files a Mac adds to every zip it makes; each checked by its own file signature (2,814 in one archive, 2026-10-10).",
+      "kept": ""
+    },
+    "app|android|bbc.iplayer.android|/": {
+      "name": "BBC iPlayer",
+      "why": "Video streaming: programme images and downloads. No way to message or send media in the app. Not on the six test images: app id from the app's published id, not checked on a real extraction.",
+      "kept": ""
+    },
+    "app|android|com.audible.application|/": {
+      "name": "Audible",
+      "why": "Audiobooks: covers and downloaded books. No way to message or send media in the app. Not on the six test images: app id from the app's published id, not checked on a real extraction.",
+      "kept": ""
+    },
+    "app|android|com.disney.disneyplus|/": {
+      "name": "Disney+",
+      "why": "Video streaming: posters, artwork and downloads. No way to message or send media in the app. (GroupWatch, which had reactions, has been removed.) Not on the six test images: app id from the app's published id, not checked on a real extraction.",
+      "kept": ""
+    },
+    "app|android|com.google.android.apps.tips|/": {
+      "name": "Tips (Google)",
+      "why": "Google's own how-to pictures, the same on every Pixel. No way to message or send media in the app. Android 14 406 pictures. 2026-12-13.",
+      "kept": ""
+    },
+    "app|android|com.netflix.mediaclient|/": {
+      "name": "Netflix",
+      "why": "Video streaming: posters, artwork and downloaded episodes. No way to message or send media in the app. Not on the six test images: app id from the app's published id, not checked on a real extraction.",
+      "kept": ""
+    },
+    "app|android|com.supercell.clashofclans|/update/events": {
+      "name": "Clash of Clans",
+      "why": "The game's shop and event artwork. CTF26 30 pictures. 2026-12-13.",
+      "kept": "Everything else, including clan chat: the game has chat, so only this artwork folder is skipped."
+    },
+    "app|android|com.waze|/waze/skins": {
+      "name": "Waze",
+      "why": "Waze's own artwork: mood faces, alert icons, car icons. Android 14 403 pictures. 2026-12-13.",
+      "kept": "Everything else: user.db, the session and logs (ALEAPP reads these), messages and downloaded images."
+    },
+    "app|ios|com.apple.Maps|/Library/Caches/MapsIcons": {
+      "name": "Maps (Apple)",
+      "why": "Map place icons drawn by Maps. About 50 per phone. 2026-12-13.",
+      "kept": "Everything else: searches (GeoHistory), MapsSync, preferences and routes, which iLEAPP reads."
+    },
+    "app|ios|com.apple.tips|/": {
+      "name": "Tips (Apple)",
+      "why": "Apple's own how-to pictures and videos, the same on every iPhone. No way to message or send media in the app. 2026-12-13.",
+      "kept": ""
+    },
+    "app|ios|com.audible.iphone|/": {
+      "name": "Audible",
+      "why": "Audiobooks: covers and downloaded books. No way to message or send media in the app. Siri's audio history (Biome) still records Audible titles. Not on the six test images: app id from the app's published id, not checked on a real extraction.",
+      "kept": ""
+    },
+    "app|ios|com.disney.disneyplus|/": {
+      "name": "Disney+",
+      "why": "Video streaming: posters, artwork and downloads. No way to message or send media in the app. (GroupWatch, which had reactions, has been removed.) Not on the six test images: app id from the app's published id, not checked on a real extraction.",
+      "kept": ""
+    },
+    "app|ios|com.netflix.Netflix|/": {
+      "name": "Netflix",
+      "why": "Video streaming: posters, artwork and downloaded episodes. No way to message or send media in the app. What was watched is in the system logs (iOS 'now playing'), which stay in. Not on the six test images: app id from the app's published id, not checked on a real extraction.",
+      "kept": ""
+    },
+    "app|ios|com.spotify.client|/Library/Caches/com.spotify.client/nsurlcache/fsCachedData": {
+      "name": "Spotify",
+      "why": "Spotify's download cache: album covers, podcast art and adverts from Spotify's image server. Owner decision 2026-12-12.",
+      "kept": "Everything else: Cache.db beside it (the URLs and account id) and the rest of the app. Spotify has direct messages, so the app stays in."
+    },
+    "app|ios|com.waze.iphone|/Documents/skins": {
+      "name": "Waze",
+      "why": "Waze's own artwork: car icons and mood faces. IOS17 180 pictures. 2026-12-13.",
+      "kept": "Everything else: the user database, sessions, searches and places (iLEAPP reads user.db, session, cached_data), messages and downloaded images."
+    },
+    "app|ios|com.waze.iphone|/Library/Caches/skins": {
+      "name": "Waze",
+      "why": "Waze's own artwork: car icons, mood faces and alert icons. IOS17 247 pictures. 2026-12-13.",
+      "kept": "Everything else: the user database, sessions, searches and places (iLEAPP reads user.db, session, cached_data), messages and downloaded images."
+    },
+    "app|ios|group.com.apple.tips|/": {
+      "name": "Tips (Apple)",
+      "why": "Apple's own how-to pictures and videos, the same on every iPhone. No way to message or send media in the app. IOS17 368 pictures, IOS18 210. 2026-12-13.",
+      "kept": ""
+    },
+    "mobile/Media/iTunes_Control/iTunes/Artwork": {
+      "name": "Music album artwork (iOS)",
+      "why": "Album covers for the music library (2,811 on IOS17). Owner decision 2026-12-12.",
+      "kept": ""
+    }
+  }
 }

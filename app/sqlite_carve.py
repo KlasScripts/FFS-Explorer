@@ -2011,11 +2011,30 @@ def _chain_pages(get_page, first: int, remaining: int, usable: int, n_pages: int
     return pages
 
 
+_ALLOCATED_LAST: list = []     # [(raw, header page size, result)]: the last database asked about
+
+
 def allocated_pages(raw: bytes, header: dict) -> set[int]:
     """Every page the live database is using: b-tree pages of every table
     and index (and sqlite_master), the overflow chains of their live cells,
     freelist trunk pages and, with auto-vacuum, pointer-map pages. Pages
-    NOT in this set are free (freelist leaves, or orphaned)."""
+    NOT in this set are free (freelist leaves, or orphaned).
+
+    The last answer is kept: recovery asks for the committed view and the
+    overflow carver for the main file, which are the same bytes whenever
+    the -wal adds nothing (2026-12-13: the walk was 2.5 s each on a 97 MB
+    database). Same bytes (compared in full) give the same set; a copy is
+    returned."""
+    if _ALLOCATED_LAST:
+        last_raw, last_ps, last = _ALLOCATED_LAST[0]
+        if last_ps == header.get('page_size') and (last_raw is raw or last_raw == raw):
+            return set(last)
+    result = _allocated_pages(raw, header)
+    _ALLOCATED_LAST[:] = [(raw, header.get('page_size'), result)]
+    return set(result)
+
+
+def _allocated_pages(raw: bytes, header: dict) -> set[int]:
     page_size = header['page_size']
     usable = usable_size(header)
     n_pages = len(raw) // page_size

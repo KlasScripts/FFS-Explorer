@@ -787,6 +787,7 @@ def parse_archive_metadata(zip_path: str, case_dir: str, status_cb=None,
     if case_dir and save_tier_counts:
         status(f"Counting the files each header-scan tier would read "
                f"({len(ui_metadata):,} entries)…")
+        ffs_adapter.set_guid_map(guid_to_bundle, folder_map)   # the shared ignore list's app entries
         _save_header_tier_counts(zip_path, case_dir, ffs_adapter, keys=list(ui_metadata))
 
     return {
@@ -957,8 +958,9 @@ def _parse_child(conn, zip_path: str, case_dir: str, ready_conn=None) -> None:
         # wait_for_parse_tail), then finds these saved (2026-11-28: 2.25 s
         # of the big synthetic iPhone's open, off the wait).
         fmt, user_pfx, sys_pfx, old_layout = result['adapter_args']
-        _save_header_tier_counts(zip_path, case_dir,
-                                 FfsAdapter(fmt, user_pfx, sys_pfx, bool(old_layout)),
+        tail_adapter = FfsAdapter(fmt, user_pfx, sys_pfx, bool(old_layout))
+        tail_adapter.set_guid_map(result['guid_to_bundle'], result['folder_map'])
+        _save_header_tier_counts(zip_path, case_dir, tail_adapter,
                                  keys=list(result['ui_metadata']))
     except Exception:
         import traceback

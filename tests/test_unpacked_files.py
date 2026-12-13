@@ -12,9 +12,14 @@ def _ext_type(name):
     return {'.jpg': 'Picture', '.plist': 'Property List'}.get(os.path.splitext(name)[1].lower(), 'Other')
 
 
-def test_extension_wins_then_bytes_then_text():
+def test_content_wins_then_extension():
+    """Every unpacked file's bytes are checked, as the Standard header scan
+    checks every file in the scanned folders (2026-12-12)."""
     t = nested_archive.classify_unpacked
-    assert t('a.jpg', b'bplist00......', _ext_type) == 'Picture'          # extension first
+    jpeg = b'\xff\xd8\xff\xe0\x00\x10JFIF\x00' + b'\0' * 30
+    assert t('photo.plist', jpeg, _ext_type) == 'Picture'           # a renamed picture is found
+    assert t('a.jpg', jpeg, _ext_type) == 'Picture'
+    assert t('a.jpg', bytes(range(256)) * 4, _ext_type) == 'Picture'  # nothing detected: extension
     assert t('Settings', b'bplist00' + b'\0' * 30, _ext_type) == 'Property List'
     assert t('state', b'SQLite format 3\0' + b'\0' * 30, _ext_type) == 'Database'
     assert t('notes', b'plain readable text\n' * 3, _ext_type) == 'Text'  # the step unpacking used to skip

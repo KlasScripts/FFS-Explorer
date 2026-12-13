@@ -112,7 +112,7 @@ replay_fields = {"url": "url", "index": "replay_index", "time": "response_date_e
 def run(paths):
     import chrome_cache
 
-    rows = chrome_cache.parse_all_entries(paths)
+    rows = chrome_cache.parse_all_entries(paths, keep="pages")
     out = []
     for r in rows:
         ct = (r["content_type"] or "").lower()

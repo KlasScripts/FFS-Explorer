@@ -203,7 +203,9 @@ target silently opened the nearest existing parent folder.
   show as greyed out.
 
 **Evidence folders.** Every new row is `not_user_media`, so User Media is
-unchanged (same file counts on all four extractions).
+unchanged (same file counts on all four extractions). *Superseded
+2026-12-12: the `user_media` tag is gone and User Media now uses every
+scanned folder, these included (ASSUMPTIONS A-27).*
 
 - Android adds `data/user`, `data/user_de`, `data/system`,
   `data/system_ce`, `data/system_de`, `data/misc`, `data/misc_ce`,

@@ -282,7 +282,7 @@ def write(ui_metadata: dict, folder_map: dict, path: str, in_zip=None,
     um_rule = b''
     if user_media is not None:
         norm, um_rule = _um_rule(user_media)
-        exact, starts = frozenset(norm), tuple(p + '/' for p in norm)
+        exact, starts = _match(norm)
         folders = set(folder_rows)            # files only: a folder is never User Media
         for i in range(n_files):
             n = names[i]
@@ -329,6 +329,12 @@ def write(ui_metadata: dict, folder_map: dict, path: str, in_zip=None,
     os.replace(tmp, path)
 
 
+def _match(norm) -> tuple[frozenset, tuple]:
+    """(exact, starts) for "under one of *norm*"; a '' location (the whole
+    partition, scan_rules.include_prefixes) is a '' start: every path."""
+    return frozenset(n for n in norm if n), tuple((n + '/') if n else '' for n in norm)
+
+
 def _um_rule(prefixes) -> tuple[list, bytes]:
     """(the prefixes without a trailing '/', sorted; the rule's bytes)."""
     norm = sorted({p.rstrip('/') for p in prefixes})
@@ -346,8 +352,7 @@ def user_media_paths(ui_metadata, prefixes) -> list | None:
     rule = getattr(table, 'um_rule', None)
     if rule is None or rule != _um_rule(prefixes)[1]:
         return None
-    norm = _um_rule(prefixes)[0]
-    exact, starts = frozenset(norm), tuple(p + '/' for p in norm)
+    exact, starts = _match(_um_rule(prefixes)[0])
     flags, gone, top = table.flags, ui_metadata.gone, ui_metadata.top
     out = []
     for a in range(0, table.n_files, _RUN):

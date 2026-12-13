@@ -917,7 +917,7 @@ class FfsAdapter:
 
     def _rule_prefixes(self, getter) -> list[str]:
         """Shared plumbing for scan_folders()/scan_excludes()/
-        user_media_folders(): pull canonical prefixes from scan_rules.py
+        media_folders(): pull canonical prefixes from scan_rules.py
         for whichever platform(s) this archive's format could hold, and
         apply prefix_shortcut() to the iOS ones for a GrayKey case. See
         scan_rules.py's own docstring for why GrayKey unions BOTH
@@ -961,12 +961,94 @@ class FfsAdapter:
         return self._rule_prefixes(scan_rules.embedded_media_excludes)
 
     def user_media_folders(self) -> list[str]:
-        """Folder prefixes the Media Browser's "User Media" filter
-        considers USER-created content — independent of scan_folders()/
-        scan_excludes() above (see scan_rules.py's own docstring for
-        why: this is a precision view, not a coverage tool)."""
+        """Folder prefixes the "User Media" view looks in: the same folders
+        as the header scan, zips and the embedded-media sweep
+        (scan_folders(); owner, 2026-12-12: "i need the media user folder
+        and the standard folders to match"). Their scan_excludes() and the
+        shared ignore list (ignore_test) are taken out by the caller."""
+        return self.scan_folders()
+
+    def media_folders(self) -> list[str]:
+        """The folders that ARE media folders (DCIM, PhotoData, Android's
+        data/media): where the "Selected Only" tree stops opening folders."""
         import scan_rules
-        return self._rule_prefixes(scan_rules.user_media_prefixes)
+        return self._rule_prefixes(scan_rules.media_folder_prefixes)
+
+    # ── The shared ignore list (user_media_ignore_list.py) ───────────────────
+    # One list for the header scan, zips, the embedded-media sweep, User Media
+    # and Web Cache Media (owner, 2026-12-12: "ignore app folder that have
+    # irelevent images such as netflix and iplayer"). Its entries are stored
+    # with an app's bundle id in place of its container GUID (A-34), so they
+    # are resolved to this case's own paths once, here, and every stage asks
+    # the same question. The case's GUID map travels with the adapter
+    # (set_guid_map), so a stage in another process resolves it the same way.
+
+    guid_to_bundle: dict = None
+    _ignore_cache = None          # (key, test)
+
+    def set_guid_map(self, guid_to_bundle: dict | None, folder_map: dict | None = None) -> None:
+        """Remember this case's container GUID -> bundle id map (and whether
+        it is Android, from *folder_map*) for ignore_test()."""
+        self.guid_to_bundle = dict(guid_to_bundle or {})
+        self._parents = tuple(self.container_parents(folder_map)) if folder_map is not None else None
+        self._ignore_cache = None
+
+    def _container_parents_known(self) -> tuple:
+        parents = getattr(self, '_parents', None)
+        return parents if parents is not None else tuple(self.container_parents(None))
+
+    def ignore_test(self, entries: list | None = None, keep: bool = True):
+        """A function path -> True when *path* is on the shared ignore list
+        (exact file, anything inside a folder entry, or a '*' pattern, as
+        user_media_ignore_list.is_ignored), checked against both the path
+        and its bundle-id form; None when the list is empty. Built once per
+        list and GUID map. *keep* False: build it without replacing the
+        kept one (a one-off test of some entries, e.g. counting each)."""
+        import user_media_ignore_list
+        if entries is None:
+            entries = user_media_ignore_list.load()
+        entries = tuple(entries)
+        if not entries:
+            return None
+        guid = self.guid_to_bundle or {}
+        key = (entries, len(guid), id(self.guid_to_bundle))
+        cache = self._ignore_cache
+        if cache is not None and cache[0] == key:
+            return cache[1]
+        parents = self._container_parents_known()
+        starts = tuple(p + '/' for p in parents)
+        is_ignored = user_media_ignore_list.is_ignored
+        variants = set()
+        for e in entries:
+            variants.add(e)
+            variants.add(self.prefix_shortcut(e))
+        matchable = tuple(sorted(variants))
+
+        def test(path: str) -> bool:
+            if is_ignored(path, matchable):
+                return True
+            if guid and path.startswith(starts):
+                canon = self.canonical_app_path(path, guid)
+                return canon != path and is_ignored(canon, matchable)
+            return False
+        if keep:
+            self._ignore_cache = (key, test)
+        return test
+
+    def ignore_signature(self, entries: list | None = None) -> str:
+        """What ignore_test() is built from, as one string: saved with a
+        stage's result so a later change to the list is noticed."""
+        import hashlib
+        import user_media_ignore_list
+        if entries is None:
+            entries = user_media_ignore_list.load()
+        guid = self.guid_to_bundle or {}
+        return hashlib.sha1(repr((sorted(entries), sorted(guid.items()))).encode()).hexdigest()
+
+    def __getstate__(self):
+        state = dict(self.__dict__)
+        state.pop('_ignore_cache', None)    # a closure: rebuilt where it is used
+        return state
 
     def archive_discovery_folders(self) -> list[str]:
         """Paths to scan for archive discovery. Historically a separate,

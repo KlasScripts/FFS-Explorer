@@ -151,20 +151,6 @@ def _candidate_sizes(entries: dict) -> tuple[set, set, set]:
     return squares, portraits, widths
 
 
-def _check(names, base, dims, transform):
-    d1 = base.copy()
-    d1.update(_PACK(*dims))
-    if transform:
-        d1.update(transform)
-    for rc in RESOURCE_CLASSES:
-        d2 = d1.copy()
-        d2.update(rc)
-        h = d2.hexdigest()
-        if h in names:
-            return h
-    return None
-
-
 def _models(f) -> list:
     """Source keys Files has been seen to put in the Glide key."""
     out = []
@@ -193,6 +179,137 @@ def _usable(f) -> bool:
     return bool(_models(f)) and f.get("size") is not None and f.get("modified_ms") is not None
 
 
+def _wanted(names) -> dict:
+    """{32-byte digest: name} for the cache names that are a lowercase
+    SHA-256 hex digest — the only names a hash can ever match (a name that
+    is not one could never equal hexdigest() before either). Comparing the
+    raw digest skips turning every try into hex (2026-12-13, speed only)."""
+    out = {}
+    for n in names:
+        try:
+            b = bytes.fromhex(n)
+        except (TypeError, ValueError):
+            continue
+        if len(b) == 32 and b.hex() == n:
+            out[b] = n
+    return out
+
+
+def _check(want, base, dims, transform):
+    """The cache name for *base* + size + transform + either resource class,
+    or None. *want* is _wanted()'s map."""
+    d1 = base.copy()
+    d1.update(_PACK(*dims))
+    if transform:
+        d1.update(transform)
+    for rc in RESOURCE_CLASSES:
+        d2 = d1.copy()
+        d2.update(rc)
+        h = want.get(d2.digest())
+        if h is not None:
+            return h
+    return None
+
+
+def _scan_hits(want, squares, portraits, files, start, scan) -> list:
+    """First pass of link() over files[start:start+len(files)], in file
+    order: [(name, kind, file index, dims)] for every hit, so link() can
+    replay them in the same order whether this ran here or in a worker."""
+    hits = []
+    for off, f in enumerate(files):
+        if not _usable(f):
+            continue
+        idx = start + off
+        size, mt = f["size"], f["modified_ms"]
+        for model in _models(f):
+            mb = model.encode()
+            if scan:
+                for dims in SCAN_DIMS:
+                    h = _check(want, hashlib.sha256(mb), dims, b"")
+                    if h:
+                        hits.append((h, SCAN, idx, dims))
+                # Some older UI paths put an empty signature with CenterCrop
+                # (Pixel 210×210; Poco Recents-sized tiles). Still URI-only.
+                for dims in squares:
+                    h = _check(want, hashlib.sha256(mb), dims, CENTER_CROP)
+                    if h:
+                        hits.append((h, GRID, idx, dims))
+                for dims in portraits:
+                    h = _check(want, hashlib.sha256(mb), dims, CENTER_CROP)
+                    if h:
+                        hits.append((h, RECENTS, idx, dims))
+            slash = hashlib.sha256(f"{size}/{mt}".encode() + mb)
+            colon = hashlib.sha256(f"{size}:{mt}".encode() + mb)
+            for dims in squares:
+                h = _check(want, slash, dims, CENTER_CROP)
+                if h:
+                    hits.append((h, GRID, idx, dims))
+                h = _check(want, colon, dims, CENTER_CROP)
+                if h:
+                    hits.append((h, LIST, idx, dims))
+            for dims in portraits:
+                h = _check(want, slash, dims, CENTER_CROP)
+                if h:
+                    hits.append((h, RECENTS, idx, dims))
+                h = _check(want, colon, dims, CENTER_CROP)
+                if h:
+                    hits.append((h, RECENTS, idx, dims))
+    return hits
+
+
+def _viewer_hits(want, widths, items) -> list:
+    """Second pass of link(): full-screen viewer keys for [(index, file)],
+    in order; the first height that matches per width, as before."""
+    hits = []
+    for idx, f in items:
+        for model in _models(f):
+            slash = hashlib.sha256(f"{f['size']}/{f['modified_ms']}".encode() + model.encode())
+            for w in widths:
+                for hgt in range(w, 4001):
+                    h = _check(want, slash, (w, hgt), FIT_CENTER)
+                    if h:
+                        hits.append((h, VIEWER, idx, (w, hgt)))
+                        break
+    return hits
+
+
+def _scan_job(args):
+    return _scan_hits(*args)
+
+
+def _viewer_job(args):
+    return _viewer_hits(*args)
+
+
+# Tries below this many hashes stay in this process (a worker costs more to
+# start than it saves).
+_PARALLEL_MIN_TRIES = 2_000_000
+
+
+def _run_split(job, make_args, items: list, tries_each: int) -> list:
+    """job over *items* split into ordered slices, on worker processes when
+    the work is big enough; the hit lists come back joined in item order,
+    so the result is the same as one pass in this process."""
+    n = len(items)
+    try:
+        from process_stages import CPU_PROCESSES as workers
+    except Exception:
+        workers = max(1, (os.cpu_count() or 2) - 1)
+    if workers <= 1 or n < 2 or n * tries_each < _PARALLEL_MIN_TRIES:
+        return job(make_args(items, 0))
+    parts = min(n, workers * 4)
+    step = -(-n // parts)
+    slices = [(items[i:i + step], i) for i in range(0, n, step)]
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    out = []
+    with ProcessPoolExecutor(min(workers, len(slices)),
+                             mp_context=mp.get_context("spawn")) as pool:
+        for hits in pool.map(job, [make_args(s, i) for s, i in slices]):
+            out.extend(hits)
+    return out
+
+
 def link(entries: dict, files: list, viewer: bool = True, scan: bool = True) -> dict:
     """Match cache names to files.
 
@@ -200,70 +317,34 @@ def link(entries: dict, files: list, viewer: bool = True, scan: bool = True) -> 
     are passed through. "opened": True marks a file to search for a viewer
     picture even if no other thumbnail of it is found. scan=False leaves out
     the background-scan recipe (URI-only key). Returns
-    {name: (kind, file_dict, (w, h))}."""
-    names = set(entries)
-    if not names:
+    {name: (kind, file_dict, (w, h))}.
+
+    The hashing runs on worker processes when there is a lot of it
+    (_run_split); hits are replayed in file order, so the first file to
+    match a name wins exactly as in one pass (2026-12-13)."""
+    want = _wanted(entries)
+    if not want:
         return {}
     squares, portraits, widths = _candidate_sizes(entries)
+    # the sets' own order, as before (it sets which hit comes first and so
+    # the report's row order); a list so a worker gets the same order
+    squares, portraits, widths = list(squares), list(portraits), list(widths)
     found = {}
     hit_files = set()
-    for idx, f in enumerate(files):
-        if not _usable(f):
-            continue
-        size, mt = f["size"], f["modified_ms"]
-        for model in _models(f):
-            mb = model.encode()
-            if scan:
-                for dims in SCAN_DIMS:
-                    h = _check(names, hashlib.sha256(mb), dims, b"")
-                    if h:
-                        found.setdefault(h, (SCAN, f, dims))
-                        hit_files.add(idx)
-                # Some older UI paths put an empty signature with CenterCrop
-                # (Pixel 210×210; Poco Recents-sized tiles). Still URI-only.
-                for dims in squares:
-                    h = _check(names, hashlib.sha256(mb), dims, CENTER_CROP)
-                    if h:
-                        found.setdefault(h, (GRID, f, dims))
-                        hit_files.add(idx)
-                for dims in portraits:
-                    h = _check(names, hashlib.sha256(mb), dims, CENTER_CROP)
-                    if h:
-                        found.setdefault(h, (RECENTS, f, dims))
-                        hit_files.add(idx)
-            slash = hashlib.sha256(f"{size}/{mt}".encode() + mb)
-            colon = hashlib.sha256(f"{size}:{mt}".encode() + mb)
-            for dims in squares:
-                h = _check(names, slash, dims, CENTER_CROP)
-                if h:
-                    found.setdefault(h, (GRID, f, dims))
-                    hit_files.add(idx)
-                h = _check(names, colon, dims, CENTER_CROP)
-                if h:
-                    found.setdefault(h, (LIST, f, dims))
-                    hit_files.add(idx)
-            for dims in portraits:
-                h = _check(names, slash, dims, CENTER_CROP)
-                if h:
-                    found.setdefault(h, (RECENTS, f, dims))
-                    hit_files.add(idx)
-                h = _check(names, colon, dims, CENTER_CROP)
-                if h:
-                    found.setdefault(h, (RECENTS, f, dims))
-                    hit_files.add(idx)
+    per_file = 2 * 3 * (len(SCAN_DIMS) + 3 * (len(squares) + len(portraits)))
+    for h, kind, idx, dims in _run_split(
+            _scan_job, lambda part, start: (want, squares, portraits, part, start, scan),
+            files, per_file):
+        found.setdefault(h, (kind, files[idx], dims))
+        hit_files.add(idx)
     if not viewer or not widths:
         return found
-    for idx, f in enumerate(files):
-        if not _usable(f) or (idx not in hit_files and not f.get("opened")):
-            continue
-        for model in _models(f):
-            slash = hashlib.sha256(f"{f['size']}/{f['modified_ms']}".encode() + model.encode())
-            for w in widths:
-                for hgt in range(w, 4001):
-                    h = _check(names, slash, (w, hgt), FIT_CENTER)
-                    if h:
-                        found.setdefault(h, (VIEWER, f, (w, hgt)))
-                        break
+    items = [(idx, f) for idx, f in enumerate(files)
+             if _usable(f) and (idx in hit_files or f.get("opened"))]
+    per_item = 2 * 3 * sum(4001 - w for w in widths)
+    for h, kind, idx, dims in _run_split(
+            _viewer_job, lambda part, _start: (want, widths, part), items, per_item):
+        found.setdefault(h, (kind, files[idx], dims))
     return found
 
 
@@ -426,9 +507,17 @@ def link_all(paths, app_base_ui: str) -> tuple[dict, dict]:
     """(entries, linked) for the whole cache: index rows first, then the
     media store, then Safe folder copies by id search, then background scan
     thumbnails for ids not in the current media store, then viewer keys from
-    carved media-store rows when residue remains. Cached on *paths*."""
+    carved media-store rows when residue remains. Cached on *paths*, and
+    in paths['_run_shared'] so the run's other Files reports (Thumbnail
+    Cache, Full-screen Views, Likely Full-screen Views) don't link again;
+    the data is only read after this returns."""
     if "_glide_links" in paths:
         return paths["_glide_links"]
+    shared = paths.get("_run_shared")
+    key = ("glide_links", app_base_ui)
+    if shared is not None and key in shared:
+        paths["_glide_links"] = shared[key]
+        return shared[key]
     entries = read_cache(paths, app_base_ui)
     linked = {}
     try:
@@ -487,6 +576,8 @@ def link_all(paths, app_base_ui: str) -> tuple[dict, dict]:
     finally:
         cleanup_temps(paths)
     paths["_glide_links"] = (entries, linked)
+    if shared is not None:      # the run's other Files reports reuse it
+        shared[key] = (entries, linked)
     return entries, linked
 
 
@@ -599,10 +690,23 @@ def likely_viewer_rows(paths, app_base_ui: str) -> list:
     Two leftovers matching the same file are both listed, each flagged.
     Returns [] if the case has no Glide-proven viewer key.
     """
-    from artifact_runner import archive_has, device_path_to_ui_path
-
     if "_glide_likely_viewer" in paths:
         return paths["_glide_likely_viewer"]
+    import copy
+    shared = paths.get("_run_shared")
+    key = ("glide_likely_viewer", app_base_ui)
+    if shared is not None and key in shared:     # each report its own copy
+        paths["_glide_likely_viewer"] = copy.deepcopy(shared[key])
+        return paths["_glide_likely_viewer"]
+    rows = _likely_viewer_rows(paths, app_base_ui)
+    if shared is not None:
+        shared[key] = copy.deepcopy(rows)
+    return rows
+
+
+def _likely_viewer_rows(paths, app_base_ui: str) -> list:
+    """likely_viewer_rows without the run-shared copy."""
+    from artifact_runner import archive_has, device_path_to_ui_path
 
     entries, linked = link_all(paths, app_base_ui)
     boxes = _screen_boxes(linked)
@@ -787,7 +891,7 @@ def scan_free_ids(entries: dict, free_ids: list, linked: dict) -> dict:
     that is not in the current files table. The hash proves that URI; it
     does not by itself prove the file was deleted (a rebuild or another
     volume can look the same)."""
-    rest = {k for k in entries if k not in linked}
+    rest = _wanted(k for k in entries if k not in linked)
     found = {}
     for i in free_ids:
         if not rest:
@@ -798,5 +902,5 @@ def scan_free_ids(entries: dict, free_ids: list, linked: dict) -> dict:
             if h:
                 found[h] = (SCAN, {"uri": uri, "media_store_id": i, "path": "",
                                    "source": SOURCE_ID_ABSENT}, dims)
-                rest.discard(h)
+                rest.pop(bytes.fromhex(h))
     return found

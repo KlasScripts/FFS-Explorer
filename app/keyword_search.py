@@ -215,41 +215,20 @@ def _read_search_entries(zip_path, case_dir, stop, include):
 
 # ── KeywordSearchWorker ───────────────────────────────────────────────────────
 
-# Installed-app code under Android's data/app (APKs, native libraries,
-# compiled code, staged installs); the folder's small .metadata, .digests
-# and .prof files are still searched.
-_ANDROID_APP_CODE = frozenset({'.apk', '.so', '.odex', '.vdex', '.art', '.oat', '.dm', '.staged'})
-
-
-def _is_app_user_path(path: str) -> bool:
-    wrapped = '/' + path.strip('/') + '/'
-    return any(part in wrapped for part in (
-        '/mobile/Containers/Data/', '/mobile/Containers/Shared/',
-        '/data/data/', '/data/user/', '/data/user_de/',
-    ))
-
-
-def app_install_skip(adapter):
-    """callable(zip name) -> True for a file of an app's own install, which
-    "All User Data" leaves out of an archive search
-    (2026-11-22): on iOS only what is inside an app's .app bundle
-    (containers/Bundle/Application/<GUID>/<name>.app/...: the developer's
-    code and resources; the iTunesMetadata.plist beside it, which can name
-    the account that downloaded the app, is still searched); on Android
-    only the code files under data/app (_ANDROID_APP_CODE). Every data
-    folder, the user's own folders and unpacked archives are searched."""
-    from file_types import _ext
-    ios_pre = adapter.resolve('containers/Bundle').lstrip('/').rstrip('/') + '/Application/'
-    and_pre = adapter.resolve('data/app').lstrip('/').rstrip('/') + '/'
+def user_data_skip(adapter):
+    """callable(zip name) -> True for a file "All User Data" leaves out: one
+    under a folder that holds no user data, the scan rules' exclude rows
+    (FfsAdapter.scan_excludes: app installs, Apple's downloaded assets,
+    Android's system partitions and mirrored views...). The same list as the
+    header scan, the embedded-media sweep and User Media (owner, 2026-12-13:
+    "for search the all user data reflect this change it is the same data");
+    until then this left out only app install code. Unpacked archives are
+    searched when the archive itself is."""
+    pre = tuple(adapter.resolve(p.rstrip('/')).lstrip('/') + '/'
+                for p in adapter.scan_excludes() if p.rstrip('/'))
 
     def skip(zip_name: str) -> bool:
-        n = zip_name.lstrip('/')
-        if n.startswith(ios_pre):
-            rest = n[len(ios_pre):].split('/', 2)
-            return len(rest) >= 2 and rest[1].endswith('.app')
-        if n.startswith(and_pre):
-            return _ext(n.rsplit('/', 1)[-1]).lower() in _ANDROID_APP_CODE
-        return False
+        return zip_name.lstrip('/').startswith(pre)
     return skip
 
 
@@ -310,9 +289,8 @@ class KeywordSearchWorker(QThread):
         # (no media extension).
         self._media_head_tail  = media_head_tail
         self._media_names      = media_names
-        # Optional callable(zip name) -> True to leave a file out: the app
-        # install folders' code (app_install_skip), for an "all files"
-        # search with "Skip app install folders"
+        # Optional callable(zip name) -> True to leave a file out: one in a
+        # folder that holds no user data (user_data_skip), for "All User Data"
         self._skip_entry       = skip_entry
         # "Media: metadata only": a picture/video whose text metadata the
         # EXIF/video stage saved (media_metadata_text) is searched by that
@@ -342,8 +320,6 @@ class KeywordSearchWorker(QThread):
     def _include_archive_entry(self, name):
         if self._archive_names is not None and name.lstrip('/') not in self._archive_names:
             return False
-        if self._scope == "app_data":
-            return _is_app_user_path(name)
         return (not name.lstrip('/').startswith(self._exclude_prefixes)
                 and not (self._exclude_entry and self._exclude_entry(name)))
 
@@ -370,8 +346,9 @@ class KeywordSearchWorker(QThread):
             if n_skip:
                 gb = (sum(e[2] for e in entries) - sum(e[2] for e in kept)) / 2**30
                 self.status_update.emit(
-                    f"{n_skip:,} files ({gb:.1f} GB) of the apps' own install not searched "
-                    "(inside iOS .app bundles, Android app code; every data folder is searched)")
+                    f"{n_skip:,} files ({gb:.1f} GB) in folders that hold no user data not "
+                    "searched (app installs, the phone's system files: Preferences ▸ Media "
+                    "& Views lists them)")
             entries = kept
         self.status_update.emit(f"Index ready — {len(entries):,} files to search")
         n_meta = 0
@@ -1795,13 +1772,14 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
         self.search_scope_combo.blockSignals(True)
         self.search_scope_combo.clear()
         self.search_scope_combo.addItem("All User Data", userData="user_data")
-        self.search_scope_combo.addItem("App User Data", userData="app_data")
         self.search_scope_combo.addItem("All Data", userData="all")
         self.search_scope_combo.addItem("Selected Data", userData="selected")
         self.search_scope_combo.setToolTip(
-            "All User Data excludes app installation files. App User Data searches app data folders. "
-            "Both use saved media metadata or a limited read of media files. "
-            "All Data includes app installation files and searches full media contents. "
+            "All User Data searches everything except the folders that hold no user data "
+            "(app installs, the phone's system files: Preferences ▸ Media & Views lists them), "
+            "the same files the header scan and User Media use, with saved media metadata or "
+            "a limited read of media files. "
+            "All Data searches every file and full media contents. "
             "Selected Data and bookmark groups search the files in that scope.")
         if groups is None:
             groups = []
@@ -1880,7 +1858,7 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
         """
         nested_map = getattr(self, '_nested_archive_map', {})
         if scope == 'user_data' and nested_map and not names_only:
-            skip = app_install_skip(self._adapter)
+            skip = user_data_skip(self._adapter)
             nested_map = {p: v for p, v in nested_map.items() if not skip(self._adapter.resolve(p))}
 
         if isinstance(scope, dict) and scope.get('type') == 'bookmark':
@@ -1903,9 +1881,6 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
             ui_paths.extend(p for p in getattr(self, '_checked_files', ()) if p not in seen)
             entries, nm = (None, {}) if names_only else self._resolve_restricted_search_paths(ui_paths, nested_map)
             return entries, nm, f"selected files ({len(ui_paths):,})", ui_paths
-
-        if scope == 'app_data':
-            return None, {p: v for p, v in nested_map.items() if _is_app_user_path(p)}, "App Data", None
 
         return None, nested_map, "All User Data" if scope == "user_data" else "all files", None
 
@@ -2054,9 +2029,6 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
                 self.search_scope_combo.setCurrentIndex(i)
                 return
             if d == 'all' and scope_label == 'all files':
-                self.search_scope_combo.setCurrentIndex(i)
-                return
-            if d == 'app_data' and scope_label == 'App Data':
                 self.search_scope_combo.setCurrentIndex(i)
                 return
             if d == 'selected' and scope_label.startswith('selected files'):
@@ -3725,8 +3697,8 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
             self._sa_content_skipped("nothing in scope")
             return
 
-        search_media_limited = scope in ('user_data', 'app_data')
-        skip_entry = app_install_skip(self._adapter) if scope == 'user_data' else None
+        search_media_limited = scope == 'user_data'
+        skip_entry = user_data_skip(self._adapter) if scope == 'user_data' else None
         if names_only:
             scope_label = f"{scope_label}, names and paths"
         elif search_media_limited:
@@ -3741,7 +3713,7 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
                 (db_key,)))
 
         # The archive worker applies these scope rules to the mapped columns.
-        worker_scope = scope if scope in ('app_data', 'all') else 'all'
+        worker_scope = 'all'
         worker_exclude = (
             _CELLEBRITE_META_PREFIXES
             if worker_scope == 'all' and self._adapter.format == FfsAdapter.FORMAT_CELLEBRITE
@@ -3799,12 +3771,12 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
                 self._nested_search_worker.start()
 
         # Start the LevelDB/IndexedDB search index in parallel too — added
-        # 2026-09-19. Scoped to 'all'/'app_data' only for this first version
+        # 2026-09-19. Scoped to the whole-case searches only for this first version
         # (a real, disclosed limitation, not silently pretended away):
         # 'selected'/bookmark scopes are about specific FILES, and mapping
         # those onto which decoded LevelDB RECORDS fall "inside" them isn't
-        # implemented yet. App User Data uses the same path rule as the
-        # archive search, including iOS and Android secondary profiles.
+        # implemented yet. All User Data leaves out the same folders as the
+        # archive search (user_data_skip).
         if names_only:
             worker = self._make_name_search_worker(term, scope, scope_ui_paths=scope_ui_paths, resolved=True)
             self._name_search_worker = worker
@@ -3822,9 +3794,9 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
             worker.finished.connect(names_finished)
             worker.start()
 
-        if not names_only and worker_scope in ('all', 'app_data'):
+        if not names_only and worker_scope == 'all':
             self._search_pending_workers.add('leveldb')
-            include_path = _is_app_user_path if worker_scope == 'app_data' else None
+            include_path = None
             if skip_entry is not None:
                 resolve = self._adapter.resolve
                 include_path = lambda p: not skip_entry(resolve(p))
@@ -3846,13 +3818,13 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
             _n, _m, _label, scope_ui_paths = self._resolve_search_scope(scope, names_only=True)
         if (isinstance(scope, dict) or scope == 'selected') and not scope_ui_paths:
             return None
-        worker_scope = scope if scope in ('app_data', 'all') else 'all'
+        worker_scope = 'all'
         worker_exclude = (
             _CELLEBRITE_META_PREFIXES
             if worker_scope == 'all' and self._adapter.format == FfsAdapter.FORMAT_CELLEBRITE
             else ()
         )
-        skip_entry = app_install_skip(self._adapter) if scope == 'user_data' else None
+        skip_entry = user_data_skip(self._adapter) if scope == 'user_data' else None
         if scope_ui_paths is not None:
             in_scope = list(scope_ui_paths)
             files = [p for p in in_scope if p not in self.folder_map]
@@ -3865,11 +3837,7 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
             folders = (self.folder_map.copy() if name_search.is_layered(self.folder_map)
                        else self._all_folder_names if hasattr(self, '_all_folder_names')
                        else list(self.folder_map))
-        app_scope = worker_scope == 'app_data'
         system_entry = self._ios_system_entry_check()
-
-        def include(path):
-            return not app_scope or _is_app_user_path(path)
 
         def skip(name):
             return (bool(skip_entry and skip_entry(name))
@@ -3878,7 +3846,7 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
 
         return NameSearchWorker(
             term, files, folders, self._adapter.resolve, skip_entry=skip,
-            include_path=include, full_path=True, is_folder=self.folder_map.__contains__,
+            include_path=None, full_path=True, is_folder=self.folder_map.__contains__,
             display_map=dict(self.guid_to_bundle) if self.guid_to_bundle else None)
 
     def _cancel_keyword_search(self):

@@ -1,4 +1,16 @@
-"""user_media_ignore_list.py — a global, hand-maintained list of folders
+"""user_media_ignore_list.py — THE SHARED IGNORE LIST. Since 2026-12-12
+(owner: "i want to be able to ignore app folder that have irelevent images
+such as netflix and iplayer i want the carving from inside folders to
+ignore the same folder") one list leaves its entries out of User Media,
+Web Cache Media, zip discovery/unpacking, the EXIF stage, the
+embedded-media sweep (which keeps its own extra skip list,
+embedded_media_skip_list.py) and the Timeline's file sources. Every stage
+asks FfsAdapter.ignore_test(), which resolves app entries through the
+case's GUID map. The header scan still reads ignored files (owner,
+2026-12-12: "find media even if we exclude them"), so they keep their
+type and stay reviewable via "Show Media Excluded by Ignore List". The history below is from when it served User Media only.
+
+A global, hand-maintained list of folders
 and files to exclude from the Media Browser's "User Media" filter (added
 2026-09-27, direct request: "i would like to make a filter for media
 files that shows all media files in location that are user created...
@@ -103,7 +115,73 @@ KNOWN_PATTERN_LABELS = {
     "*.9.png": "UI Graphics (nine-patch)",
     "*/drawable-*dpi*": "UI Graphics (Android resource)",
     "*/mipmap-*dpi*": "UI Graphics (Android resource)",
+    # owner decision, 2026-12-12: 2,811 of the 3,717 files User Media gained
+    # on IOS17 when it took every scan folder were these music covers
+    "mobile/Media/iTunes_Control/iTunes/Artwork": "Music album artwork (iOS)",
+    # owner decision, 2026-12-12: Spotify's download cache files (covers,
+    # podcast art, adverts from i.scdn.co). Only fsCachedData: Cache.db
+    # beside it (URLs, the account id) and the rest of the app stay in.
+    "mobile/Containers/Data/Application/com.spotify.client/Library/Caches/"
+    "com.spotify.client/nsurlcache/fsCachedData": "Spotify cached images (iOS)",
 }
+
+
+# ── App rules (owner, 2026-12-13: "the app name then the subfolder being
+# excluded, if all just /, then a description of why and if not all files
+# then info on that. make that a user can add") ──────────────────────────
+# An app rule is stored as one entry string, so the shipped-seed merge
+# (config_seed) and the "list used" records keep working on plain strings:
+#   app|<ios|android>|<app id>|<folder>     folder '/' = the whole app
+# Its name, why and what-is-still-included live in the file's "details"
+# map under the same string. load() hands every stage the paths a rule
+# stands for (matches_for), never the rule string itself.
+APP_PREFIX = 'app|'
+PLATFORMS = ('ios', 'android')
+_IOS_CONTAINERS = ('mobile/Containers/Data/Application/',
+                   'mobile/Containers/Shared/AppGroup/',
+                   'mobile/Containers/Data/PluginKitPlugin/')
+
+
+def app_spec(platform: str, app_id: str, folder: str = '/') -> str:
+    """The entry string for an app rule (folder '/' or '' = the whole app)."""
+    if platform not in PLATFORMS:
+        raise ValueError(f"platform must be one of {PLATFORMS}")
+    app_id = (app_id or '').strip().strip('/')
+    if not app_id or '|' in app_id or '/' in app_id or '*' in app_id:
+        raise ValueError("an app id is one folder name, e.g. com.netflix.Netflix")
+    sub_folder = (folder or '').strip().strip('/')
+    if '|' in sub_folder or '*' in sub_folder:
+        raise ValueError("a folder can't contain '|' or '*'")
+    return f"{APP_PREFIX}{platform}|{app_id}|/{sub_folder}" if sub_folder \
+        else f"{APP_PREFIX}{platform}|{app_id}|/"
+
+
+def parse_app_spec(entry: str):
+    """(platform, app id, folder) for an app rule string, else None."""
+    if not entry.startswith(APP_PREFIX):
+        return None
+    parts = entry[len(APP_PREFIX):].split('|')
+    if len(parts) != 3 or parts[0] not in PLATFORMS or not parts[1]:
+        return None
+    return parts[0], parts[1], parts[2] or '/'
+
+
+def matches_for(entry: str) -> list:
+    """The paths/patterns *entry* stands for. A plain entry stands for
+    itself. An iPhone app rule: the app's data, app-group and extension
+    containers under its bundle id (FfsAdapter.ignore_test checks a
+    container path in its bundle-id form, A-34), or *folder* inside them.
+    An Android app rule: every folder named after the package, for every
+    user and on shared storage (data/data, data/user/<n>, data/user_de/<n>,
+    data/media/<n>/Android/data and media), as a '*' pattern."""
+    spec = parse_app_spec(entry)
+    if spec is None:
+        return [entry]
+    platform, app_id, folder = spec
+    sub_folder = folder.strip('/')
+    if platform == 'ios':
+        return [c + app_id + ('/' + sub_folder if sub_folder else '') for c in _IOS_CONTAINERS]
+    return [f"*/{app_id}/{sub_folder}/*" if sub_folder else f"*/{app_id}/*"]
 
 
 def display_label(entry: str) -> str:
@@ -137,8 +215,17 @@ def _merge_bundled_seed() -> None:
     if _seed_merged:
         return
     _seed_merged = True
-    config_seed.merge_seed(bundled_seed_path(), store_path(),
-                           lambda entries, seeded: _write(entries, seeded))
+    seed = bundled_seed_path()
+
+    def write(new_entries, seeded):
+        # the shipped rules' names and reasons come with them
+        det = _details()
+        shipped = config_seed.read_doc(seed).get("details", {}) if seed else {}
+        for k, v in (shipped.items() if isinstance(shipped, dict) else ()):
+            if isinstance(v, dict):
+                det.setdefault(k, dict(v))
+        _write(new_entries, seeded, det)
+    config_seed.merge_seed(seed, store_path(), write)
 
 
 def load() -> list:
@@ -159,28 +246,88 @@ def load() -> list:
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
         entries = raw.get("entries", [])
-        data = sorted({e.strip() for e in entries
-                      if isinstance(e, str) and e.strip()})
+        data = sorted({m for e in entries if isinstance(e, str) and e.strip()
+                       for m in matches_for(e.strip())})
     except Exception:
         data = []
     _cache["stat"], _cache["data"] = stat, data
     return data
 
 
-def _write(entries: set, seeded: set | None = None) -> None:
+def entries() -> list:
+    """The stored entries as written: app rules as their rule strings
+    (load() gives the paths they stand for)."""
+    _merge_bundled_seed()
+    doc = config_seed.read_doc(store_path())
+    return sorted({e.strip() for e in doc.get("entries", []) if isinstance(e, str) and e.strip()})
+
+
+def _details() -> dict:
+    doc = config_seed.read_doc(store_path())
+    det = doc.get("details", {})
+    return {k: dict(v) for k, v in det.items() if isinstance(v, dict)} if isinstance(det, dict) else {}
+
+
+def rules() -> list:
+    """Every entry with what Preferences shows for it: dicts with entry,
+    name, platform ('ios', 'android' or None for a path/pattern), app_id,
+    folder ('/' = the whole app), why, kept (what is still included when
+    only part of an app is skipped) and matches (matches_for)."""
+    det = _details()
+    out = []
+    for e in entries():
+        d = det.get(e, {})
+        spec = parse_app_spec(e)
+        out.append({
+            'entry': e,
+            'name': d.get('name') or (spec[1] if spec else display_label(e)),
+            'platform': spec[0] if spec else None,
+            'app_id': spec[1] if spec else None,
+            'folder': spec[2] if spec else e,
+            'why': d.get('why', ''),
+            'kept': d.get('kept', ''),
+            'matches': matches_for(e),
+        })
+    return sorted(out, key=lambda r: (r['platform'] is None, r['name'].lower(), r['entry']))
+
+
+def add_app_rule(name: str, platform: str, app_id: str, folder: str, why: str,
+                 kept: str = '') -> str:
+    """Add (or update) an app rule; returns its entry string. *why* is
+    required, and *kept* too when only a folder of the app is skipped."""
+    entry = app_spec(platform, app_id, folder)
+    if not (name or '').strip() or not (why or '').strip():
+        raise ValueError("an app rule needs the app's name and why it is skipped")
+    if parse_app_spec(entry)[2] != '/' and not (kept or '').strip():
+        raise ValueError("say what is still included when only a folder is skipped")
+    det = _details()
+    det[entry] = {'name': name.strip(), 'why': why.strip(), 'kept': (kept or '').strip()}
+    _write(set(entries()) | {entry}, details=det)
+    return entry
+
+
+def _write(entries: set, seeded: set | None = None, details: dict | None = None) -> None:
     path = store_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if seeded is None:      # keep the record of shipped entries already given
         seeded = config_seed.seeded_entries(path)
+    if details is None:
+        details = _details()
+    details = {k: v for k, v in details.items() if k in entries}
     doc = {
-        "_note": ("Folders/files excluded from the Media Browser's own "
-                 "\"User Media\" filter -- hand-maintained via that "
-                 "button's right-click menu, or Preferences' own "
-                 "\"Manage Ignore List...\" button. See "
-                 "user_media_ignore_list.py."),
-        "version": 1,
+        "_note": ("The shared ignore list: left out of User Media, Web Cache Media, "
+                  "zip unpacking, EXIF and the embedded-media sweep (the header scan "
+                  "and Keyword Search still read them). An entry is a path, a '*' "
+                  "pattern, or an app rule 'app|<ios|android>|<app id>|<folder>' "
+                  "(folder '/' = the whole app); 'details' holds each entry's name, "
+                  "why it is skipped and what is still included. Edited in "
+                  "Preferences ▸ Media & Views ▸ Manage Ignore List. See "
+                  "user_media_ignore_list.py."),
+        "version": 2,
         "entries": sorted(entries),
     }
+    if details:
+        doc["details"] = {k: details[k] for k in sorted(details)}
     if seeded:
         doc[config_seed.SEEDED_KEY] = sorted(seeded)
     tmp = path + ".tmp"
@@ -192,18 +339,19 @@ def _write(entries: set, seeded: set | None = None) -> None:
 
 def add_entries(paths) -> None:
     """Add one or more ui_paths (folders or files) to the list."""
-    entries = set(load())
+    stored = set(entries())
     for p in paths:
         p = (p or "").strip()
         if p:
-            entries.add(p)
-    _write(entries)
+            stored.add(p)
+    _write(stored)
 
 
 def remove_entry(path: str) -> None:
-    entries = set(load())
-    entries.discard(path)
-    _write(entries)
+    """Remove a stored entry (a path, pattern or app rule string)."""
+    stored = set(entries())
+    stored.discard(path)
+    _write(stored)
 
 
 def _wildcard_matches(pattern: str, ui_path: str) -> bool:

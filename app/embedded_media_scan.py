@@ -68,6 +68,7 @@ import os
 import re
 import shutil
 import sqlite3
+import struct
 import tempfile
 
 import sqlite_carve as sc
@@ -190,16 +191,59 @@ def is_simple_cache_record(ui_path: str) -> bool:
     return bool(_SIMPLE_CACHE_NAME.match(ui_path.rsplit('/', 1)[-1]))
 
 
+def cache_record_format(ui_path: str) -> str | None:
+    """Which web cache format *ui_path* is a record of, by its path:
+    'chromium' (Simple Cache, Chrome and every Chromium WebView), 'webkit'
+    (WebKit network cache: every iOS browser and in-app web view, A-75) or
+    'firefox' (Gecko cache2: Firefox for Android). None for anything else.
+    The path only nominates a record; its decoder must accept the bytes."""
+    import firefox_cache
+    import webkit_cache
+    if is_simple_cache_record(ui_path):
+        return 'chromium'
+    if webkit_cache.is_record_path(ui_path):
+        return 'webkit'
+    if firefox_cache.is_entry_path(ui_path):
+        return 'firefox'
+    return None
+
+
+def is_cache_record(ui_path: str) -> bool:
+    return cache_record_format(ui_path) is not None
+
+
+_WEBKIT_BLOB_LOCATION = re.compile(r'Blobs/([0-9A-F]{40})')
+
+
+def cache_body_files(record: str, location: str) -> tuple[str, ...]:
+    """The archive files that hold nothing but the body a cache hit was
+    taken from, so they are not counted a second time as the user's own
+    pictures (User Media): a Firefox entry (its body is at the start of the
+    file, so the header scan types it as a picture) and a WebKit record's
+    -blob file and its byte-identical copy in Blobs/. A Chromium record is
+    typed Web Cache by name and needs nothing here."""
+    fmt = cache_record_format(record)
+    if fmt == 'firefox':
+        return (record,)
+    if fmt == 'webkit':
+        m = _WEBKIT_BLOB_LOCATION.search(location or '')
+        if m:
+            import webkit_cache
+            return webkit_cache.blob_paths(record, m.group(1))
+    return ()
+
+
 def enumerate_cache_records(full_metadata: dict, scan_folders: tuple | None = None,
                             scan_excludes: tuple = ()) -> list[str]:
-    """Simple Cache record candidates, scoped exactly like enumerate_candidates."""
+    """Web cache record candidates (cache_record_format), scoped exactly
+    like enumerate_candidates."""
     out = []
     for ui_path in full_metadata:
         if scan_folders is not None and not ui_path.startswith(scan_folders):
             continue
         if scan_folders is not None and scan_excludes and ui_path.startswith(scan_excludes):
             continue
-        if is_simple_cache_record(ui_path):
+        if is_cache_record(ui_path):
             out.append(ui_path)
     return out
 
@@ -1126,6 +1170,8 @@ def scan_container(kind: str, ui_path: str, raw: bytes, scan_dir: str,
     docstring), then scanned again directly off *raw* (+ *wal_bytes*, if
     given) for deleted content via scan_sqlite_deleted."""
     rows: list[dict] = []
+    if kind == 'cache' and cache_record_format(ui_path) in ('webkit', 'firefox'):
+        return _scan_webkit_or_firefox(ui_path, raw, scan_dir, scan_scope, partner_bytes)
     if kind == 'cache':
         # A Chromium Simple Cache record (any app): its body is the cached
         # HTTP response. One record holds one response, so at most one hit,
@@ -1242,6 +1288,61 @@ def scan_container(kind: str, ui_path: str, raw: bytes, scan_dir: str,
     except Exception:
         pass
     return _unique_rows(rows)
+
+
+def _scan_webkit_or_firefox(ui_path: str, raw: bytes, scan_dir: str, scan_scope: str,
+                            partner_bytes: bytes | None) -> list[dict]:
+    """One WebKit record (*partner_bytes*: its -blob file, when the body is
+    not inline) or one Firefox cache2 entry: at most one hit, its body, with
+    the URL for the child's "Source URL" column. A record whose layout does
+    not add up is left alone (no hit), never decoded on a guess. The
+    format's own times go in the hit's notes; the child's time columns are
+    the record file's (A-75)."""
+    fmt = cache_record_format(ui_path)
+    if fmt == 'webkit':
+        import webkit_cache
+        try:
+            rec = webkit_cache.parse_record(raw, partner_bytes)
+        except (webkit_cache.RecordError, struct.error):
+            return []
+        if not rec['consistent'] or not rec['body']:
+            return []
+        body, url = rec['body'], rec['url']
+        location = ('body' if rec['body_inline']
+                    else f"body in -blob (Blobs/{rec['body_hash'].upper()})")
+        headers = {'content-type': rec['mime']} if rec['mime'] else {}
+        notes = []
+        if rec['time']:
+            notes.append(f"stored by WebKit {rec['time'].strftime('%Y-%m-%d %H:%M:%S')} UTC")
+        if rec['partition']:
+            notes.append(f"loaded under site {rec['partition']}")
+    else:
+        import firefox_cache
+        try:
+            rec = firefox_cache.parse_entry(raw)
+        except (firefox_cache.EntryError, struct.error):
+            return []
+        if not rec['consistent']:
+            return []
+        body = firefox_cache.decoded_body(rec)
+        if not body:
+            return []
+        url, location = rec['url'], 'body'
+        headers = dict(rec['headers'])
+        notes = []
+        if rec['last_fetched']:
+            notes.append(f"last fetched by Firefox "
+                         f"{rec['last_fetched'].strftime('%Y-%m-%d %H:%M:%S')} UTC")
+        notes.append(f"fetch count {rec['fetch_count']}")
+    got = classify_media_blob(body)
+    if got is None:
+        return []
+    media_kind, ext, _wrapped = got
+    hit = {'blob': body, 'kind': media_kind, 'ext': ext, 'http_headers': headers,
+           'url': url, 'notes': '; '.join(notes) or None}
+    row = _build_hit_row(ui_path, 'cache', location, scan_dir, hit, scan_scope)
+    row['source_url'] = url
+    return [row]
 
 
 def _unique_rows(rows: list[dict]) -> list[dict]:

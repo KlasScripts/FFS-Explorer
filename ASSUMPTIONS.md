@@ -630,12 +630,15 @@ offset and must be confirmed by the examiner. GrayKey provides no offset.
   198 of 200), and those have no time. A file unpacked under an archive's
   older path (A-80 renames, recorded in the index) is matched too.
 
-**A-24. Header-scan scope comes from one shared ruleset.** *Decision.*
+**A-24. Header-scan scope comes from one shared ruleset.** *Decision;
+an exclude list since 2026-12-13 (owner).*
 `config/scan_rules_ios.json` and `scan_rules_android.json` (via
-`scan_rules.py`) decide which folders the header scan, nested-archive
-discovery and the embedded-media sweep cover. For GrayKey, both platforms'
-iOS and Android rules are applied, because the format can't say which
-platform the archive is (A-2).
+`scan_rules.py`) list the folders that hold no user data; everything else
+is covered by the header scan, nested-archive discovery, the embedded-media
+sweep, User Media, Web Cache Media, the Timeline's detailed files and
+Keyword Search's "All User Data" (A-27, A-100). For GrayKey, both
+platforms' rules are applied, because the format can't say which platform
+the archive is (A-2).
 
 ---
 
@@ -656,14 +659,21 @@ it, and everything reads the same correction.** *Decision.*
 | Tier | Scope |
 |---|---|
 | 0 | Off: extension-based typing only |
-| 1 | Unknown-extension files, app/user-accessible areas |
-| 2 | All files, app/user-accessible areas |
-| 3 | All files, everywhere |
+| 1 | Unknown-extension files, outside the excluded folders (older cases only) |
+| 2 | **Standard:** every file except the folders that hold no user data (A-27), the shared ignore list's too (A-34) |
+| 3 | **Everything:** all files, everywhere, no ignore list |
 
 - Stored per case: `header_scan_tier` and `header_scan_complete_tier` in
   `case_settings`.
 - A new case starts at tier 0. Nothing runs automatically; Process Case
-  offers Tier 1, pre-ticked.
+  offers only Standard (pre-ticked) and Everything *(owner decision,
+  2026-12-12)*. Tier 1 is no longer offered; a case already at Tier 1 keeps
+  its label ("Tier 1 (older scan)") and is offered Standard.
+- Why: Tier 1 skips known-extension files, so a picture saved under a
+  non-media extension is never typed. A reviewer who has seen every file in
+  User Media must really have seen every picture in those folders.
+- The User Media and Web Cache Media views require
+  `header_scan_complete_tier >= 2`; below that they ask for Process Case.
 - `_HEADER_SCAN_TIER_TEXT` (and its shared coverage dict) is the one
   description of what each tier covers. The Search Coverage dialog and
   Process Case read it; never keep a second copy.
@@ -671,26 +681,69 @@ it, and everything reads the same correction.** *Decision.*
   doesn't check, and what a low tier risks missing (a renamed archive or
   database).
 
-**A-27. One shared folder ruleset.** *Decision, 2026-10-10.*
+**A-27. One shared folder ruleset, an exclude list.** *Decision, 2026-10-10;
+one list for every stage including User Media, owner decision 2026-12-12;
+an exclude list instead of an include list, owner decision 2026-12-13.*
 - `app/scan_rules.py` reads `config/scan_rules_ios.json` and
-  `scan_rules_android.json`. Behind it are `FfsAdapter.scan_folders()`,
-  `scan_excludes()`, `user_media_folders()` and `embedded_media_excludes()`.
-- Why: four hand-maintained lists had already drifted apart by accident
-  (archive discovery was missing folders the header scan had).
-- One row per folder prefix:
-  `{"path", "include": 1|0, "user_media": "not_user_media"|"user_media_only"|"also_user_media", "embedded_media_exclude": 1}`
-  (the last key is optional).
-  - `include` is the shared scope for header-scan tiers 1–2, nested-archive
-    discovery and the embedded sqlite/plist sweep. All three want the same
-    "user data or system noise" answer.
-  - `user_media` is independent and deliberately narrower: used only by the
-    Media Browser's "User Media" filter, a precision view.
+  `scan_rules_android.json`. Behind it are `FfsAdapter.scan_folders()`
+  (the whole user partition: the one prefix `''`, `private/var/` on GrayKey
+  iOS), `scan_excludes()`, `media_folders()` and
+  `embedded_media_excludes()`; `user_media_folders()` is `scan_folders()`.
+- Why one list: four hand-maintained lists had already drifted apart by
+  accident (archive discovery was missing folders the header scan had).
+- Why an exclude list (2026-12-13): an include list silently misses any
+  folder nobody listed, including ones a new iOS/Android version or app
+  adds. A folder review of the six test images against every iLEAPP and
+  ALEAPP path found user pictures in folders the include list didn't
+  have: Shared with You originals (`mobile/Library/Photos/Libraries`),
+  paired-watch notification pictures (`mobile/Library/DeviceRegistry`),
+  Siri/share-sheet images (`mobile/Library/Intents`), lock-screen posters,
+  Memoji, Voice Memos (older location) and Samsung My Emoji stickers
+  (`data/overlays/sticker`); plus databases iLEAPP reads (locationd in
+  `root/Library/Caches`, Spotlight, IdentityServices, Sharing, CloudDocs).
+  Owner: "less risk than an include if things change". Cost, Standard
+  header scan: IOS17 77,552 → 89,168 files, Android 14 90,511 → 91,245,
+  CTF26 74,591 → 77,201.
+- One row per folder:
+  `{"path", "include": 0, "why", "checked"}` for a folder that holds no
+  user data, or `{"path", "media_folder": 1}`; `embedded_media_exclude: 1`
+  is optional. There are no include rows.
+  - The excluded folders are left out of every stage above and of Keyword
+    Search's "All User Data"; `why` and `checked` are shown in Preferences ▸
+    Media & Views ▸ "Folders That Aren't User Data…" (also Process Case's
+    "Folders Left Out…"). What qualifies: A-28.
+  - Checked 2026-12-13 on IOS17, Android 14 and CTF26: the header scan's
+    Standard scope and "All User Data" are the same files (104,334;
+    92,790; 83,310), none in one but not the other.
+  - `media_folder` only marks where the Selected Only tree stops opening
+    folders (iOS `DCIM`, `PhotoData`; Android `data/media/`). It does not
+    change what any stage reads.
   - `embedded_media_exclude` removes a folder from the embedded sweep only
     (that sweep parses every sqlite/plist, so it can be too costly where the
-    header scan is still cheap).
+    header scan is still cheap). Each such row carries `why` and `checked`
+    like an exclude row and is listed in the same dialog. First used
+    *(owner decision, 2026-12-13)* for Android's `data/vendor/mbrain/`:
+    MediaTek chip telemetry (CPU, process and thread statistics). On
+    Android 15 all 55 databases (1.6 GB) hold 200 million integers and 26
+    million texts, with no blob values, and the sweep found nothing in them,
+    live or deleted. They took 288 of the sweep's 390 CPU-seconds. Leaving
+    them out took Process Case from 75 s to 37 s, with the same 9,925
+    embedded items found. The folder is still header-scanned, searched and
+    in the Timeline.
+- **Why User Media lost its own narrower list (2026-12-12).** Measured on
+  the two JoshHickman copies, the old `user_media` tag left out folders with
+  pictures that show what the user did: message attachments on both phones,
+  notification pictures, contact photos, recent-app screenshots and iCloud
+  Drive. Android 14: User Media 23,002 → 23,127 files; iOS 17: 29,314 →
+  33,167, of which 2,811 are album artwork, now on the ignore list (A-34).
+  To review: Android 14,126 → 14,251, iOS 13,457 → 14,363. Android system
+  folders and `data/user` (other user accounts) stay in.
 - Paths are stored in Cellebrite form; `prefix_shortcut()` adapts them for
   GrayKey. Rules are split by platform, since a case is one platform and the
   two share no folder vocabulary. For GrayKey both sets apply (A-2, A-24).
+- Apps the examiner chooses to skip go on the shared ignore list (A-34), not
+  in these files: the rule files are the app's own definition of what is
+  not user data.
 - There is deliberately no "User Media exclude" rule field: that already
   exists as `user_media_ignore_list.py` (A-34). One was added and removed the
   same day for duplicating it.
@@ -707,6 +760,19 @@ it, and everything reads the same correction.** *Decision.*
      device (bundled reference data, A/B-test bucket ids, server bootstrap
      URLs, ML models) doesn't count.
 - It's a denylist: an unrecognised subfolder stays in scope.
+- The whole-folder excludes added with the exclude list (2026-12-13) meet a
+  different test: the content is the same on every device or is a second
+  copy of a scanned folder. App installs (iOS `containers/Bundle`, Android
+  `data/app`, `app-lib`, `dalvik-cache`, `resource-cache`), files Apple
+  downloads to every phone (`MobileAsset`, `MobileSoftwareUpdate`), the
+  shipped time zone database (`db/timezone`) and Android's system
+  partitions (`system`, `vendor`, `product`, `apex` ...). Second copies are
+  excluded only where every file was matched by path and size against the
+  scanned copy: Samsung's `data_mirror` (37,219 of 37,225 and 1,917 of
+  1,919 files on CTF26), `storage/` and `mnt/pass_through`, `user`,
+  `installer`, `androidwritable` (all files). `mnt/vendor` is NOT a copy
+  (Pixel: modem `efs` NV data and `persist` battery and sensor records;
+  CTF26: `efs` with the Bluetooth and Wi-Fi addresses) and stays in.
 - `mobile/Library/Caches/` is in scope with 24 subfolders excluded. Of the 19
   re-checked, five have real user-linked content and stay in: `GeoServices`
   (a paired Apple Watch's map cache), `com.apple.HomeKit` (home and
@@ -717,8 +783,8 @@ it, and everything reads the same correction.** *Decision.*
   generic experiment definitions, so it stays excluded.
 - `com.apple.geod/` and `com.apple.MobileSMS/` stay in scope although their
   unknown-extension files look empty: their value is in known-extension
-  files (`AP.db`, `MapTiles.sqlitedb`, `Previews/Search/*.png`), which the
-  header scan never examines.
+  files (`AP.db`, `MapTiles.sqlitedb`, `Previews/Search/*.png`), which a
+  Tier 1 header scan never examined; the Standard scan (A-26) reads them.
 - `mobile/Media/`, `mobile/Library/ContactsMetadata/` and
   `mobile/Library/Passes/` were added after a real extensionless image in
   `ContactsMetadata/` stayed "Other". All three hold genuine user content;
@@ -778,9 +844,12 @@ use.** *Decision.*
 - Process Case's "Scanned Folders…" dialog lists the included folders, the
   excluded subfolders and any embedded-media-only exclusions. It says "no
   recognisable file content", never "no media" (A-28).
-- The User Media "Folders…" dialog lists `user_media_folders()`. Its
-  exclusions are read from `user_media_ignore_list.load()`; there is no
-  second list (A-27).
+- The views' "Folders…" button opens Preferences ▸ Media & Views
+  *(2026-12-12)*: it explains both views and how media is decided, shows
+  the case's header-scan tier, lists the folders and what is left out, and
+  shows the shared ignore list with a file count per entry. Its exclusions
+  are read from `user_media_ignore_list.load()`; there is no second list
+  (A-27, A-34).
 
 ## 9. Recovering media embedded inside other files
 
@@ -825,9 +894,42 @@ type and length, so no knowledge of the app or table is needed.
   Matches by basename, path fragment or wildcard. Entries made by
   right-click are app-scoped, so excluding one app's copy of a shared
   filename never excludes another app's.
-- `user_media_ignore_list.py`: a global exclusion list for the "User Media"
-  filter, checked into the repo as shared knowledge. Hidden files stay
+  - Every entry carries why it is skipped and what it was checked against,
+    shown in View/Edit List; none can be added without a reason *(owner
+    decision, 2026-12-13)*. The shipped reasons come from opening each
+    database on the six test images (scratch copies: tables, rows, blob
+    values) and running the sweep on it anyway. An entry not on any test
+    image says so ("not checked here"). An install that already has the
+    entries gets the shipped reasons; a reason the examiner wrote is kept.
+  - That check found one entry hiding evidence: Apple Maps'
+    `MapTiles.sqlitedb` holds street-level photos of real places (12 on
+    iOS 17: a hotel front, streets and crossings; by their look, Apple's
+    Look Around imagery). Both MapTiles entries were withdrawn *(owner
+    decision, 2026-12-13)*. The shipped file's `withdrawn` map takes an
+    entry off an install that was given it; one the examiner added
+    themselves stays. The other 57 entries found on the images gave the
+    sweep nothing, live or deleted; 6 Android entries are on no test image.
+- `user_media_ignore_list.py`: **the shared ignore list** *(owner decision,
+  2026-12-12)*, checked into the repo as shared knowledge. Every stage that
+  uses the folder list (A-27) leaves its entries out: nested-archive
+  discovery, EXIF, the embedded sweep, User Media, Web Cache Media and the
+  Timeline detail view. **Not the header scan** *(owner decision,
+  2026-12-12)*: it still reads and types ignored files. When it skipped
+  them, IOS17's 2,811 extensionless album covers and 628 Spotify pictures
+  were no longer pictures anywhere, so "Show Media Excluded by Ignore List"
+  and the per-entry counts silently lost them. The skip list above is an extra
+  layer for the embedded sweep only. Tier 3 and the sweep's "everywhere"
+  scope ignore neither folder list nor ignore list. Use: app folders whose
+  pictures say nothing about the user (streaming-app artwork such as
+  Netflix or iPlayer; shipped: iOS album artwork,
+  `mobile/Media/iTunes_Control/iTunes/Artwork`). Hidden files stay
   reviewable via "Show Media Excluded by Ignore List…".
+  - The embedded sweep records the list it ran with
+    (`embedded_media_ignore_list` in `case_settings`). Taking an entry off
+    the list makes the views ask for it to be re-run; adding one needs no
+    re-run. A case whose Standard scan ran while it still skipped ignored
+    files (12 December 2026 builds only) shows the A-30 gap on its next
+    open and is offered the scan again.
 - Both store app paths by bundle id, never GUID (A-8). Both compare the
   candidate after converting it the same way (`canonical_app_path`).
   Confirmed (real): a GUID-based entry already in the shipped list could
@@ -1048,8 +1150,13 @@ by the later stages.** *Decision (owner report) + Confirmed (real),
 2026-10-22.*
 - Process Case runs the header scan before unpacking, so it never sees
   unpacked files. Unpacking now types each one the way the main archive is
-  typed: extension first, then `classify_magic`, then the text check for a
-  small file (`nested_archive.classify_unpacked`).
+  typed (`nested_archive.classify_unpacked`). Since 2026-12-12 the content
+  wins: every unpacked file's bytes are checked (`classify_magic`, then the
+  text check for a small file) and the extension is used only when that
+  finds nothing, so a picture renamed `.plist` inside a zip is a picture.
+  Archives unpacked before then keep their old types until unpacked again.
+  Nested-archive discovery follows the folder list (A-27) and the shared
+  ignore list (A-34).
 - `nested_archive.unpacked_file_index` maps each File Browser path
   (`{archive}/{entry}`) to its unpacked archive and type. The embedded-media
   sweep merges those types and reads the bytes from there; before, it typed
@@ -1222,16 +1329,16 @@ recipients.** *Decision (owner), 2026-10-24.*
 **A-100. What each Keyword Search scope covers.** *Decision (owner,
 2026-11-29), replacing the Base64, "Media: metadata only" and "Skip app
 install folders" checkboxes.*
-- **All User Data (the default):** every stored file except app install
-  files (`app_install_skip`): inside each iOS `.app` bundle, and Android app
-  code under `data/app`. Pictures and videos are searched by the metadata
-  Process Case saved for them, plus any data after a picture's end; one
-  without saved metadata at its first and last 256 KB.
-- **App User Data:** only app data folders: iOS `mobile/Containers/Data/`
-  and `mobile/Containers/Shared/`; Android `data/data/`, `data/user/` and
-  `data/user_de/`. Media limited as above. `Containers/Bundle` (app
-  installs) is not included; before this date "App Data" matched any path
-  containing `mobile/Containers`, so it did.
+- **All User Data (the default):** every stored file except the folders
+  that hold no user data (A-27): exactly the files the header scan's
+  Standard and User Media cover (`user_data_skip`, owner 2026-12-13: "the
+  all user data reflect this change it is the same data"); until then only
+  app install code was left out. Pictures and videos are searched by the
+  metadata Process Case saved for them, plus any data after a picture's
+  end; one without saved metadata at its first and last 256 KB. The shared
+  ignore list does not apply to Search.
+- **App User Data:** removed 2026-12-13 (owner: "i do not think it adds
+  much"); All User Data now covers every user's app data the same way.
 - **All Data:** every stored file, app installs included, and every byte of
   every media file.
 - **Selected Data and bookmark groups:** the files in that scope, including
@@ -1244,7 +1351,7 @@ install folders" checkboxes.*
 - **Hit context** is shown with the match highlighted, not in `[ ]`; the
   saved hits are unchanged.
 - **Where:** `app/keyword_search.py` (`_resolve_search_scope`,
-  `_is_app_user_path`, `app_install_skip`, `NameSearchWorker`).
+  `user_data_skip`, `NameSearchWorker`).
 
 ## 11. In-app format decoding
 

@@ -26,7 +26,6 @@ from db_utils import (_open_cache_db, _open_results_db, load_embedded_media_hits
                       load_all_bookmarked_paths, load_bookmark_colors)
 from dialog_helpers import note_label
 from zip_cd_cache import CachedZipView, load as _zcd_load
-import user_media_ignore_list
 import file_browser_presets
 import off_window
 # MEDIA_EXTENSIONS/VIDEO_THUMB_EXTENSIONS/TEXT_ATTACHMENT_EXTENSIONS/
@@ -45,7 +44,7 @@ from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QPushButton, QSlider, QTextEdit,
     QListView, QAbstractItemView, QStyledItemDelegate, QStyle, QMenu,
     QApplication, QGraphicsView, QGraphicsScene, QGraphicsPixmapItem,
-    QButtonGroup, QCheckBox,
+    QButtonGroup, QCheckBox, QMessageBox, QComboBox, QInputDialog,
 )
 from PySide6.QtGui import (QImage, QImageReader, QPixmap, QFontDatabase, QColor,
                            QPen, QPainter)
@@ -61,7 +60,7 @@ _THUMB_DECODE_THREADS = 4  # ThumbnailWorker's decode pool (see its docstring)
 # One background thread for the archive-wide User Media list
 # (MediaViewerMixin._user_media_paths_async).
 _UM_BLOB_KEY = 'user_media_candidates'   # casecache.db blob (_um_saved_version)
-_UM_BLOB_VERSION = '1'   # bump when _user_media_candidate_paths' rule changes
+_UM_BLOB_VERSION = '3'   # bump when _user_media_candidate_paths' rule changes
 _USER_MEDIA_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix='ffs-usermedia')
 _MEDIA_PAGE_SIZE_DEFAULT = 500
 
@@ -1703,6 +1702,7 @@ class MediaViewerMixin:
         # in _recompute_media_all_paths. A per-session toggle, like the
         # Picture/Video one — not reset on folder change.
         self._media_hide_duplicates: bool = True
+        self._active_view: dict | None = None    # the view shown (_open_view)
         self._media_hidden_by_dup: int = 0
         self._media_last_seen_batch: list | None = None
         self._media_last_seen_batch_page: int = 0
@@ -1735,17 +1735,12 @@ class MediaViewerMixin:
         self._embedded_media_btn = QPushButton("Embedded Media")
         self._embedded_media_btn.setVisible(False)
         self._embedded_media_btn.clicked.connect(self._show_embedded_media_hits)
-        # "User Media" filter — added 2026-09-27 as a status-row button
-        # here; MOVED 2026-10-03 to a live, synthetic bookmark-panel
-        # entry (ffs-explorer.py's _apply_bookmark_groups, right below
-        # "Selected Files") per direct request: "can we take the user
-        # media button away from the media browser and have it as a
-        # bookmark[,] have it above evidence like selected files." The
-        # underlying filter logic (_user_media_paths/
-        # _show_user_created_media below) is unchanged and unmoved —
-        # only the UI entry point relocated; _media_showing_user_only
-        # still gates the "leave this alternate view alone on tab
-        # switch" check in ffs-explorer.py's _on_center_tab_changed.
+        # True while a view's files (User Media, Web Cache Media, any view:
+        # _show_view_files) or a review grid are shown rather than a folder;
+        # ffs-explorer.py's _on_center_tab_changed then leaves the grid as
+        # it is on a tab switch. Opening a folder (_load_media_from_file_model)
+        # clears it. (A status-row button 2026-09-27, a bookmark-panel row
+        # 2026-10-03, the Views dropdown since 2026-12-12.)
         self._media_showing_user_only = False
 
         # Picture/Video/Graphics preset toggle (added 2026-10-11, direct
@@ -1776,7 +1771,7 @@ class MediaViewerMixin:
         self._media_type_all_btn.setChecked(True)
         self._media_type_group.buttonClicked.connect(self._on_media_type_filter_changed)
 
-        self._media_hide_dup_chk = QCheckBox("Hide Duplicates")
+        self._media_hide_dup_chk = QCheckBox("Duplicates")
         self._media_hide_dup_chk.setChecked(self._media_hide_duplicates)
         self._media_hide_dup_chk.setToolTip(
             "Shows one thumbnail per confirmed duplicate group (same MD5) "
@@ -1786,10 +1781,23 @@ class MediaViewerMixin:
             "Has no effect until Process Case's duplicate detection has "
             "been run at least once.")
         self._media_hide_dup_chk.toggled.connect(self._on_media_hide_duplicates_toggled)
+        # "Hide: Duplicates Seen" (owner 2026-12-12): Seen was a Preferences
+        # setting, and the User Media / Web Cache lists ignored it. Here both
+        # sit where reviewing happens and every list obeys them; a view sets
+        # both to its own default (_set_active_view), and with no view they
+        # are the remembered setting (_media_hide_seen_pref).
+        self._media_hide_seen_chk = QCheckBox("Seen")
+        self._media_hide_seen_chk.setChecked(_media_hide_seen_pref())
+        self._media_hide_seen_chk.setToolTip(
+            "Hide files already marked \"Not Relevant\" (seen). A bookmarked "
+            "file is always shown.\nOff: they are shown dimmed.")
+        self._media_hide_seen_chk.toggled.connect(self._on_media_hide_seen_toggled)
 
         status_row = QHBoxLayout()
         status_row.addWidget(self._media_status, 1)
+        status_row.addWidget(QLabel("Hide:"))
         status_row.addWidget(self._media_hide_dup_chk)
+        status_row.addWidget(self._media_hide_seen_chk)
         status_row.addWidget(self._media_type_all_btn)
         status_row.addWidget(self._media_type_picture_btn)
         status_row.addWidget(self._media_type_video_btn)
@@ -1906,6 +1914,7 @@ class MediaViewerMixin:
         media_tab_layout = QVBoxLayout(media_tab)
         media_tab_layout.setContentsMargins(0, 4, 0, 0)
         media_tab_layout.setSpacing(2)
+        media_tab_layout.addWidget(self._build_media_view_row())
         media_tab_layout.addWidget(status_row_widget)
         media_tab_layout.addWidget(self._media_view, stretch=1)
         media_tab_layout.addWidget(self._media_page_nav_widget)
@@ -2019,18 +2028,26 @@ class MediaViewerMixin:
         correction: it duplicated this already-working, already-UI-
         wired mechanism rather than surfacing it."""
         prefixes = self._user_media_include_prefixes()
+        # the scan folders' own confirmed-noise subfolders (scan_excludes) are
+        # out of User Media too, as they are out of every Process Case stage
+        adapter = getattr(self, '_adapter', None)
+        excludes = tuple(adapter.scan_excludes()) if adapter is not None else ()
         # Media extracted from web cache records (cached site images, ads,
         # thumbnails) isn't user-created content — left out of User Media by
         # owner decision, 2026-10-22; still visible inside each record.
         cache_children = getattr(self, '_cache_media_children', frozenset())
+        # and the files holding only such a record's body (a Firefox entry, a
+        # WebKit -blob and its Blobs/ copy): the same picture, shown once,
+        # as the record's child (2026-12-12)
+        cache_bodies = getattr(self, '_cache_body_files', frozenset())
         # _is_user_media_path's own test, checked FIRST and in C (one set
         # lookup + one startswith(tuple)): most entries sit outside these
         # folders, so the costlier media check now runs only on the rest.
         # Same list either way; on IOS17 this scan was ~1.2 s of the
-        # reopen's GUI-thread time (the bookmark panel's User Media count).
+        # reopen's GUI-thread time (the User Media count).
+        import scan_rules
         norm = [p.rstrip('/') for p in prefixes]
-        exact = frozenset(norm)
-        starts = tuple(p + '/' for p in norm)
+        exact, starts = scan_rules.folder_match(norm)    # '' (whole partition): every path
         folder_map = self.folder_map
         # Kept until what it reads changes, in memory and in casecache.db
         # (_um_saved_version): it changes only when files are added
@@ -2042,12 +2059,14 @@ class MediaViewerMixin:
         overrides = getattr(self, '_header_type_overrides', None) or {}
         n_keys = len(self.full_metadata) if keys is None else len(keys)   # as scanned
         memo_key = (id(self.full_metadata), n_keys, id(folder_map), len(folder_map),
-                    tuple(prefixes), id(cache_children), len(cache_children),
+                    tuple(prefixes), excludes, id(cache_children), len(cache_children),
+                    id(cache_bodies), len(cache_bodies),
                     id(overrides), len(overrides))
         memo = getattr(self, '_um_candidates_memo', None)
         if memo is not None and memo[0] == memo_key:
             return list(memo[1])
-        saved_as = self._um_saved_version(prefixes, n_keys, folder_map, cache_children, overrides)
+        saved_as = self._um_saved_version(list(prefixes) + ['-' + e for e in excludes],
+                                          n_keys, folder_map, cache_children, overrides)
         if saved_as:
             try:
                 with closing(_open_cache_db(self._case_dir)) as db:
@@ -2076,6 +2095,8 @@ class MediaViewerMixin:
             p for p in under
             if p not in folder_map
             and p not in cache_children
+            and p not in cache_bodies
+            and not (excludes and p.startswith(excludes))
             and self._is_media_file(p)
         )
         self._um_candidates_memo = (memo_key, found)
@@ -2110,8 +2131,8 @@ class MediaViewerMixin:
                             out.add(c)
             elif root in md:
                 out.add(root)
-        starts = tuple(r + '/' for r in roots)
-        exact = frozenset(roots)
+        import scan_rules
+        exact, starts = scan_rules.folder_match(roots)
         out.update(p for p in list(top) if (p in exact or p.startswith(starts)) and p in md)
         return out
 
@@ -2134,7 +2155,7 @@ class MediaViewerMixin:
         return (f"{_UM_BLOB_VERSION}|{os.path.basename(table.path)}|{n_keys}|{len(folder_map)}|"
                 f"{where}|{len(cache_children)}|{len(overrides)}|{last_run}")
 
-    def _user_media_paths_async(self, callback, purpose: str) -> None:
+    def _user_media_paths_async(self, callback, purpose: str, include_seen: bool = False) -> None:
         """Build _user_media_paths() on _USER_MEDIA_POOL and call
         callback(paths) back on the GUI thread. In the v0.50.17 exe on
         IOS17 the synchronous build froze the window ~1.6 s at every case
@@ -2155,7 +2176,7 @@ class MediaViewerMixin:
         # has one, after the other case-open jobs, not beside them
         pool = (getattr(self, '_case_open_pool', None) or _USER_MEDIA_POOL
                 if purpose == 'panel' else _USER_MEDIA_POOL)
-        fut = pool.submit(self._user_media_paths, keys)
+        fut = pool.submit(self._user_media_paths, keys, include_seen)
         if purpose == 'panel' and hasattr(self, '_track_load_job'):
             self._track_load_job('User Media list', fut)
 
@@ -2168,20 +2189,18 @@ class MediaViewerMixin:
             try:
                 paths = fut.result()
             except Exception:
-                paths = self._user_media_paths()
+                paths = self._user_media_paths(include_seen=include_seen)
             callback(paths)
 
         QTimer.singleShot(5, _poll)
 
-    def _user_media_paths(self, keys=None) -> list[str]:
+    def _user_media_paths(self, keys=None, include_seen: bool = False) -> list[str]:
         """The real, shared list of every User Media LOCATION candidate
         (_user_media_candidate_paths) that is NEITHER on
         user_media_ignore_list.py's own list NOR already marked
-        "seen" — factored out of _show_user_created_media 2026-10-03
-        (that method now just calls this) so the bookmark panel's own
-        live "User Media (N)" count (ffs-explorer.py's
-        _apply_bookmark_groups) uses the EXACT same matching logic as
-        the real click action, never a second, possibly-drifting copy.
+        "seen" — one function (2026-10-03) for both the User Media
+        view's files and its "to review" count in the Views dropdown
+        (ffs-explorer.py's _refresh_view_counts), so the two can't drift.
         A plain in-memory dict scan plus one small SELECT, cheap enough
         to re-run on every panel refresh (bookmark add/delete/color-
         change, case load, and — added 2026-10-03 — every "Not
@@ -2206,14 +2225,21 @@ class MediaViewerMixin:
         when this is called from the bookmark panel before the examiner
         has ever visited that tab, or after reopening a case with
         already-seen files persisted from an earlier session."""
-        ignore_entries = user_media_ignore_list.load()
-        seen_paths = self._load_seen_media_paths_fresh()
+        ignored = self._shared_ignore_test()
+        # include_seen: the view's "Hide Seen" is off (the files marked
+        # "Not Relevant" are shown too, dimmed by the grid)
+        seen_paths = set() if include_seen else self._load_seen_media_paths_fresh()
         return [
             p for p in self._user_media_candidate_paths(keys)
-            if not user_media_ignore_list.is_ignored(
-                self._canonical_user_media_entry(p), ignore_entries)
-            and p not in seen_paths
+            if not ignored(p) and p not in seen_paths
         ]
+
+    def _shared_ignore_test(self):
+        """The shared ignore list as one test (FfsAdapter.ignore_test: the
+        same one the header scan, zips and the embedded-media sweep use)."""
+        adapter = getattr(self, '_adapter', None)
+        test = adapter.ignore_test() if adapter is not None else None
+        return test or (lambda _p: False)
 
     def _load_seen_media_paths_fresh(self) -> set:
         """A small shared helper — read caseresults.db's own current
@@ -2248,88 +2274,36 @@ class MediaViewerMixin:
         correct." Lets a folder-level "this will never have real user
         content" judgment be sanity-checked against what it's actually
         hiding, not just trusted forever once made."""
-        ignore_entries = user_media_ignore_list.load()
-        return [p for p in self._user_media_candidate_paths()
-                if user_media_ignore_list.is_ignored(
-                    self._canonical_user_media_entry(p), ignore_entries)]
+        ignored = self._shared_ignore_test()
+        return [p for p in self._user_media_candidate_paths() if ignored(p)]
 
-    def _show_user_created_media(self) -> None:
-        """"User Media" — added 2026-09-27 as a Media Browser status-row
-        button; its own entry point MOVED 2026-10-03 to a live,
-        synthetic bookmark-panel row (see _user_media_paths' own
-        docstring and ffs-explorer.py's _apply_bookmark_groups /
-        _on_bookmark_item_clicked). Loads the archive-wide
-        _user_media_paths() result into the SAME thumbnail grid a
-        folder's media normally uses, and ticks each individual media
-        file as the live selection — added 2026-09-27, direct
-        follow-up: "the folder[s] that are selected should all be
-        ticked... this mean[s] in the file browser all the same files
-        will be selected and the selected folder tree will show the
-        selected folders."
-
-        FIXED 2026-10-03, direct report: "since 'User Media' is the
-        same as the other bookmark groups[,] i.e. when selected it
-        overwrites the selected files with the selected files[,] the
-        same dialog should be used[,] ask[ing] the user if they want
-        to save the current selected files if they['re] not s[ou]rced
-        from the other bookmark groups which are saved." This now
-        routes through the EXACT SAME _selection_at_risk()/
-        _warn_before_losing_selection() mechanism every real bookmark-
-        group click already uses (Cancel / Save as New Group… /
-        Continue Without Saving) — replacing the previous, narrower
-        "Replace Selected Folders?" Yes/No check, which only ever
-        compared against pre-existing FOLDER-level ticks and didn't
-        offer to save anything. Empty-result guard mirrors
-        _show_bookmark_group's own identical one: an empty
-        _user_media_paths() result is a complete no-op (status-bar
-        message only), checked BEFORE the at-risk warning, so a case
-        with nothing left to show never pointlessly asks to save a
-        selection it isn't actually about to touch.
-
-        Marks the result _selection_dirty = False once adopted — the
-        SAME convention _replace_selection_from_bookmark_entries
-        already uses for a real group — so switching FROM "User
-        Media" to a different real bookmark group afterward correctly
-        skips the warning too, UNLESS the examiner changed the
-        selection since: direct follow-up, "when you switch to
-        another bookmark group from user media[,] remember there is
-        no need for a dialog unless a user has [made a] change from
-        what is described by user media." This falls out of the
-        EXISTING _selection_at_risk() check for free once this method
-        sets the same dirty flag — no separate code needed for that
-        direction.
-
-        Owns the Media Browser tab-switch itself now (rather than a
-        separate wrapper switching eagerly before this runs) so a
-        Cancel genuinely does nothing at all, not even change tabs.
-
-        The list is built off the GUI thread (_user_media_paths_async);
-        everything above happens in _show_user_created_media_paths once
-        it lands."""
-        self.status_bar.showMessage("Finding User Media…")
-        self._user_media_paths_async(self._show_user_created_media_paths, 'click')
-
-    def _web_cache_media_paths(self) -> list[str]:
+    def _web_cache_media_paths(self, include_seen: bool = False) -> list[str]:
         """Media from web cache records (A-75) not yet marked "seen" and not
-        on the User Media ignore list: the "Web Cache Media" review list."""
-        ignore_entries = user_media_ignore_list.load()
-        seen_paths = self._load_seen_media_paths_fresh()
+        on the User Media ignore list: the "Web Cache Media" view's files.
+        include_seen: as _user_media_paths."""
+        ignored = self._shared_ignore_test()
+        seen_paths = set() if include_seen else self._load_seen_media_paths_fresh()
         return sorted(
             p for p in getattr(self, '_cache_media_children', ()) or ()
-            if p not in seen_paths and not user_media_ignore_list.is_ignored(
-                self._canonical_user_media_entry(p), ignore_entries))
+            if p not in seen_paths and not ignored(p))
 
-    def _show_web_cache_media(self) -> None:
-        """The "Web Cache Media" bookmark-panel row: the same grid, ticking
-        and save-your-selection check as User Media, for cache media."""
-        self._show_user_created_media_paths(
-            self._web_cache_media_paths(), list_name="Web Cache Media",
-            sort_desc=" from web cache records")
+    def _show_view_files(self, media_paths: list, list_name: str, sort_desc: str,
+                         view: dict, tab: str = 'media') -> None:
+        """The last step of opening a view (_open_view): select *media_paths*
+        and show them in the Media Browser (*tab* 'media') or the File
+        Browser ('files'). Formerly the User Media / Web Cache Media
+        bookmark rows' click (2026-10-03 to 2026-12-12), and the same steps:
 
-    def _show_user_created_media_paths(self, media_paths: list, list_name: str = "User Media",
-                                       sort_desc: str = " from known user-created locations") -> None:
-        """_show_user_created_media's second half, given the list (also
-        the "Web Cache Media" row's, with its own name)."""
+        - nothing found: a status message, nothing changed, nothing asked;
+        - unsaved ticks: the bookmark groups' "Replace Current Selection?"
+          (_selection_at_risk / _warn_before_losing_selection; Cancel does
+          nothing at all, not even change tabs);
+        - "Only Show Selected" on: the point is showing only these files,
+          also in a folder opened from the Selected Only tree (2026-10-08);
+        - each FILE ticked, never a folder (a ticked folder would select
+          every other file in it too, 2026-10-03), made off the window;
+        - the selection marked unchanged, so moving on to a bookmark group
+          asks only if it was changed since."""
         self.status_bar.clearMessage()
         if not media_paths:
             self.status_bar.showMessage(
@@ -2341,29 +2315,24 @@ class MediaViewerMixin:
                 return
             if choice == 'save' and not self._save_current_selection_as_new_group():
                 return
-        # Clears the tracked "highlighted group" state — this can be
-        # entered via the panel row's OWN inline button, bypassing
-        # _on_bookmark_item_clicked's identical clear there, so it's
-        # repeated here rather than assumed. See that attribute's own
-        # docstring (ffs-explorer.py's __init__) for the full feature.
+        # no bookmark group is the one shown any more (see that
+        # attribute's docstring, ffs-explorer.py's __init__)
         self._active_bookmark_group_id = None
         self._active_bookmark_group_paths = set()
-        # "Only Show Selected" defaults ON for "User Media" (unlike an
-        # ordinary bookmark group, which defaults it off in
-        # _show_bookmark_group) — direct request, 2026-10-08: User
-        # Media's whole point is showing only the relevant files, so a
-        # folder opened via the "Selected Only" tree while in this mode
-        # should start out hiding everything else in it too, not just
-        # the thumbnail grid itself.
         if getattr(self, '_selected_only_filter_chk', None) is not None:
             self._selected_only_filter_chk.setChecked(True)
-        self.center_tabs.setCurrentIndex(1)
-        self._media_showing_user_only = True
-        self._media_context = tuple(media_paths)
-        self._media_type_filter = 'all'
-        self._media_type_all_btn.setChecked(True)
-        self._start_thumbnail_load(media_paths, len(media_paths), sort_desc)
         self._deselect_all_files()
+        self._set_active_view(view)
+        if tab == 'files':
+            self.center_tabs.setCurrentIndex(0)
+            self._apply_view_to_file_browser(view)
+        else:
+            self.center_tabs.setCurrentIndex(1)
+            self._media_showing_user_only = True
+            self._media_context = tuple(media_paths)
+            self._apply_view_media_filter(view)
+            self._update_view_line()
+            self._start_thumbnail_load(media_paths, len(media_paths), sort_desc)
         # The ticks: the selection set (with its folders counted) is made
         # off the window and swapped in when it lands; made here it was
         # ~0.12 s of frozen window for 312,783 files (2026-12-05).
@@ -2382,9 +2351,406 @@ class MediaViewerMixin:
                                             and self._case_dir == case_dir))
         self._selection_dirty = False
 
+    # ── Views (app/file_browser_presets.py, owner 2026-12-12) ───────────────
+    # A view is a preset that says where to look as well as what to show:
+    # choosing one replaces the selection with the files it finds, as the
+    # former User Media / Web Cache Media bookmark rows did (and through the
+    # same steps: _show_view_files). It needs the Process Case
+    # stages its result depends on (file_browser_presets.required_stages):
+    # missing ones are offered first, and the view opens when they are done.
+
+    _VIEW_STAGE_LABELS = {
+        file_browser_presets.STAGE_HEADER_SCAN: "Header scan: Standard (every file except folders that hold no user data)",
+        file_browser_presets.STAGE_EMBEDDED_MEDIA: "Embedded media sweep",
+        file_browser_presets.STAGE_DUPLICATES: "Duplicate detection (for Hide Duplicates)",
+    }
+
+    def _ignore_list_rerun_needed(self, stage: str) -> bool:
+        """True when the embedded-media sweep last ran with an ignore-list
+        entry that has since been taken off the list: the files under it
+        were never read, so it must run again (ffs-explorer.py
+        _save_ignore_list_used). A case processed before the list was shared
+        (no record) left nothing out. The header scan reads ignored files
+        too (2026-12-12), so it is never asked for here."""
+        from db_utils import load_case_setting
+        if stage != file_browser_presets.STAGE_EMBEDDED_MEDIA:
+            return False
+        import user_media_ignore_list
+        try:
+            with closing(_open_results_db(self._case_dir)) as db:
+                raw = load_case_setting(db, f'{stage}_ignore_list', '')
+            used = set(json.loads(raw)) if raw else set()
+        except Exception:
+            return False
+        return bool(used - set(user_media_ignore_list.load()))
+
+    def _view_stage_on_record(self, stage: str) -> bool:
+        """True when this case has run Process Case's *stage* (the records
+        Process Case itself reads to tick or untick its boxes)."""
+        import process_stages
+        from db_utils import load_case_setting, load_run_history
+        try:
+            if self._ignore_list_rerun_needed(stage):
+                return False
+            if stage == file_browser_presets.STAGE_EMBEDDED_MEDIA:
+                return process_stages.embedded_media_on_record(self._case_dir)
+            with closing(_open_results_db(self._case_dir)) as db:
+                if stage == file_browser_presets.STAGE_HEADER_SCAN:
+                    # Standard (2) or Everything (3): the older Tier 1 read only
+                    # unknown-extension files, so a renamed picture was missed
+                    return int(load_case_setting(db, 'header_scan_complete_tier', '0') or 0) >= 2
+                if stage == file_browser_presets.STAGE_DUPLICATES:
+                    return any(r['complete'] for r in load_run_history(db, 'duplicate_detection'))
+        except Exception:
+            return False
+        return True
+
+    def _view_missing_stages(self, view: dict) -> list:
+        return [st for st in file_browser_presets.required_stages(view)
+                if not self._view_stage_on_record(st)]
+
+    def _open_view_by_name(self, name: str, tab: str = 'media') -> None:
+        view = file_browser_presets.find(name)
+        if file_browser_presets.is_view(view):
+            self._open_view(view, tab)
+
+    def _open_view(self, view: dict, tab: str = 'media') -> None:
+        """Choose *view*: process first if it needs it (asked; No leaves
+        everything as it was), then its files are found and shown in the
+        Media Browser (*tab* 'media') or the File Browser ('files')."""
+        if not self._case_dir:
+            return
+        missing = self._view_missing_stages(view)
+        if missing:
+            if not self._ask_process_for_view(view, missing):
+                return
+            self._open_process_dialog(
+                preselect_header_scan=file_browser_presets.STAGE_HEADER_SCAN in missing,
+                preselect_embedded_media=file_browser_presets.STAGE_EMBEDDED_MEDIA in missing)
+            # opened when what the run added has been loaded (the tree, the
+            # injected media), if the stages are now on record
+            self._open_view_when_idle(view, tab, self._case_dir)
+            return
+        self._find_view_paths(view, lambda paths: self._show_view(view, paths, tab))
+
+    def _ask_process_for_view(self, view: dict, missing: list) -> bool:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("Process the case first")
+        box.setText(f"\"{view['name']}\" needs the case to be processed first.")
+        box.setInformativeText(
+            "Not run yet on this case:\n"
+            + "\n".join(f"  • {self._VIEW_STAGE_LABELS.get(st, st)}" for st in missing)
+            + "\n\nOpen Process Case now? The view opens when it has finished.")
+        yes = box.addButton("Process Case…", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Not Now", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(yes)
+        box.exec()
+        return box.clickedButton() is yes
+
+    def _open_view_when_idle(self, view: dict, tab: str, case_dir: str) -> None:
+        if self._case_dir != case_dir:
+            return
+        running = getattr(self, '_load_jobs_running', None)
+        if running is not None and running():
+            QTimer.singleShot(200, lambda: self._open_view_when_idle(view, tab, case_dir))
+            return
+        missing = self._view_missing_stages(view)
+        if missing:
+            self.status_bar.showMessage(
+                f"\"{view['name']}\" not opened: still not run: "
+                + ", ".join(self._VIEW_STAGE_LABELS.get(st, st) for st in missing), 8000)
+            return
+        self._find_view_paths(view, lambda paths: self._show_view(view, paths, tab))
+
+    def _find_view_paths(self, view: dict, callback) -> None:
+        """callback(paths): the files *view* selects, before its filter."""
+        include_seen = not view.get('hide_seen', True)
+        src = file_browser_presets.view_source(view)
+        if src == file_browser_presets.SOURCE_USER_MEDIA:
+            self.status_bar.showMessage(f"Finding {view['name']}…")
+            self._user_media_paths_async(callback, 'click', include_seen=include_seen)
+        elif src == file_browser_presets.SOURCE_WEB_CACHE:
+            callback(self._web_cache_media_paths(include_seen=include_seen))
+        else:
+            callback(self._view_folder_files(view))
+
+    def _view_folder_files(self, view: dict) -> list:
+        """Every file under the view's folders that this case has (a folder
+        missing from this case adds nothing), without the ignore list:
+        that list belongs to User Media."""
+        folder_map = self.folder_map
+        out: list = []
+        seen: set = set()
+        for folder in (view.get('source') or {}).get('folders') or []:
+            folder = folder.rstrip('/')
+            if folder in folder_map:
+                files = self._collect_files_recursive(folder)
+            elif folder in self.full_metadata:
+                files = [folder]
+            else:
+                continue
+            for f in files:
+                if f not in seen:
+                    seen.add(f)
+                    out.append(f)
+        return out
+
+    def _show_view(self, view: dict, paths: list, tab: str) -> None:
+        src = file_browser_presets.view_source(view)
+        desc = {file_browser_presets.SOURCE_USER_MEDIA: " from known user-created locations",
+                file_browser_presets.SOURCE_WEB_CACHE: " from web cache records"}.get(
+                    src, f" from the folders of \"{view['name']}\"")
+        self._show_view_files(paths, view['name'], desc, view, tab)
+
+    def _reset_views_for_new_case(self) -> None:
+        """Another case is opening: no view is shown and the counts are
+        the old case's."""
+        self._active_view = None
+        if getattr(self, '_view_count_labels', None) is not None:
+            self._view_count_labels.clear()
+            self._refresh_media_view_combo()
+            self._update_view_line()
+
+    def _set_active_view(self, view: dict | None) -> None:
+        """The view now shown (None: none). A view puts its Hide Duplicates
+        and Hide Seen settings on the ticks; with none, Seen goes back to
+        the remembered setting. Nothing is re-loaded here."""
+        self._active_view = dict(view) if view else None
+        if hasattr(self, '_media_hide_dup_chk'):
+            if view is not None:
+                self._set_tick_quietly(self._media_hide_dup_chk,
+                                       bool(view.get('hide_duplicates', True)))
+                self._media_hide_duplicates = self._media_hide_dup_chk.isChecked()
+            self._set_tick_quietly(self._media_hide_seen_chk,
+                                   bool(view.get('hide_seen', True)) if view is not None
+                                   else _media_hide_seen_pref())
+        self._sync_media_view_combo()
+        self._update_view_line()
+
+    @staticmethod
+    def _set_tick_quietly(chk, on: bool) -> None:
+        chk.blockSignals(True)
+        chk.setChecked(on)
+        chk.blockSignals(False)
+
+    def _leave_view(self, message: str | None = None) -> None:
+        """No view any more (the selection and the ticks stay as they are)."""
+        if getattr(self, '_active_view', None) is None:
+            return
+        name = self._active_view['name']
+        self._active_view = None
+        self._set_tick_quietly(self._media_hide_seen_chk, _media_hide_seen_pref())
+        self._sync_media_view_combo()
+        self._update_view_line()
+        self.status_bar.showMessage(message or f"Left the view \"{name}\".", 6000)
+
+    def _view_default_media_kind(self, view: dict) -> str:
+        types = set((view.get('type_filter') or {}).get('types') or [])
+        for kind, name in self._SORT_PRESET_NAME_FOR_KIND.items():
+            preset = file_browser_presets.find(name)
+            if types and preset and set((preset.get('type_filter') or {}).get('types') or []) == types:
+                return kind
+        return 'all'
+
+    def _view_is_changed(self, view: dict) -> bool:
+        return (self._media_type_filter != self._view_default_media_kind(view)
+                or self._media_hide_dup_chk.isChecked() != bool(view.get('hide_duplicates', True))
+                or self._media_hide_seen_chk.isChecked() != bool(view.get('hide_seen', True)))
+
+    # ── the Views row (Media Browser) ──
+
+    def _build_media_view_row(self) -> QWidget:
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(4, 0, 4, 0)
+        lay.addWidget(QLabel("View:"))
+        self._media_view_combo = QComboBox()
+        self._media_view_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self._media_view_combo.setToolTip(
+            "A view selects the files it finds (and ticks them) and shows them "
+            "with its own filter. Make and edit views with the File Browser's "
+            "preset Edit / New.")
+        self._media_view_combo.activated.connect(self._on_media_view_chosen)
+        lay.addWidget(self._media_view_combo)
+        self._media_view_folders_btn = QPushButton("Folders…")
+        self._media_view_folders_btn.setFlat(True)
+        self._media_view_folders_btn.setToolTip("Show which folders this view looks in.")
+        self._media_view_folders_btn.clicked.connect(self._show_view_folders)
+        lay.addWidget(self._media_view_folders_btn)
+        self._media_view_line = QLabel()
+        self._media_view_line.setTextFormat(Qt.TextFormat.RichText)
+        self._media_view_line.linkActivated.connect(self._on_view_line_link)
+        self._media_view_line.setMinimumWidth(1)
+        lay.addWidget(self._media_view_line, 1)
+        self._view_count_labels: dict = {}
+        self._refresh_media_view_combo()
+        return row
+
+    def _refresh_media_view_combo(self) -> None:
+        combo = getattr(self, '_media_view_combo', None)
+        if combo is None:
+            return
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("No view: folders and selection as chosen", None)
+        for v in file_browser_presets.views():
+            combo.addItem(self._view_count_labels.get(v['name'], v['name']), v['name'])
+        combo.blockSignals(False)
+        self._sync_media_view_combo()
+
+    def _sync_media_view_combo(self) -> None:
+        combo = getattr(self, '_media_view_combo', None)
+        if combo is None:
+            return
+        view = getattr(self, '_active_view', None)
+        i = combo.findData(view['name']) if view else 0
+        combo.blockSignals(True)
+        combo.setCurrentIndex(max(i, 0))
+        combo.blockSignals(False)
+        self._media_view_folders_btn.setEnabled(view is not None)
+
+    def _set_view_count_label(self, name: str, label: str) -> None:
+        """A view's dropdown text with its counts (e.g. "User Media
+        (13,457 · 10,707 to review)"), filled in once counted."""
+        labels = getattr(self, '_view_count_labels', None)
+        if labels is None:
+            return
+        labels[name] = label
+        combo = self._media_view_combo
+        i = combo.findData(name)
+        if i >= 0:
+            combo.setItemText(i, label)
+
+    def _on_media_view_chosen(self, index: int) -> None:
+        name = self._media_view_combo.itemData(index)
+        if name is None:
+            self._leave_view()
+        else:
+            self._open_view_by_name(name, 'media')
+        # a Cancel (selection prompt, processing) leaves the view as it was
+        QTimer.singleShot(0, self._sync_media_view_combo)
+
+    def _update_view_line(self) -> None:
+        line = getattr(self, '_media_view_line', None)
+        if line is None:
+            return
+        view = getattr(self, '_active_view', None)
+        if view is None:
+            line.setText("")
+            return
+        kind = self._media_type_filter
+        filt = {'all': 'All', 'picture': 'Pictures', 'video': 'Videos',
+                'graphics': 'Graphics'}.get(kind, kind)
+        changed = self._view_is_changed(view)
+        parts = [f"filter: {filt}" + (" (changed)" if changed else "")]
+        links = ['<a href="reset">Reset</a>'] if changed else []
+        links.append('<a href="save">Save as View…</a>')
+        line.setText("  ·  ".join(parts) + "  &nbsp;" + "  ".join(links))
+
+    def _on_view_line_link(self, link: str) -> None:
+        view = getattr(self, '_active_view', None)
+        if view is None:
+            return
+        if link == 'reset':
+            fresh = file_browser_presets.find(view['name']) or view
+            self._open_view(fresh, 'media')
+        elif link == 'save':
+            self._save_as_view(view)
+
+    def _save_as_view(self, view: dict) -> None:
+        """A new view: the shown view's source, with the filter and Hide
+        ticks as they are now."""
+        name, ok = QInputDialog.getText(self, "Save as View", "Name of the new view:",
+                                        text=f"{view['name']} (copy)")
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        if file_browser_presets.find(name) is not None:
+            QMessageBox.warning(self, "Save as View",
+                                f"There is already a filter or view named \"{name}\".")
+            return
+        kind = self._media_type_filter
+        preset = file_browser_presets.find(self._SORT_PRESET_NAME_FOR_KIND.get(kind, ''))
+        new = {k: v for k, v in view.items() if k != 'builtin'}
+        new.update(name=name, kind=file_browser_presets.KIND_VIEW,
+                   type_filter=(preset or {}).get('type_filter') if kind != 'all' else None,
+                   hide_duplicates=self._media_hide_dup_chk.isChecked(),
+                   hide_seen=self._media_hide_seen_chk.isChecked())
+        file_browser_presets.upsert(new)
+        self._active_view = new
+        self._refresh_views_everywhere()
+        self._update_view_line()
+
+    def _refresh_views_everywhere(self) -> None:
+        """After a view is added, edited or deleted."""
+        self._refresh_media_view_combo()
+        if hasattr(self, '_refresh_preset_combo'):
+            self._refresh_preset_combo(select=getattr(self, '_active_preset_name', None))
+
+    def _show_view_folders(self) -> None:
+        view = getattr(self, '_active_view', None)
+        if view is None:
+            return
+        src = file_browser_presets.view_source(view)
+        if (src in (file_browser_presets.SOURCE_USER_MEDIA, file_browser_presets.SOURCE_WEB_CACHE)
+                and hasattr(self, '_show_user_media_folders')):
+            self._show_user_media_folders()     # Preferences ▸ Media & Views
+            return
+        folders = (view.get('source') or {}).get('folders') or []
+        lines = [f"{f}" + ("" if f.rstrip('/') in self.folder_map or f in self.full_metadata
+                           else "   (not on this case)") for f in folders]
+        text = "\n".join(lines) or "No folders."
+        QMessageBox.information(self, f"{view['name']}: where it looks", text)
+
+    def _on_media_hide_seen_toggled(self, checked: bool) -> None:
+        """Hide Seen: with no view it is the remembered setting; in a view
+        it is the view's own (until Reset / Save as View). The User Media
+        and Web Cache lists leave seen files out when they are made, so a
+        view's list is made again with them in (or out)."""
+        if getattr(self, '_active_view', None) is None:
+            try:
+                QSettings(_SETTINGS_ORG, _SETTINGS_APP).setValue('media_hide_seen', bool(checked))
+            except Exception:
+                pass
+        self._media_hide_seen = checked
+        self._update_view_line()
+        view = getattr(self, '_active_view', None)
+        if view is not None and self._media_showing_user_only:
+            src = file_browser_presets.view_source(view)
+            if src != file_browser_presets.SOURCE_FOLDERS:
+                probe = dict(view, hide_seen=checked)
+
+                def reload(paths, name=view['name']):
+                    if (getattr(self, '_active_view', None) or {}).get('name') != name:
+                        return
+                    self._media_context = tuple(paths)
+                    kind = self._media_type_filter
+                    self._start_thumbnail_load(paths, len(paths), self._media_sort_desc)
+                    self._media_type_filter = kind
+                self._find_view_paths(probe, reload)
+                return
+        if self._media_all_paths_unfiltered:
+            self._recompute_media_all_paths(then=lambda: (self._load_media_page(0),
+                                                          self._update_media_status_text()))
+
+    def _apply_view_media_filter(self, view: dict | None) -> None:
+        """The Picture/Video/Graphics button matching the view's type filter
+        (one of the three built-in filters), else All."""
+        self._media_type_filter = 'all'
+        btn = self._media_type_all_btn
+        types = set(((view or {}).get('type_filter') or {}).get('types') or [])
+        for kind, name in getattr(self, '_SORT_PRESET_NAME_FOR_KIND', {}).items():
+            preset = file_browser_presets.find(name)
+            if types and preset and set((preset.get('type_filter') or {}).get('types') or []) == types:
+                self._media_type_filter = kind
+                btn = getattr(self, f'_media_type_{kind}_btn', btn)
+        btn.setChecked(True)
+
     def _show_user_media_seen_files(self) -> None:
-        """Right-click "Show Media Marked 'Not Relevant'" on the "User
-        Media" bookmark-panel row — added 2026-10-03, direct request:
+        """Preferences ▸ Media Browser ▸ "Show Media Marked 'Not
+        Relevant'" (the User Media bookmark row's right-click until
+        2026-12-12) — added 2026-10-03, direct request:
         a review action "to show the user all the media files that
         were classed as user media files but the user has indicated
         are [ir]relevant," so a "Not Relevant" click made in haste (or
@@ -2411,8 +2777,9 @@ class MediaViewerMixin:
                                    force_show_seen=True)
 
     def _show_user_media_ignored_files(self) -> None:
-        """Right-click "Show Media Excluded by Ignore List" on the
-        "User Media" bookmark-panel row — added 2026-10-03, direct
+        """Preferences ▸ Media Browser ▸ "Show Media Excluded by Ignore
+        List" (the User Media bookmark row's right-click until
+        2026-12-12) — added 2026-10-03, direct
         request: a review action to "check the file[s] [the examiner
         has] ignored and check that the location [they have] decided
         will never have user data is in fact correct." Covers BOTH
@@ -2688,8 +3055,12 @@ class MediaViewerMixin:
         correct, not just a narrow special case."""
         self._media_showing_embedded = False
         self._media_showing_user_only = False
-        self._media_type_filter = 'all'
-        self._media_type_all_btn.setChecked(True)
+        # inside a view (a folder of its Selected Only tree) the filter
+        # chosen stays on (owner 2026-12-12); a folder outside it has left
+        # the view already (on_folder_selected)
+        if getattr(self, '_active_view', None) is None:
+            self._media_type_filter = 'all'
+            self._media_type_all_btn.setChecked(True)
         model = self.file_model
 
         media_context, total_files = self._file_model_media()
@@ -2748,7 +3119,7 @@ class MediaViewerMixin:
         # Snapshotted once per folder load, not re-read mid-navigation —
         # see _media_page_size_pref's own docstring for why.
         self._media_page_size = _media_page_size_pref()
-        self._media_hide_seen = False if force_show_seen else _media_hide_seen_pref()
+        self._media_hide_seen = False if force_show_seen else self._media_hide_seen_chk.isChecked()
 
         if not media_paths or not self.zip_path:
             self._media_all_paths = []
@@ -2893,9 +3264,10 @@ class MediaViewerMixin:
         folder's unfiltered one, back to page 0, refresh the status
         count. Only stores the flag if nothing is loaded yet."""
         self._media_hide_duplicates = checked
+        self._update_view_line()
         # "User Media (N · M to review)" depends on this flag too.
-        if hasattr(self, '_refresh_bookmark_panel'):
-            self._refresh_bookmark_panel()
+        if hasattr(self, '_refresh_view_counts'):
+            self._refresh_view_counts()
         if not self._media_all_paths_unfiltered:
             return
         self._recompute_media_all_paths(then=lambda: (self._load_media_page(0),
@@ -2974,6 +3346,7 @@ class MediaViewerMixin:
         the hide-seen filter's own live re-apply), resets to page 0
         since the filtered+resorted set is effectively a new view."""
         self._media_type_filter = self._media_type_buttons.get(button, 'all')
+        self._update_view_line()
         self._recompute_media_all_paths(then=lambda: (self._load_media_page(0),
                                                       self._update_media_status_text()))
 
@@ -3406,16 +3779,9 @@ class MediaViewerMixin:
                 self._update_media_status_text()))
         else:
             self._load_media_page(self._media_page_index + 1, include_bookmarks=False)
-        # The bookmark panel's own "User Media (N)" count excludes
-        # already-seen files (_user_media_paths' own docstring) — added
-        # 2026-10-03, direct request: marking a page as seen here can
-        # reduce how many not-yet-viewed user-media files remain, so
-        # that live count needs to pick it up immediately, not just the
-        # next time something ELSE refreshes the panel. Cheap (one
-        # background-pool DB round-trip, same as every other bookmark
-        # mutation already does) and harmless even when none of this
-        # batch happened to be user-media content at all.
-        self._refresh_bookmark_panel()
+        # The views' "to review" counts (Views dropdown) leave out seen
+        # files (_user_media_paths), so marking a page changes them now.
+        self._refresh_view_counts()
 
     def _on_media_undo_seen(self) -> None:
         """Reverts exactly the last "Not Relevant" batch — added
@@ -3459,10 +3825,8 @@ class MediaViewerMixin:
                                                           self._update_media_status_text()))
         else:
             self._load_media_page(page)
-        # Same reasoning as _on_media_not_relevant's own identical call
-        # — undoing a "seen" mark can restore files to the "not yet
-        # viewed" user-media count too.
-        self._refresh_bookmark_panel()
+        # undoing a "seen" mark changes the views' "to review" counts too
+        self._refresh_view_counts()
 
     def _on_thumbnail_ready(self, ui_path, img):
         row = self._media_model.row_of(ui_path)

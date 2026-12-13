@@ -87,6 +87,101 @@ def default_presets() -> list:
     ]
 
 
+# ── Filters and Views (2026-12-12, owner: "have two option filter and
+# views... the view would be about preselected folders and filters in one
+# such as user files which list all the media files in the user folders").
+#
+# A FILTER (kind "filter", the default, every preset saved before this) is
+# the dict above: it narrows whatever is loaded now.
+# A VIEW (kind "view") is the same dict plus where to look and how to show
+# it; choosing one replaces the selection with what it finds:
+#     "source": {"type": "user_media"}           the User Media locations
+#             | {"type": "web_cache"}            media from web cache records
+#             | {"type": "folders", "folders": [path, ...]}
+#     "hide_duplicates": bool, "hide_seen": bool  the Media Browser ticks
+# User Media and Web Cache Media are built in (BUILTIN_VIEWS): they are the
+# former Bookmarks panel rows and use the same lists, so the files are the
+# same as before. Always present; their source can't be changed or deleted,
+# their filter and ticks can.
+KIND_FILTER = "filter"
+KIND_VIEW = "view"
+USER_MEDIA_VIEW = "User Media"
+WEB_CACHE_VIEW = "Web Cache Media"
+SOURCE_USER_MEDIA = "user_media"
+SOURCE_WEB_CACHE = "web_cache"
+SOURCE_FOLDERS = "folders"
+
+# Process Case stages a view needs before its result can be trusted
+STAGE_HEADER_SCAN = "header_scan"         # types from file contents
+STAGE_EMBEDDED_MEDIA = "embedded_media"   # media inside databases, web caches
+STAGE_DUPLICATES = "duplicates"           # for Hide Duplicates
+
+
+def _builtin_view(name: str, source: str) -> dict:
+    return {
+        "name": name, "kind": KIND_VIEW, "builtin": True,
+        "source": {"type": source},
+        "date_filters": [], "type_filter": None, "text_filters": [], "sort": [],
+        "hide_duplicates": True, "hide_seen": True,
+    }
+
+
+BUILTIN_VIEWS = (USER_MEDIA_VIEW, WEB_CACHE_VIEW)
+
+
+def builtin_views() -> list:
+    return [_builtin_view(USER_MEDIA_VIEW, SOURCE_USER_MEDIA),
+            _builtin_view(WEB_CACHE_VIEW, SOURCE_WEB_CACHE)]
+
+
+def is_view(preset: dict | None) -> bool:
+    return bool(preset) and preset.get("kind") == KIND_VIEW
+
+
+def filters() -> list:
+    return [p for p in load() if not is_view(p)]
+
+
+def views() -> list:
+    return [p for p in load() if is_view(p)]
+
+
+def view_source(view: dict) -> str:
+    return (view.get("source") or {}).get("type", SOURCE_FOLDERS)
+
+
+def required_stages(view: dict) -> list:
+    """The Process Case stages *view* needs, in run order. User Media: file
+    types from contents (an extensionless photo is only media once scanned)
+    and the embedded-media sweep (media inside the user folders' databases);
+    Web Cache Media: the sweep, which finds it. Hide Duplicates needs
+    duplicate detection, or nothing is hidden. A folders view filtered by
+    type needs the type scan for the same reason as User Media."""
+    src = view_source(view)
+    need = []
+    if src == SOURCE_USER_MEDIA or (src == SOURCE_FOLDERS and view.get("type_filter")):
+        need.append(STAGE_HEADER_SCAN)
+    if src in (SOURCE_USER_MEDIA, SOURCE_WEB_CACHE):
+        need.append(STAGE_EMBEDDED_MEDIA)
+    if view.get("hide_duplicates"):
+        need.append(STAGE_DUPLICATES)
+    return need
+
+
+def _with_builtin_views(presets: list) -> list:
+    """*presets* with any missing built-in view added, and the built-in
+    views' source and kind put back if a hand edit changed them."""
+    out = list(presets)
+    by_name = {p.get("name"): i for i, p in enumerate(out)}
+    for b in builtin_views():
+        i = by_name.get(b["name"])
+        if i is None:
+            out.append(b)
+        else:
+            out[i] = dict(out[i], kind=KIND_VIEW, builtin=True, source=b["source"])
+    return out
+
+
 def store_path() -> str:
     """Location of file_browser_presets.json (next to the exe when
     frozen, else config/ — same dev/frozen-path convention as
@@ -110,7 +205,7 @@ def load() -> list:
     except OSError:
         presets = default_presets()
         save(presets)
-        return presets
+        return load()
     if _cache["stat"] == stat and _cache["data"] is not None:
         return _cache["data"]
     try:
@@ -119,6 +214,7 @@ def load() -> list:
         data = raw.get("presets", [])
     except Exception:
         data = []
+    data = _with_builtin_views(data)
     _cache["stat"], _cache["data"] = stat, data
     return data
 
@@ -134,12 +230,11 @@ def save(presets: list) -> None:
     path = store_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     doc = {
-        "_note": ("Filter+sort presets for the File Browser's preset "
-                 "dropdown (and the Media Browser's Picture/Video/"
-                 "Graphics buttons, which read the three built-in "
-                 "entries by name) -- hand-maintained via that "
-                 "dropdown's Edit/New buttons. See "
-                 "app/file_browser_presets.py."),
+        "_note": ("Filters and Views for the File Browser's preset "
+                 "dropdown, the Media Browser's Views dropdown and its "
+                 "Picture/Video/Graphics buttons (the three built-in "
+                 "filters, by name) -- edited through the preset dialog. "
+                 "See app/file_browser_presets.py."),
         "version": 1,
         "presets": presets,
     }
@@ -158,6 +253,8 @@ def upsert(preset: dict) -> None:
 
 
 def delete(name: str) -> None:
+    if name in BUILTIN_VIEWS:
+        return                      # always present (BUILTIN_VIEWS)
     presets = [p for p in load() if p.get("name") != name]
     save(presets)
 

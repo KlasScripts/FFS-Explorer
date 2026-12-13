@@ -1122,6 +1122,8 @@ class ArtifactRunnerWorker(QThread):
                         if matches is None or any(map(matches, names)):
                             available[script_name] = module
             failed = set()
+            # work several reports of this run share (run_artifact's *shared*)
+            shared = {}
             selected = with_required_reports(self._selected, available)
             for script_name, module in with_deleted_reports(selected):
                 prerequisite = getattr(module, 'requires_report', None)
@@ -1156,6 +1158,7 @@ class ArtifactRunnerWorker(QThread):
                         case_dir=self._case_dir,
                         zip_obj=reader,
                         guid_to_bundle=self._guid_to_bundle,
+                        shared=shared,
                     )
                 if earlier:
                     for line in _earlier_capture_warnings(reader.touched, earlier):

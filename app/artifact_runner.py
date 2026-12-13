@@ -1449,6 +1449,60 @@ def _make_zip_byte_reader(zip_path: str, zip_obj: zipfile.ZipFile | None):
     return _read
 
 
+def _make_zip_many_reader(zip_path: str, zip_obj):
+    """Returns a callable(physical_paths) yielding (path, bytes | None) for
+    each path, in the order given — the same bytes _read_zip_bytes would
+    give one by one, for a parser that reads thousands of small entries
+    (the Chrome cache: 80,000 on Android 15). All the entries' data
+    offsets are worked out in one go (zip_cd_cache.compute_data_offsets)
+    instead of a local-header read each, and stored entries are read on a
+    few threads, each with its own handle; a compressed entry, or one whose
+    offset is not known, is read exactly as _read_zip_bytes reads it.
+    For _read_zip_many (2026-12-13, speed only)."""
+    single = _make_zip_byte_reader(zip_path, zip_obj)
+
+    def _many(physical_paths, chunk: int = 2048):
+        from concurrent.futures import ThreadPoolExecutor
+        from zip_cd_cache import compute_data_offsets
+        from zip_reader import ZipReader, THREAD_WORKERS
+        names = list(physical_paths)
+        if zip_obj is None:
+            for n in names:
+                yield n, None
+            return
+        reader = ZipReader(zip_path)
+        with ThreadPoolExecutor(max(1, min(8, THREAD_WORKERS)),
+                                thread_name_prefix='ffs-zipmany') as pool:
+            for i in range(0, len(names), chunk):
+                part = names[i:i + chunk]
+                infos = {}
+                for n in part:
+                    try:
+                        info = zip_obj.getinfo(n)
+                    except Exception:
+                        info = None
+                    if (info is not None and info.compress_type == zipfile.ZIP_STORED
+                            and not (getattr(info, 'flag_bits', 0) or 0) & 0x1):
+                        infos[n] = info
+                try:
+                    offs = compute_data_offsets(zip_path, list(infos.values())) if infos else {}
+                except Exception:
+                    offs = {}
+
+                def one(n):
+                    info = infos.get(n)
+                    off = offs.get(info.filename) if info is not None else None
+                    if off is None:
+                        return single(n)
+                    try:
+                        return reader.read_at(off, info.file_size)
+                    except Exception:
+                        return single(n)
+                for n, data in zip(part, pool.map(one, part)):
+                    yield n, data
+    return _many
+
+
 def _build_case_context(zip_path: str, case_dir: str, adapter, guid_to_bundle: dict | None,
                         read_physical_bytes):
     """Build a mcp_server.CaseContext for a `device_wide` parser (see
@@ -2490,11 +2544,17 @@ def run_artifact(
     case_dir: str,
     zip_obj: zipfile.ZipFile | None = None,
     guid_to_bundle: dict | None = None,
+    shared: dict | None = None,
 ) -> tuple[list[dict], str]:
     """Run one artifact parser against the open archive.
 
     Source files are saved to case_dir/artifact_parser_files/<name>/ and
     kept for direct inspection.  Extraction is skipped if the file exists.
+
+    *shared*: one dict for every parser of one run (ArtifactRunnerWorker),
+    given to the parser as paths['_run_shared'], where backend helpers keep
+    work several reports need (files_by_google_glide's links), so it is
+    done once per run. Never kept after the run (2026-12-13).
 
     Returns (rows, error). On success rows is a list[dict] — the parser's
     own query result (live rows only; deleted records are a
@@ -2576,6 +2636,7 @@ def run_artifact(
         # as _app_base_ui_path's own convention.
         paths['_zip_names'] = zip_names
         paths['_read_zip_bytes'] = _make_zip_byte_reader(zip_path, zip_obj)
+        paths['_read_zip_many'] = _make_zip_many_reader(zip_path, zip_obj)
         paths['_open_zip_entry'] = _make_zip_entry_opener(zip_path, zip_obj)
         # zip_names above is the ARCHIVE'S OWN PHYSICAL namelist (whatever
         # zip_obj.namelist() returns — e.g. a "Dump/" root-folder prefix
@@ -2607,6 +2668,7 @@ def run_artifact(
         # the case folder: a deleted-records report keeps what it carves in
         # its casecache.db (sqlite_recovery.ReportCarver)
         paths['_case_dir'] = case_dir
+        paths['_run_shared'] = shared if shared is not None else {}
 
         # requires_nested_extraction (see WRITING_ARTIFACT_PARSERS.md): a
         # parser declaring it needs a SPECIFIC embedded archive extracted

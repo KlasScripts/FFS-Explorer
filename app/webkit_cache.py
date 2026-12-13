@@ -134,8 +134,8 @@ def parse_record(data: bytes, blob: bytes | None = None) -> dict:
         header_start = len(data) - header_size
     header = data[header_start:header_start + header_size] if header_start >= 0 else b''
     mime = _stored_mime(header)
-    consistent = (version in KNOWN_VERSIONS
-                  and header_start - meta_end == 20
+    layout_ok = header_start - meta_end == 20
+    consistent = (version in KNOWN_VERSIONS and layout_ok
                   and body is not None and len(body) == body_size)
     try:
         when = _dt.datetime.fromtimestamp(stamp, _dt.timezone.utc)
@@ -155,6 +155,7 @@ def parse_record(data: bytes, blob: bytes | None = None) -> dict:
         'mime': mime,
         'header': header,
         'body': body,
+        'layout_ok': layout_ok,
         'consistent': consistent,
     }
 
@@ -185,6 +186,61 @@ def iter_records(version_dir: str):
                 yield path, parse_record(data, blob), None
             except (OSError, RecordError, struct.error) as exc:
                 yield path, None, str(exc)
+
+
+# Path shapes (any app's cache, any Version folder): the record files the
+# sweep decodes, and the body files that only hold a record's body.
+_RECORD_PATH = re.compile(r'/NetworkCache/Version \d+/Records/[0-9A-F]{40}/Resource/[0-9A-F]{40}$')
+_BLOB_STORE_PATH = re.compile(r'^(.*/NetworkCache/Version \d+)/Blobs/[0-9A-F]{40}$')
+
+
+def is_record_path(ui_path: str) -> bool:
+    """A Resource record: .../NetworkCache/Version N/Records/<p>/Resource/<k>."""
+    return bool(_RECORD_PATH.search(ui_path))
+
+
+def blob_paths(record_path: str, body_hash: str) -> tuple[str, str]:
+    """The two files holding a not-inline record's body: <record>-blob and
+    <Version N>/Blobs/<body hash> (byte-identical: the same CRC on all
+    7,984 blob records of the IOS17, CTF23 and IOS18 images, 2026-12-12)."""
+    version_dir = record_path.split('/Records/', 1)[0]
+    return record_path + '-blob', f"{version_dir}/Blobs/{body_hash.upper()}"
+
+
+def looks_like_record(data: bytes) -> bool:
+    """*data* decodes as a record of a known version whose metadata and
+    header line up (the body may be in a -blob file that isn't given)."""
+    try:
+        r = parse_record(data, None)
+    except (RecordError, struct.error):
+        return False
+    return r['version'] in KNOWN_VERSIONS and r['layout_ok']
+
+
+def format_record_text(data: bytes) -> str | None:
+    """A record's own information as readable text, for the File Browser's
+    Text tab. None if *data* isn't a record."""
+    if not looks_like_record(data):
+        return None
+    r = parse_record(data, None)
+    when = r['time'].strftime('%Y-%m-%d %H:%M:%S UTC') if r['time'] else '(not readable)'
+    lines = [
+        'WebKit network cache record',
+        '',
+        f"URL:              {r['url'] or '(not recorded)'}",
+        f"Loaded under:     {r['partition'] or '(none)'}   (the top-level site)",
+        f"Stored:           {when}",
+        f"Type (stated):    {r['mime'] or '(none)'}",
+        f"Record version:   {r['version']}",
+        f"Record file size: {len(data):,} bytes",
+        f"Body:             {r['body_size']:,} bytes, "
+        + ('inside this record' if r['body_inline']
+           else f"in this record's -blob file (Blobs/{r['body_hash'].upper()})"),
+        '',
+        'Stored is when WebKit saved the response, not proof it was viewed: '
+        'adverts and background requests are cached too.',
+    ]
+    return '\n'.join(lines)
 
 
 _JP2 = bytes.fromhex('0000000c6a5020200d0a870a')

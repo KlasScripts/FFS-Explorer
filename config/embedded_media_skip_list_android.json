@@ -1,6 +1,6 @@
 {
-  "_note": "Databases/plists confirmed not worth scanning for embedded media, on this ONE platform -- hand-maintained via the Process Case dialog's own 'View/Edit List' button, or a file's right-click menu. See embedded_media_skip_list.py.",
-  "version": 1,
+  "_note": "Databases/plists confirmed not worth scanning for embedded media, on this ONE platform -- hand-maintained via the Process Case dialog's own 'View/Edit List' button, or a file's right-click menu. Each entry's 'details' say why it is skipped and what it was checked against (shown in View/Edit List). See embedded_media_skip_list.py.",
+  "version": 2,
   "platform": "android",
   "entries": [
     "/cache/diskcache/map_cache.db",
@@ -30,5 +30,115 @@
     "data/user_de/*/com.android.settings/databases/battery-usage-db-v9",
     "data/user_de/*/com.shannon.imsservice/databases/SHANNON_IMS_SQL_DB.db",
     "jp.naver.line.android/databases/as_dic_2"
-  ]
+  ],
+  "details": {
+    "/cache/diskcache/map_cache.db": {
+      "why": "Google Maps (or the Maps SDK inside another app) disk cache: tiles, pinned tiles and map resources.",
+      "checked": "Android 14, Android 14 (CTF26), Android 15: 29 files, 108,616 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "/databases/gnp_database": {
+      "why": "Google Notifications Platform (GNP) account registration bookkeeping, inside Google apps. No blob values.",
+      "checked": "Android 15: 10 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "/databases/gnp_fcm_database": {
+      "why": "Google Notifications Platform push-registration bookkeeping, inside Google apps. No blob values.",
+      "checked": "Android 15: 22 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "/databases/ue3.db": {
+      "why": "Google Messages (and other Google apps) user-event logging queue. No blob values.",
+      "checked": "Android 14, Android 14 (CTF26), Android 15: 25 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "/no_backup/androidx.work.workdb": {
+      "why": "Android WorkManager's background-job database, the same library in many apps: scheduled jobs and their input data.",
+      "checked": "Android 15: 79 files, 2,868 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "ch.threema.app/databases/emoji-search-index.db": {
+      "why": "Threema's emoji search index (search words for each emoji). The user's chats are elsewhere. No blob values.",
+      "checked": "Android 14: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.android.vending/databases/phenotype.db": {
+      "why": "Google Play Store's Phenotype feature flags and experiment tokens.",
+      "checked": "Android 14, Android 14 (CTF26), Android 15: 5 files, 5,811 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.google.android.adservices.api/databases/adservices_msmt.db": {
+      "why": "Android Privacy Sandbox ad-measurement records (ad sources and triggers). No blob values.",
+      "checked": "Android 14, Android 14 (CTF26), Android 15: 5 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.google.android.apps.maps/files/offlinedatabase/offline.db": {
+      "why": "Google Maps offline-region database: downloaded map regions and their resources.",
+      "checked": "Android 14, Android 15: 2 files, 320 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.google.android.apps.wellbeing/databases/app_usage": {
+      "why": "Digital Wellbeing app-usage events. Useful for app usage (the Digital Wellbeing report reads it), but it has no blob values; skipped only by the picture search.",
+      "checked": "Android 15: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.google.android.as/databases/SimpleStorage": {
+      "why": "Added by an examiner before reasons were recorded. Not on the test images, so what it holds has not been checked here.",
+      "checked": "Not on the test images (iOS 17, iOS 18, iOS 16.5 / Android 14 x2, Android 15). 2026-12-13."
+    },
+    "com.google.android.as/databases/cell_db": {
+      "why": "Added by an examiner before reasons were recorded. Not on the test images, so what it holds has not been checked here.",
+      "checked": "Not on the test images (iOS 17, iOS 18, iOS 16.5 / Android 14 x2, Android 15). 2026-12-13."
+    },
+    "com.google.android.dialer/databases/normalized_spam.db": {
+      "why": "Google Phone's spam-number lists (server and client spam tables, about 150,000 rows each). Not the user's calls. No blob values.",
+      "checked": "Android 14, Android 15: 2 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.google.android.gms/databases/gservices.db": {
+      "why": "Google Play services settings (key/value). No blob values.",
+      "checked": "Android 15: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.google.android.gms/databases/phenotype.db": {
+      "why": "Google Play services Phenotype feature flags and experiment tokens for Google apps.",
+      "checked": "Android 14, Android 14 (CTF26), Android 15: 9 files, 346,895 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.google.android.gsf/databases/gservices.db": {
+      "why": "Google Services Framework settings (key/value). No blob values.",
+      "checked": "Android 14, Android 14 (CTF26): 4 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.imgur.mobile/databases/com.amplitude.api": {
+      "why": "Added by an examiner before reasons were recorded. Not on the test images, so what it holds has not been checked here.",
+      "checked": "Not on the test images (iOS 17, iOS 18, iOS 16.5 / Android 14 x2, Android 15). 2026-12-13."
+    },
+    "com.life360.android.safetymapd/databases/L360EventStore.db": {
+      "why": "Life360 event store (event and subscription tables). No blob values.",
+      "checked": "Android 14: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.life360.android.safetymapd/databases/com.amplitude.api": {
+      "why": "Added by an examiner before reasons were recorded. Not on the test images, so what it holds has not been checked here.",
+      "checked": "Not on the test images (iOS 17, iOS 18, iOS 16.5 / Android 14 x2, Android 15). 2026-12-13."
+    },
+    "com.mewe/databases/emoji.db": {
+      "why": "MeWe's emoji and sticker-pack catalogue. The user's chats are elsewhere. No blob values.",
+      "checked": "Android 14: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.waze/waze/maps/tiles_nt.db": {
+      "why": "Waze map tile cache: one table of map tiles (tiles_table).",
+      "checked": "Android 14: 1 file, 852 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.whatsapp/databases/emojidictionary.db": {
+      "why": "WhatsApp's emoji search dictionary (search tags for each emoji). The user's chats are in msgstore.db. No blob values.",
+      "checked": "Android 14, Android 15: 2 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "com.zhiliaoapp.musically/databases/i18n_live": {
+      "why": "TikTok LIVE interface translations. No blob values.",
+      "checked": "Android 15: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "data/user_de/*/com.android.providers.telephony/databases/carrierIdentification.db": {
+      "why": "Android's list of mobile carrier ids (carrier_id table). No blob values.",
+      "checked": "Android 14, Android 14 (CTF26), Android 15: 3 files, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "data/user_de/*/com.android.settings/databases/battery-usage-db-v9": {
+      "why": "Added by an examiner before reasons were recorded. Not on the test images, so what it holds has not been checked here.",
+      "checked": "Not on the test images (iOS 17, iOS 18, iOS 16.5 / Android 14 x2, Android 15). 2026-12-13."
+    },
+    "data/user_de/*/com.shannon.imsservice/databases/SHANNON_IMS_SQL_DB.db": {
+      "why": "Samsung Shannon modem IMS (VoLTE) operator configuration. No blob values.",
+      "checked": "Android 14: 1 file, 0 blob values; the sweep found no pictures, live or deleted. 2026-12-13."
+    },
+    "jp.naver.line.android/databases/as_dic_2": {
+      "why": "Added by an examiner before reasons were recorded. Not on the test images, so what it holds has not been checked here.",
+      "checked": "Not on the test images (iOS 17, iOS 18, iOS 16.5 / Android 14 x2, Android 15). 2026-12-13."
+    }
+  }
 }

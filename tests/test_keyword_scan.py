@@ -279,29 +279,35 @@ def test_app_install_folders_skipped(tmp_path):
     w.status_update.connect(status.append)
     w.run()
     assert found == ['filesystem2/mobile/Library/notes.txt']
-    assert any("apps' own install not searched" in s for s in status)
+    assert any("hold no user data not searched" in s for s in status)
 
 
 
-def test_app_install_skip_leaves_out_only_app_code():
-    """The skip rule: iOS only inside an app's .app bundle (its
-    iTunesMetadata.plist, which can name the downloading account, is
-    searched); Android only code files under data/app; data never."""
+def test_user_data_skip_is_the_scan_rules_exclude_list():
+    """"All User Data" leaves out exactly the scan rules' exclude rows (the
+    same folders as the header scan and User Media, owner 2026-12-13),
+    mapped to zip names by the adapter; everything else is searched."""
     from types import SimpleNamespace
     import keyword_search
     g = '0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9'
-    ios = keyword_search.app_install_skip(SimpleNamespace(resolve=lambda u: 'filesystem2/' + u))
+    ios = keyword_search.user_data_skip(SimpleNamespace(
+        resolve=lambda u: 'filesystem2/' + u,
+        scan_excludes=lambda: ['containers/Bundle/', 'MobileAsset/']))
     assert ios(f'filesystem2/containers/Bundle/Application/{g}/Maps.app/Info.plist')
-    assert ios(f'filesystem2/containers/Bundle/Application/{g}/Maps.app/Base.lproj/x.strings')
-    assert not ios(f'filesystem2/containers/Bundle/Application/{g}/iTunesMetadata.plist')
+    assert ios(f'filesystem2/containers/Bundle/Application/{g}/iTunesMetadata.plist')
+    assert ios('filesystem2/MobileAsset/AssetsV2/x/y.bin')
     assert not ios(f'filesystem2/containers/Data/Application/{g}/Documents/a.app/x')
     assert not ios('filesystem2/mobile/Library/SMS/sms.db')
-    gk = keyword_search.app_install_skip(SimpleNamespace(resolve=lambda u: '/' + u))
+    assert not ios('filesystem2/mobile/Library/Photos/Libraries/Syndication.photoslibrary/x.jpeg')
+    gk = keyword_search.user_data_skip(SimpleNamespace(
+        resolve=lambda u: '/' + u, scan_excludes=lambda: ['data/app/', 'system/']))
     assert gk('/data/app/~~abc==/com.x-def==/base.apk')
-    assert gk('/data/app/~~abc==/com.x-def==/lib/arm64/libx.so')
-    assert not gk('/data/app/~~abc==/com.x-def==/base.digests')
+    assert gk('/system/framework/x.jar')
     assert not gk('/data/data/com.x/databases/msg.db')
+    assert not gk('/data/user/10/com.x/databases/msg.db')   # a second user
     assert not gk('/data/media/0/Download/a.apk')        # a user's own download is searched
+    none = keyword_search.user_data_skip(SimpleNamespace(resolve=lambda u: u, scan_excludes=lambda: []))
+    assert not none('anything/at/all')
 
 
 def test_media_metadata_found_wherever_it_sits(tmp_path):

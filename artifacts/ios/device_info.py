@@ -96,55 +96,6 @@ def _plist_at(read, adapter, ui_path):
         return {}
 
 
-def _sqlite_at(paths, ui_path):
-    """Materialize one database out of the archive and open it READ-ONLY
-    through artifact_runner.open_db_readonly (see CLAUDE.md's own
-    WAL-checkpoint Conventions entry for why never a bare
-    sqlite3.connect).
-
-    The -wal/-shm sidecars are copied alongside the main database,
-    always, so the connection sees the database's REAL current state
-    rather than its last-checkpointed one. That is not a theoretical
-    concern on real evidence: on this project's own IOS17 JoshHickman
-    archive, AddressBook.sqlitedb ships a 1.2 MB -wal against a 1.4 MB
-    main database, and Accounts3.sqlite a 918 KB -wal against a 256 KB
-    one. Measured directly (2026-09-17): replaying AddressBook's WAL
-    surfaces 7 ABMultiValue email rows where the main database alone
-    shows 6. The Apple-ID match below happens to resolve identically
-    either way on THIS archive, but a device whose owner-contact row —
-    or whose matching email address — exists only in the WAL would
-    silently report "no linked contact" without this.
-
-    Written into this parser's own artifact_parser_files/ folder rather
-    than a tempfile, so the exact bytes the report was built from stay
-    on disk for inspection exactly like every files/optional_files
-    parser's sources do (artifact_runner._parser_files_dir/_save_entry),
-    and so no temp file is leaked per run. A sidecar the archive doesn't
-    have is skipped — a fully checkpointed database has none — and any
-    sidecar left behind by an earlier run is DELETED rather than left in
-    place, since a stale -wal against freshly rewritten main-database
-    bytes is worse than no -wal at all.
-    """
-    import os
-    from artifact_runner import open_db_readonly
-    read, adapter = paths["_read_zip_bytes"], paths["_adapter"]
-
-    raw = _read_ui(read, adapter, ui_path)
-    if not raw:
-        return None
-    db_path = os.path.join(paths["_parser_files_dir"], os.path.basename(ui_path))
-    with open(db_path, "wb") as f:
-        f.write(raw)
-    for suffix in ("-wal", "-shm"):
-        side = _read_ui(read, adapter, ui_path + suffix)
-        if side:
-            with open(db_path + suffix, "wb") as f:
-                f.write(side)
-        elif os.path.exists(db_path + suffix):
-            os.remove(db_path + suffix)
-    return open_db_readonly(db_path)
-
-
 def timezone_lines(read, adapter) -> list[str]:
     """Short time zone rows: the phone's setting with its source, read with
     the same helper as Timestamp Display's "Handset local". No verified iOS
@@ -169,7 +120,7 @@ def run(paths):
     # device's own UFD/MobileGestalt/SystemVersion plist (see
     # ffs-explorer.py's _read_device_info) — no re-parsing needed here.
     import os
-    from artifact_runner import open_db_readonly
+    from artifact_runner import open_archive_db, open_db_readonly
     db = open_db_readonly(os.path.join(ctx.case_dir, "caseresults.db"))
     device_fields = dict((k, v) for k, v, _src in
                          db.execute("SELECT field_name, data, source FROM device_info"))
@@ -218,7 +169,7 @@ def run(paths):
     # mobile/Library/Accounts/Accounts3.sqlite -- ZACCOUNTTYPE=26 is
     # specifically com.apple.account.AppleIDAuthentication.
     acct_email = ""
-    acct_db = _sqlite_at(paths, "mobile/Library/Accounts/Accounts3.sqlite")
+    acct_db = open_archive_db(paths, "mobile/Library/Accounts/Accounts3.sqlite")
     if acct_db:
         row = acct_db.execute(
             "SELECT ZUSERNAME FROM ZACCOUNT WHERE ZACCOUNTTYPE=26 "
@@ -237,7 +188,7 @@ def run(paths):
     # ID's own email match a saved contact? property=4 is email in
     # ABMultiValue (confirmed against this real database's own rows).
     if acct_email:
-        ab_db = _sqlite_at(paths, "mobile/Library/AddressBook/AddressBook.sqlitedb")
+        ab_db = open_archive_db(paths, "mobile/Library/AddressBook/AddressBook.sqlitedb")
         if ab_db:
             row = ab_db.execute(
                 "SELECT p.First, p.Last FROM ABMultiValue m "

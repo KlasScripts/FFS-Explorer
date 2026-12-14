@@ -225,10 +225,11 @@
       "changelog": {
         "2": "New parser -- the Android counterpart to ios/device_info.py, same four sections from entirely different sources: system/build.prop (build number, security patch level), telephony.db siminfo (every SIM: phone number, carrier, ICCID, IMSI, MCC/MNC, eSIM-vs-physical), accounts_de.db with accounts_ce.db fallback (the Google account), and contacts2.db (email cross-reference). Verified field-by-field against the Android 14 JoshHickman archive and its documented ground truth, and against a real 3-SIM device (Android 15 CTF25 Cellebrite). Reads siminfo.display_name before carrier_name and mcc_string/mnc_string rather than the legacy integer columns -- on the real Pixel 7a carrier_name is empty and mcc/mnc are both 0. States outright that an Android extraction carries no on-disk IMEI rather than leaving a silently missing field.",
         "3": "Adds a Screen Lock section: whether a PIN, pattern or password file (.pwd in data/system_de/0/spblob) exists, the newest .pwd modified time (and changed time where the extraction keeps it), and when the credential folder was last written. From lab run screenlock-history-001 (Android 16): the .pwd file was written at the second a PIN was set; removing it deleted the .pwd and rewrote the folder. Checked on the lab zips (no PIN, folder written at the removal) and three real images; on the Android 14 JoshHickman Pixel the .pwd time is a minute after the documented Google account add at setup. locksettings.db is left out because it is modified for other reasons.",
-        "4": "Timezone lines: Phone Timezone (persist.sys.timezone in data/property/persistent_properties, with its confidence) and Automatic Time Zone (auto_time_zone in settings_global.xml), each with its source. Replaces the single Detected Timezone line; the full detail is the Timezone & time sources report."
+        "4": "Timezone lines: Phone Timezone (persist.sys.timezone in data/property/persistent_properties, with its confidence) and Automatic Time Zone (auto_time_zone in settings_global.xml), each with its source. Replaces the single Detected Timezone line; the full detail is the Timezone & time sources report.",
+        "5": "Code tidy: databases are still copied out with their -wal/-shm and opened read-only, now by the shared artifact_runner.open_archive_db. Report unchanged on the Android 15, Android 14 and CTF26 images."
       },
-      "hash": "4a76b7e5949f327b",
-      "version": 4
+      "hash": "17b659e364508509",
+      "version": 5
     },
     "android:files_by_google_likely_viewer": {
       "changelog": {
@@ -265,10 +266,11 @@
         "2": "Nests under Google Files parent; short display name App Sessions.",
         "3": "Sort key under Google Files; notes cross-link Opened Files and Full-screen Views.",
         "4": "Sort key 6 under Google Files.",
-        "5": "Declares what Start and End mean for the Timeline. Report output unchanged."
+        "5": "Declares what Start and End mean for the Timeline. Report output unchanged.",
+        "6": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Rows unchanged on the Android 15 image (7 rows; the other test images have no session file)."
       },
-      "hash": "15570f131263c885",
-      "version": 5
+      "hash": "8d602604c3882546",
+      "version": 6
     },
     "android:files_by_google_thumbs": {
       "changelog": {
@@ -306,10 +308,11 @@
     "android:google_digital_wellbeing": {
       "changelog": {
         "1": "Adds Digital Wellbeing (Google): app usage events Google Digital Wellbeing copied from Usage Stats (app_usage events and component_events), with the UsageEvents name for each code. Codes matched to Usage Stats at the same millisecond on the Poco X7 Pro (4,719 of 4,719) and Pixel 7a, and to live dumpsys usagestats for 47 known app openings in lab run wellbeing-usage-001. The warning says copies are made only at a sync and that the whole history moves after a clock change at the next sync.",
-        "2": "Declares what Event Time means for the Timeline, with the sync caution. Report output unchanged."
+        "2": "Declares what Event Time means for the Timeline, with the sync caution. Report output unchanged.",
+        "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged."
       },
-      "hash": "029f6d0f0aa97b4a",
-      "version": 4
+      "hash": "c5ee7b8a64118214",
+      "version": 5
     },
     "android:google_digital_wellbeing_deleted": {
       "changelog": {},
@@ -394,10 +397,11 @@
       "changelog": {
         "1": "Adds Media Trash: every media store file with an expiry date (in the trash or pending), plus trashed files only Google Photos or the media store recovery log still list. Trashed Time is the expiry minus 30 days, or the first expiry of the current trash when the recovery log shows Android extended it. Photos Trash Action, Files Open From/To and App On Screen match Google Photos' queued trash action, a Files by Google session and Usage Stats to the trash time.",
         "2": "Simpler report: one row per trashed file with Trashed Time, Expiry Extended and Trashed By (Google Photos, Files by Google, another app, or Unknown), each with a column naming the file and field it came from, and a link to the file. Pending files are no longer listed. A Photos trash action now counts only when queued in the trash second or the next (its key is the file's content, so an identical copy trashed at another time no longer matches), time-only matches need a gone file, and every Photos database is read, including signed-in accounts. App On Screen keeps every resumed activity, so it no longer says no app or the wrong app when two overlap. An expiry 7 days after an idle maintenance run in app_logs is marked as probably extended, with no trash time. A row says when Usage Stats disagrees with Photos or Files by Google, as after a clock change.",
-        "3": "Declares what Trashed Time means for the Timeline; Expires and Files Open From/To are marked as not events. Report output unchanged."
+        "3": "Declares what Trashed Time means for the Timeline; Expires and Files Open From/To are marked as not events. Report output unchanged.",
+        "5": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Usage Stats is loaded with the shared sibling_parser helper. Rows unchanged on the Android 15 image (9 rows; the other test images have none)."
       },
-      "hash": "4315922d9263a346",
-      "version": 4
+      "hash": "426d6ad49a7e3014",
+      "version": 5
     },
     "android:media_trash_deleted_files": {
       "changelog": {},
@@ -407,10 +411,11 @@
     "android:notification_history": {
       "changelog": {
         "3": "A history file that cannot be read is now named in the run log instead of being skipped silently. Rows are unchanged.",
-        "4": "Declares what Posted Time means for the Timeline; File Time is marked as not an event. Report output unchanged."
+        "4": "Declares what Posted Time means for the Timeline; File Time is marked as not an event. Report output unchanged.",
+        "5": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). No test image has notification history files; the shared reader gave the same fields as the old code on 3,000 generated messages, damaged ones included."
       },
-      "hash": "eeacdd6107155665",
-      "version": 4
+      "hash": "d1e77fd933496ba1",
+      "version": 5
     },
     "android:notification_history_setting": {
       "changelog": {
@@ -438,10 +443,11 @@
         "3": "Seconds After Startup is now Seconds After First Unlock, timed from USER_UNLOCKED. One boot on the Galaxy A53 image has an unlock and no startup row.",
         "4": "Marked experimental and lead only: the name says (Experimental) and the Notes page opens with a red warning. A row is not evidence that a message arrived.",
         "5": "An event file that cannot be read or decoded, and a Usage Stats read failure, are now named in the run log instead of being skipped silently. Rows are unchanged.",
-        "6": "Declares what Posted Time means for the Timeline, with the lead-only caution. Report output unchanged."
+        "6": "Declares what Posted Time means for the Timeline, with the lead-only caution. Report output unchanged.",
+        "7": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Usage Stats is loaded with the shared sibling_parser helper. Rows unchanged on the Android 15 (50), Android 14 (44) and CTF26 (7) images."
       },
-      "hash": "92549f9e81502461",
-      "version": 6
+      "hash": "9633b8cbc8d6fc39",
+      "version": 7
     },
     "android:safe_folder_deleted": {
       "changelog": {},
@@ -451,10 +457,11 @@
     "android:samsung_digital_wellbeing": {
       "changelog": {
         "1": "Adds Digital Wellbeing (Samsung): usage events from Samsung Digital Wellbeing's dwbCommon.db (usageEvents with foundPackages, or pkgName on newer builds), with class name and the UsageEvents name for each code. On the Galaxy A53 image all 251 events in Usage Stats' range match Usage Stats at a fixed 3,275 ms offset.",
-        "2": "Declares what Event Time means for the Timeline, with the 3.275 s caution. Report output unchanged."
+        "2": "Declares what Event Time means for the Timeline, with the 3.275 s caution. Report output unchanged.",
+        "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged."
       },
-      "hash": "a13b51dbec799360",
-      "version": 4
+      "hash": "c5d542f14eac3c0e",
+      "version": 5
     },
     "android:samsung_digital_wellbeing_deleted": {
       "changelog": {},
@@ -487,10 +494,11 @@
         "2": "Adds conversation_id: the shortcut id stored on a shortcut row and the locus id on a locus row. For Google Messages that is conversations._id. Two chats at the same moment are no longer merged into one row. Notification rows have no conversation id.",
         "3": "Description warns that DEVICE_SHUTDOWN is not the moment the phone went off, and that the last minutes before a shutdown or seizure can be missing.",
         "4": "An event stored with a negative offset (AOSP keeps events up to an hour before the interval start) is now the interval start minus that offset, as Android reads it. It was shown as a 1970 time. A file or mappings list that cannot be read is now named in the run log instead of being skipped silently.",
-        "5": "Declares what Event Time means for the Timeline, with the clock-change and shutdown caution. Report output unchanged."
+        "5": "Declares what Event Time means for the Timeline, with the clock-change and shutdown caution. Report output unchanged.",
+        "6": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Rows unchanged on the Android 15 (8,747), Android 14 (29,109) and CTF26 (1,325) images."
       },
-      "hash": "f1782771a460df97",
-      "version": 5
+      "hash": "9123ef43f636702b",
+      "version": 6
     },
     "android:viber": {
       "changelog": {
@@ -594,10 +602,11 @@
     "ios:device_info": {
       "changelog": {
         "3": "Evidence databases (Accounts3.sqlite, AddressBook.sqlitedb) are now materialized WITH their -wal/-shm sidecars and opened via open_db_readonly, so the report reads each database's real current state rather than its last-checkpointed one -- measured on the IOS17 JoshHickman archive, replaying AddressBook's 1.2 MB WAL surfaces 7 ABMultiValue email rows where the main database alone shows 6. The Apple ID and linked-contact results are unchanged on that archive, but a device whose owner-contact row lived only in the WAL would previously have reported no linked contact. Sources are now written to artifact_parser_files/ for inspection instead of a leaked tempfile. 'FFS Type' now names the detected archive LAYOUT ('Cellebrite-style archive layout') instead of printing the format constant as if it identified the acquisition tool -- a claim this project cannot stand behind (see the FORMAT_GRAYKEY/FORMAT_CELLEBRITE ambiguity Convention).",
-        "4": "Timezone lines: Phone Timezone from db/timezone/localtime with its source; Automatic Time Zone shown as not determined (no verified iOS source; timezoneset in com.apple.preferences.datetime.plist is shown raw in the Timezone & time sources report). Replaces the single Detected Timezone line."
+        "4": "Timezone lines: Phone Timezone from db/timezone/localtime with its source; Automatic Time Zone shown as not determined (no verified iOS source; timezoneset in com.apple.preferences.datetime.plist is shown raw in the Timezone & time sources report). Replaces the single Detected Timezone line.",
+        "5": "Code tidy: databases are copied out with their -wal/-shm and opened by the shared artifact_runner.open_archive_db, as before. Rows unchanged on the IOS17 JoshHickman image."
       },
-      "hash": "53bf1345c61d587c",
-      "version": 4
+      "hash": "44e3db51c05fc076",
+      "version": 5
     },
     "ios:instagram": {
       "changelog": {
@@ -673,13 +682,13 @@
     },
     "ios:safari_cache_media": {
       "changelog": {},
-      "hash": "3d4a07a1be8ee030",
-      "version": 4
+      "hash": "7fb058525ca4e427",
+      "version": 5
     },
     "ios:safari_cache_pages": {
       "changelog": {},
-      "hash": "c428d9318ea66940",
-      "version": 6
+      "hash": "96388b2f8805333c",
+      "version": 7
     },
     "ios:safari_cache_records": {
       "changelog": {},

@@ -66,3 +66,29 @@ def test_each_report_writes_its_own_files_and_rows_match(tmp_path, monkeypatch):
     for k in ("references_found", "references_resolved", "render_note", "child_asset_urls", "title"):
         assert p[k] == q[k], k
     assert os.path.basename(p["reconstructed_mhtml_path"]) == os.path.basename(q["reconstructed_mhtml_path"])
+
+
+def test_an_unreadable_reference_is_skipped_not_fatal():
+    """2026-12-13: one malformed reference ("//[^/]*.(", a script's regular
+    expression, on the iOS 16.5 image) made urljoin raise and stopped both
+    Safari cache reports; it can't name a cached file, so it is skipped."""
+    assert cc._join("https://a.com/x", "//[^/]*.(") is None
+    assert cc._join("https://a.com/x", "/img/b.png") == "https://a.com/img/b.png"
+    html = b'<img src="//[bad"><img src="/ok.png">'
+    assert cc.find_referenced_urls(html, "https://a.com/p") == ["https://a.com/ok.png"]
+    import safari_cache
+    assert safari_cache._urls_in_html(b'<img srcset="//[x 1x, /y.png 2x">', "https://a.com/p") >= {"https://a.com/y.png"}
+    assert safari_cache._urls_in_text(b'var r = "/[^/]*"; f("/api.json")', "https://a.com/p") >= {"https://a.com/api.json"}
+
+
+def test_extract_candidate_finds_the_first_present_name(tmp_path):
+    import zipfile
+    from artifact_runner import _extract_candidate
+    z = tmp_path / "a.zip"
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr("data/b.db", b"B")
+    dest = tmp_path / "out.db"
+    with zipfile.ZipFile(z) as zf:
+        assert not _extract_candidate(["data/none.db"], str(z), str(dest), zf)
+        assert _extract_candidate(["data/none.db", "data/b.db"], str(z), str(dest), zf)
+    assert dest.read_bytes() == b"B"

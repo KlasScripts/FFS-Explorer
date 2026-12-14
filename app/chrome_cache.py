@@ -367,6 +367,17 @@ _REF_RE = re.compile(
 _CSS_URL_RE = re.compile(rb'''url\(\s*["']?([^"')]+)["']?\s*\)''', re.IGNORECASE)
 
 
+def _join(base_url: str, ref: str) -> str | None:
+    """urljoin, or None for a reference it can't read (e.g. "http://[::1",
+    an unclosed IPv6 bracket: ValueError). Such a reference can't name a
+    cached file, so it is skipped; before 2026-12-13 one of these in one
+    page stopped the whole report (Safari Cache on the iOS 16.5 image)."""
+    try:
+        return urljoin(base_url, ref)
+    except ValueError:
+        return None
+
+
 def find_referenced_urls(html: bytes, base_url: str) -> list[str]:
     """Every local resource URL a page's own markup references (img/
     script/link src|href, plus CSS url()), resolved to absolute against
@@ -380,7 +391,9 @@ def find_referenced_urls(html: bytes, base_url: str) -> list[str]:
             raw_ref = m.group(1).decode('utf-8', errors='replace').strip()
             if not raw_ref or raw_ref.startswith('data:'):
                 continue
-            absolute = urljoin(base_url, raw_ref)
+            absolute = _join(base_url, raw_ref)
+            if absolute is None:
+                continue
             if absolute not in seen:
                 seen.add(absolute)
                 out.append(absolute)

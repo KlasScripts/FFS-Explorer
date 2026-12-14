@@ -18,11 +18,10 @@ PREFETCH files) is not read to its end over a network share. TIMEOUT_S
 ends a stuck worker. Returns (width, height, rgb24 bytes) or None.
 Qt-free; the pool starts on first use.
 """
-import multiprocessing as mp
-import threading
-from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import TimeoutError as _FutureTimeout
 from concurrent.futures.process import BrokenProcessPool
+
+from decoder_pool import DecoderPool
 
 PROCESSES = 2        # set from Preferences ▸ Performance (CPU-heavy) by ffs-explorer.py
 TIMEOUT_S = 30
@@ -125,35 +124,8 @@ def _job(where, max_side: int):
 
 # ── in the app ───────────────────────────────────────────────────────────
 
-_lock = threading.Lock()
-_pool = None
-
-
-def _get_pool():
-    global _pool
-    with _lock:
-        if _pool is None:
-            _pool = ProcessPoolExecutor(max(1, int(PROCESSES)),
-                                        mp_context=mp.get_context('spawn'))
-        return _pool
-
-
-def _drop_pool(pool, kill: bool = False) -> None:
-    """Forget a broken or stuck pool; the next call starts a new one."""
-    global _pool
-    with _lock:
-        if _pool is pool:
-            _pool = None
-    if kill:
-        for p in list((getattr(pool, '_processes', None) or {}).values()):
-            try:
-                p.kill()
-            except Exception:
-                pass
-    try:
-        pool.shutdown(wait=False, cancel_futures=True)
-    except Exception:
-        pass
+_POOL = DecoderPool(lambda: PROCESSES)
+_get_pool, _drop_pool = _POOL.get, _POOL.drop
 
 
 def submit(where, max_side: int):
@@ -186,22 +158,14 @@ def result(fut, stopped=lambda: False):
         except _FutureTimeout:
             waited += 0.2
             if waited >= TIMEOUT_S:
-                pool = _pool
-                if pool is not None:
-                    _drop_pool(pool, kill=True)
+                _POOL.drop(kill=True)
                 return None
         except BrokenProcessPool:
-            pool = _pool
-            if pool is not None:
-                _drop_pool(pool)
+            _POOL.drop()
             return None
         except Exception:
             return None
 
 
 def shutdown() -> None:
-    global _pool
-    with _lock:
-        pool, _pool = _pool, None
-    if pool is not None:
-        pool.shutdown(wait=False, cancel_futures=True)
+    _POOL.shutdown()

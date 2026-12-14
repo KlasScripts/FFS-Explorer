@@ -44,7 +44,7 @@ replay_fields = {"url": "url", "index": "replay_index", "time": "cached"}
 def run(paths):
     import safari_cache
     out = []
-    for r in safari_cache.collect(paths):
+    for r in safari_cache.collect(paths, keep="pages"):
         if not r.get("reconstructed_mhtml_path"):
             continue
         out.append({

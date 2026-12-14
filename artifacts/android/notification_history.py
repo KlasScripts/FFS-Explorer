@@ -13,6 +13,8 @@ posted time in milliseconds. That number is reported only when the whole
 filename is digits.
 """
 
+from protobuf_fields import fields as _pb_fields, first as _one, grouped as _pb_grouped
+
 name = "Notification History"
 description = (
     "Notification title, text, package, and channel from the system's "
@@ -44,49 +46,20 @@ record_source = [
 ]
 
 
+def _fields(data: bytes) -> list[tuple[int, object]]:
+    """Varint and length-delimited fields (fixed 32/64-bit ones skipped)."""
+    return _pb_fields(data, fixed=False)
+
+
+def _grouped(data: bytes) -> dict[int, list]:
+    return _pb_grouped(data, fixed=False)
+
+
 def _ui(name: str) -> str:
     text = str(name).lstrip("/")
     if text.startswith("Dump/"):
         text = text[5:]
     return text
-
-
-def _varint(data: bytes, index: int) -> tuple[int, int]:
-    shift = 0
-    value = 0
-    while index < len(data) and shift <= 70:
-        byte = data[index]
-        index += 1
-        value |= (byte & 0x7F) << shift
-        if not byte & 0x80:
-            return value, index
-        shift += 7
-    raise ValueError("truncated varint")
-
-
-def _fields(data: bytes) -> list[tuple[int, object]]:
-    """Protobuf fields this history file uses: varint or length-delimited."""
-    found = []
-    index = 0
-    while index < len(data):
-        key, index = _varint(data, index)
-        field, wire = key >> 3, key & 7
-        if wire == 0:
-            value, index = _varint(data, index)
-            found.append((field, value))
-        elif wire == 2:
-            length, index = _varint(data, index)
-            if index + length > len(data):
-                raise ValueError("truncated length")
-            found.append((field, data[index:index + length]))
-            index += length
-        elif wire == 5:
-            index += 4
-        elif wire == 1:
-            index += 8
-        else:
-            raise ValueError(f"unsupported wire {wire}")
-    return found
 
 
 def _text(value) -> str:
@@ -95,18 +68,6 @@ def _text(value) -> str:
     if value is None:
         return ""
     return str(value)
-
-
-def _grouped(data: bytes) -> dict[int, list]:
-    grouped: dict[int, list] = {}
-    for field, value in _fields(data):
-        grouped.setdefault(field, []).append(value)
-    return grouped
-
-
-def _one(grouped: dict[int, list], field: int):
-    values = grouped.get(field) or []
-    return values[0] if values else None
 
 
 def _pool(history: dict[int, list]) -> dict[int, str]:

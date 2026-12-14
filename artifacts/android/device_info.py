@@ -144,53 +144,6 @@ def _build_prop(read, adapter, ui_path):
     return out
 
 
-def _sqlite_at(paths, ui_path):
-    """Materialize one database out of the archive and open it READ-ONLY
-    through artifact_runner.open_db_readonly (see CLAUDE.md's own
-    WAL-checkpoint Conventions entry for why never a bare
-    sqlite3.connect). Identical to artifacts/ios/device_info.py's own
-    helper — see that file for the full reasoning, including the
-    measured case where replaying a -wal changed what a real database
-    contained.
-
-    The -wal/-shm sidecars are copied alongside the main database,
-    always, so the connection sees the database's REAL current state
-    rather than its last-checkpointed one. ALEAPP's own siminfo.py
-    collects the same sidecars via its path glob for exactly this
-    reason. On THIS project's Android 14 JoshHickman archive
-    accounts_de.db happens to ship no -wal at all (fully checkpointed) —
-    which is precisely why a sidecar that isn't there is skipped rather
-    than treated as an error.
-
-    Written into this parser's own artifact_parser_files/ folder rather
-    than a tempfile, so the exact bytes the report was built from stay
-    on disk for inspection exactly like every files/optional_files
-    parser's sources do (artifact_runner._parser_files_dir/_save_entry),
-    and so no temp file is leaked per run. Any sidecar left behind by an
-    earlier run is DELETED rather than left in place, since a stale -wal
-    against freshly rewritten main-database bytes is worse than no -wal
-    at all.
-    """
-    import os
-    from artifact_runner import open_db_readonly
-    read, adapter = paths["_read_zip_bytes"], paths["_adapter"]
-
-    raw = _read_ui(read, adapter, ui_path)
-    if not raw:
-        return None
-    db_path = os.path.join(paths["_parser_files_dir"], os.path.basename(ui_path))
-    with open(db_path, "wb") as f:
-        f.write(raw)
-    for suffix in ("-wal", "-shm"):
-        side = _read_ui(read, adapter, ui_path + suffix)
-        if side:
-            with open(db_path + suffix, "wb") as f:
-                f.write(side)
-        elif os.path.exists(db_path + suffix):
-            os.remove(db_path + suffix)
-    return open_db_readonly(db_path)
-
-
 _SPBLOB = "data/system_de/0/spblob/"
 
 
@@ -260,7 +213,7 @@ def timezone_lines(read, adapter) -> list[str]:
 
 def run(paths):
     import os
-    from artifact_runner import open_db_readonly
+    from artifact_runner import open_archive_db, open_db_readonly
 
     ctx = paths["_case_context"]
     adapter, read = paths["_adapter"], paths["_read_zip_bytes"]
@@ -304,7 +257,7 @@ def run(paths):
     # telephony.db siminfo — EVERY row, not just the first: a dual-SIM
     # device genuinely has several.
     lines.append("## Cellular")
-    sim_db = _sqlite_at(
+    sim_db = open_archive_db(
         paths, "data/user_de/0/com.android.providers.telephony/databases/telephony.db")
     sims = []
     if sim_db:
@@ -346,7 +299,7 @@ def run(paths):
     # the Google account signed into the device.
     acct_email = ""
     for ui_path in ("data/system_de/0/accounts_de.db", "data/system_ce/0/accounts_ce.db"):
-        acct_db = _sqlite_at(paths, ui_path)
+        acct_db = open_archive_db(paths, ui_path)
         if not acct_db:
             continue
         try:
@@ -371,7 +324,7 @@ def run(paths):
     # contact? Verified honest-negative on this project's own Android 14
     # JoshHickman archive: it does not, so this section is absent there.
     if acct_email:
-        ab_db = _sqlite_at(
+        ab_db = open_archive_db(
             paths, "data/data/com.android.providers.contacts/databases/contacts2.db")
         if ab_db:
             try:

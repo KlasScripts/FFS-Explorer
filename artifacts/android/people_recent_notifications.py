@@ -26,6 +26,8 @@ the row.
 """
 
 from urllib.parse import unquote
+from artifact_runner import sibling_parser
+from protobuf_fields import fields as _pb_fields
 
 name = "Recent Message Notifications (Experimental)"
 warning = (
@@ -72,48 +74,16 @@ _UNLOCK_MS = 60_000
 _SAME_SECOND_MS = 1000
 
 
+def _fields(data: bytes) -> list[tuple[int, object]]:
+    """Varint and length-delimited fields (fixed 32/64-bit ones skipped)."""
+    return _pb_fields(data, fixed=False)
+
+
 def _ui(name: str) -> str:
     text = str(name).replace("\\", "/").lstrip("/")
     if text.startswith("Dump/"):
         text = text[5:]
     return text
-
-
-def _varint(data: bytes, index: int) -> tuple[int, int]:
-    shift = 0
-    value = 0
-    while index < len(data) and shift <= 70:
-        byte = data[index]
-        index += 1
-        value |= (byte & 0x7F) << shift
-        if not byte & 0x80:
-            return value, index
-        shift += 7
-    raise ValueError("truncated varint")
-
-
-def _fields(data: bytes) -> list[tuple[int, object]]:
-    found = []
-    index = 0
-    while index < len(data):
-        key, index = _varint(data, index)
-        field, wire = key >> 3, key & 7
-        if wire == 0:
-            value, index = _varint(data, index)
-            found.append((field, value))
-        elif wire == 2:
-            length, index = _varint(data, index)
-            if index + length > len(data):
-                raise ValueError("truncated length")
-            found.append((field, data[index:index + length]))
-            index += length
-        elif wire == 5:
-            index += 4
-        elif wire == 1:
-            index += 8
-        else:
-            raise ValueError(f"unsupported wire {wire}")
-    return found
 
 
 def _conversation(ui: str) -> tuple[str, str] | None:
@@ -175,24 +145,10 @@ def _collapse(rows: list[dict]) -> list[dict]:
     return kept
 
 
-def _usage_stats():
-    import importlib.util
-    import sys
-    from pathlib import Path
-    key = "ffs_android_usagestats"
-    mod = sys.modules.get(key)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(key, Path(__file__).with_name("usagestats.py"))
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[key] = mod
-        spec.loader.exec_module(mod)
-    return mod
-
-
 def _first_unlocks(paths) -> list[int]:
     """USER_UNLOCKED times (ms) from Usage Stats in the same extraction."""
     try:
-        events = _usage_stats().run(paths)
+        events = sibling_parser(__file__, "usagestats").run(paths)
     except Exception as exc:
         from artifact_runner import log_note
         log_note(f"Usage Stats could not be read ({exc}); Seconds After First Unlock is blank")

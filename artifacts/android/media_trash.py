@@ -44,6 +44,8 @@ import datetime
 import hashlib
 import os
 import re
+from artifact_runner import sibling_parser
+from protobuf_fields import fields as _protobuf_fields
 
 name = "Media Trash"
 warning = (
@@ -346,44 +348,6 @@ def _mark_extended(row: dict, expiry: int, idle: tuple[int, str]) -> None:
 
 # ── Google Photos ─────────────────────────────────────────────────────────────
 
-def _protobuf_fields(data: bytes) -> list[tuple[int, object]]:
-    out = []
-    i = 0
-    while i < len(data):
-        key, i = _varint(data, i)
-        field, wire = key >> 3, key & 7
-        if wire == 0:
-            value, i = _varint(data, i)
-        elif wire == 2:
-            length, i = _varint(data, i)
-            if i + length > len(data):
-                raise ValueError("truncated length")
-            value = data[i:i + length]
-            i += length
-        elif wire == 1:
-            value = data[i:i + 8]
-            i += 8
-        elif wire == 5:
-            value = data[i:i + 4]
-            i += 4
-        else:
-            raise ValueError(f"unsupported wire type {wire}")
-        out.append((field, value))
-    return out
-
-
-def _varint(data: bytes, i: int) -> tuple[int, int]:
-    value = shift = 0
-    while i < len(data) and shift <= 70:
-        b = data[i]
-        i += 1
-        value |= (b & 0x7F) << shift
-        if not b & 0x80:
-            return value, i
-        shift += 7
-    raise ValueError("truncated varint")
-
-
 def _photos_dbs(names: list[str]) -> list[str]:
     """Each Photos database once (gphotos-1.db and one per account), the
     data/data copy where the archive has several."""
@@ -491,20 +455,6 @@ def _files_sessions(paths: dict) -> list[tuple[int, int]]:
 
 
 # ── Usage Stats ───────────────────────────────────────────────────────────────
-
-def _usage_stats_module():
-    import importlib.util
-    import sys
-    from pathlib import Path
-    key = "ffs_android_usagestats"
-    mod = sys.modules.get(key)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(key, Path(__file__).with_name("usagestats.py"))
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[key] = mod
-        spec.loader.exec_module(mod)
-    return mod
-
 
 _RESUMED = "ACTIVITY_RESUMED"
 _ENDED = ("ACTIVITY_PAUSED", "ACTIVITY_STOPPED")
@@ -868,7 +818,7 @@ def run(paths):
         sessions = _files_sessions(paths)
         starts = [s for s, _ in sessions]
         try:
-            screen = _Screen(_usage_stats_module().run(paths))
+            screen = _Screen(sibling_parser(__file__, "usagestats").run(paths))
         except Exception as exc:
             log_note(f"Usage Stats could not be read ({exc}); App On Screen is blank")
             screen = None

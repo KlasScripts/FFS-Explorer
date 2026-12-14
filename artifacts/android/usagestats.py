@@ -24,6 +24,8 @@ Google Messages it is conversations._id, the id Recent Message
 Notifications shows. A notification row stores no chat id.
 """
 
+from protobuf_fields import fields as _pb_fields
+
 name = "Usage Stats"
 description = (
     "App usage events from system_ce and system usagestats: when an activity "
@@ -106,48 +108,16 @@ _EVENT_TYPES = {
 }
 
 
+def _fields(data: bytes) -> list[tuple[int, object]]:
+    """Varint and length-delimited fields (fixed 32/64-bit ones skipped)."""
+    return _pb_fields(data, fixed=False)
+
+
 def _ui(name: str) -> str:
     text = str(name).lstrip("/")
     if text.startswith("Dump/"):
         text = text[5:]
     return text
-
-
-def _varint(data: bytes, index: int) -> tuple[int, int]:
-    shift = 0
-    value = 0
-    while index < len(data) and shift <= 70:
-        byte = data[index]
-        index += 1
-        value |= (byte & 0x7F) << shift
-        if not byte & 0x80:
-            return value, index
-        shift += 7
-    raise ValueError("truncated varint")
-
-
-def _fields(data: bytes) -> list[tuple[int, object]]:
-    found = []
-    index = 0
-    while index < len(data):
-        key, index = _varint(data, index)
-        field, wire = key >> 3, key & 7
-        if wire == 0:
-            value, index = _varint(data, index)
-            found.append((field, value))
-        elif wire == 2:
-            length, index = _varint(data, index)
-            if index + length > len(data):
-                raise ValueError("truncated length")
-            found.append((field, data[index:index + length]))
-            index += length
-        elif wire == 5:
-            index += 4
-        elif wire == 1:
-            index += 8
-        else:
-            raise ValueError(f"unsupported wire {wire}")
-    return found
 
 
 def _i64(value: int) -> int:

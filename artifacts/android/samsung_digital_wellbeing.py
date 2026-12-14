@@ -17,6 +17,8 @@ shifted by clock corrections after Samsung copied the events (the Log report
 on the same image has 20 TIME_SET broadcasts).
 """
 
+from artifact_runner import sibling_parser
+
 name = "Digital Wellbeing (Samsung)"
 warning = (
     "These are copies of Usage Stats events. On the one image tested, every "
@@ -58,17 +60,7 @@ record_source = {
 
 
 def _event_names() -> dict:
-    import importlib.util
-    import sys
-    from pathlib import Path
-    key = "ffs_android_usagestats"
-    mod = sys.modules.get(key)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(key, Path(__file__).with_name("usagestats.py"))
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[key] = mod
-        spec.loader.exec_module(mod)
-    return mod._EVENT_TYPES
+    return sibling_parser(__file__, "usagestats")._EVENT_TYPES
 
 
 def _deleted_fields(values):

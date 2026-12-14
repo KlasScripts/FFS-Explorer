@@ -14,11 +14,10 @@ file cannot be decoded, a worker dies on it, or it takes longer than
 TIMEOUT_S. Qt-free; the pool starts on first use.
 """
 import io
-import multiprocessing as mp
-import threading
-from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import TimeoutError as _FutureTimeout
 from concurrent.futures.process import BrokenProcessPool
+
+from decoder_pool import DecoderPool
 
 PROCESSES = 4        # set from Preferences ▸ Performance (CPU-heavy) by ffs-explorer.py
 TIMEOUT_S = 60
@@ -65,35 +64,8 @@ def _png_job(data: bytes):
 
 # ── in the app ───────────────────────────────────────────────────────────
 
-_lock = threading.Lock()
-_pool = None
-
-
-def _get_pool():
-    global _pool
-    with _lock:
-        if _pool is None:
-            _pool = ProcessPoolExecutor(max(1, int(PROCESSES)),
-                                        mp_context=mp.get_context('spawn'))
-        return _pool
-
-
-def _drop_pool(pool, kill: bool = False) -> None:
-    """Forget a broken or stuck pool; the next call starts a new one."""
-    global _pool
-    with _lock:
-        if _pool is pool:
-            _pool = None
-    if kill:
-        for p in list(getattr(pool, '_processes', {}).values()):
-            try:
-                p.kill()
-            except Exception:
-                pass
-    try:
-        pool.shutdown(wait=False, cancel_futures=True)
-    except Exception:
-        pass
+_POOL = DecoderPool(lambda: PROCESSES)
+_get_pool, _drop_pool = _POOL.get, _POOL.drop
 
 
 def _run(fn, *args):
@@ -127,8 +99,4 @@ def to_png(data: bytes) -> bytes | None:
 
 
 def shutdown() -> None:
-    global _pool
-    with _lock:
-        pool, _pool = _pool, None
-    if pool is not None:
-        pool.shutdown(wait=False, cancel_futures=True)
+    _POOL.shutdown()

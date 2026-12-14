@@ -55,7 +55,6 @@ def _urls_in_html(html: bytes, base: str) -> set[str]:
     find_referenced_urls) plus srcset entries and quoted absolute URLs
     anywhere in the HTML (scripts, JSON), HTML entities undone."""
     import html as _html
-    from urllib.parse import urljoin
     import chrome_cache
     found = set(chrome_cache.find_referenced_urls(html, base))
     text = _html.unescape(html.decode('utf-8', 'replace'))
@@ -63,7 +62,9 @@ def _urls_in_html(html: bytes, base: str) -> set[str]:
         for part in m.group(1).split(','):
             ref = part.strip().split(' ')[0]
             if ref and not ref.startswith('data:'):
-                found.add(urljoin(base, ref))
+                joined = chrome_cache._join(base, ref)
+                if joined is not None:
+                    found.add(joined)
     for m in re.finditer(r'https?://[^\s"\'<>\\)]+', text):
         found.add(m.group(0))
     return found
@@ -72,36 +73,35 @@ def _urls_in_html(html: bytes, base: str) -> set[str]:
 def _urls_in_text(body: bytes, base: str) -> set[str]:
     """URLs in a script or JSON file: absolute ones, and quoted paths
     starting with '/' (resolved against the file's own URL)."""
-    from urllib.parse import urljoin
     text = body.decode('utf-8', 'replace').replace('\\/', '/')
     found = set(re.findall(r'https?://[^\s"\'<>\\)]+', text))
+    import chrome_cache
     for m in re.finditer(r'["\'](/[^"\'\s<>]{1,300})["\']', text):
-        found.add(urljoin(base, m.group(1)))
+        joined = chrome_cache._join(base, m.group(1))
+        if joined is not None:
+            found.add(joined)
     return found
 
 
-def collect(paths: dict) -> list[dict]:
-    """One row per cache record (media and pages alike); [] when the
-    archive has no WebKit cache in this container."""
-    names = paths.get('_zip_names') or []
-    read = paths.get('_read_zip_bytes')
-    adapter = paths.get('_adapter')
-    base = paths.get('_app_base_ui_path', '')
-    out_dir = paths.get('_parser_files_dir')
-    if not names or read is None or adapter is None or not base:
-        return []
-    key = (id(names), base, out_dir)
-    if key in _CACHE:
-        return _CACHE[key]
-    container = adapter.resolve(base) + '/'
-    records = [n for n in names if n.startswith(container) and _ROOT_RE.search(n)
+def _parse(paths: dict, names, read, container: str, base: str):
+    """Every cache record read and decoded, media linked to the pages that
+    name them (directly, or through the page's own scripts and data files):
+    (rows, by_url, page_found) where page_found[i] lists the (url, record)
+    parts page i's rebuilt copy would hold. Shared by Safari Cache - Media
+    and - Pages in one run through paths['_run_shared'] (2026-12-13, speed
+    only); nothing is written here."""
+    under = [n for n in names if n.startswith(container)]
+    records = [n for n in under if _ROOT_RE.search(n)
                and '/Resource/' in n and not n.endswith('-blob') and not n.endswith('/')]
+    # a set: "in names" on the archive's whole name list took 15 s for the
+    # iOS 16.5 image's 7,470 records (2026-12-13)
+    blobs = {n for n in under if n.endswith('-blob')}
     rows = []
     for physical in records:
         data = read(physical)
         if data is None:
             continue
-        blob = read(physical + '-blob') if (physical + '-blob') in names else None
+        blob = read(physical + '-blob') if (physical + '-blob') in blobs else None
         try:
             rec = wk.parse_record(data, blob)
         except (wk.RecordError, ValueError):
@@ -122,47 +122,24 @@ def collect(paths: dict) -> list[dict]:
         if r.get('url') and r.get('body') and (r['url'] not in by_url or len(r['body']) > len(by_url[r['url']]['body'])):
             by_url[r['url']] = r
 
-    if out_dir:
-        os.makedirs(out_dir, exist_ok=True)
-    for i, r in enumerate(rows):
+    for r in rows:
         r.update({'decoded_media_path': None, 'original_media_path': None, 'display_note': None,
                   'referenced_by_pages': [], 'referenced_via_page_data': [], 'title': None, 'reconstructed_mhtml_path': None,
                   'assets_named': None, 'assets_in_cache': None, 'static_text_chars': None})
-        if not out_dir or not r.get('body') or not _is_media(r['content_type']):
-            continue
-        ext = _EXT.get(r['content_type'], '.bin')
-        path = os.path.join(out_dir, f'{i:05d}_{_safe(r["url"])}{ext}')
-        if not os.path.exists(path):
-            with open(path, 'wb') as f:
-                f.write(r['body'])
-        r['decoded_media_path'] = path
-        if r['content_type'] == 'image/jp2':
-            # shown as it is: the app decodes JPEG 2000 itself, in worker
-            # processes (jp2_decode); no PNG copy is written (2026-12-02:
-            # the Pillow conversion ran in the app's own process)
-            r['original_media_path'] = path
-            r['display_note'] = 'JPEG 2000: decoded by FFS Explorer, the cached file as it is'
 
     import chrome_cache
+    page_found: dict[int, list] = {}
     for i, r in enumerate(rows):
         if not r.get('body') or r['content_type'] not in ('text/html', 'application/xhtml+xml'):
             continue
         html = r['body']
         named = _urls_in_html(html, r['url'])
-        found = {}
+        found = []
         for u in named:
             a = by_url.get(u)
             if a is None or a is r:
                 continue
-            body, kind = a['body'], a['content_type']
-            if kind == 'image/jp2':
-                # a browser page cannot show JPEG 2000: a PNG of it, made in
-                # a worker process (jp2_decode), for the rebuilt page only
-                import jp2_decode
-                png = jp2_decode.to_png(body)
-                if png:
-                    body, kind = png, 'image/png'
-            found[u] = (body, kind or 'application/octet-stream')
+            found.append((u, a))
             if _is_media(a['content_type']):
                 a['referenced_by_pages'].append(r['url'])
         # The page's own cached scripts and data files (JSON) can name media
@@ -170,7 +147,7 @@ def collect(paths: dict) -> list[dict]:
         # Two steps at most: page -> script -> data file (app.js fetching
         # /api/items.json in the gtlab test site).
         scripted = ('application/json', 'text/javascript', 'application/javascript', 'application/x-javascript')
-        frontier, seen = [u for u in found], set(found)
+        frontier, seen = [u for u, _a in found], {u for u, _a in found}
         for _depth in range(2):
             next_frontier = []
             for u in frontier:
@@ -190,19 +167,90 @@ def collect(paths: dict) -> list[dict]:
             frontier = next_frontier
         r['title'] = _title(html)
         r['assets_named'] = len(named)
-        r['assets_in_cache'] = len(found)
+        r['assets_in_cache'] = len({u for u, _a in found})
         r['static_text_chars'] = chrome_cache._visible_static_text_length(html)
-        if out_dir:
+        page_found[i] = found
+    return rows, by_url, page_found
+
+
+def collect(paths: dict, keep: str | None = None) -> list[dict]:
+    """One row per cache record (media and pages alike); [] when the
+    archive has no WebKit cache in this container.
+
+    *keep* ("media" / "pages" / None for both): which report is asking, so
+    only that report's files are written into its folder -- the decoded
+    media, or the rebuilt pages and the replay store. Each report's rows
+    only use its own (2026-12-13: writing both was a second copy). The
+    reading and decoding are shared by the run's two reports (_parse)."""
+    names = paths.get('_zip_names') or []
+    read = paths.get('_read_zip_bytes')
+    adapter = paths.get('_adapter')
+    base = paths.get('_app_base_ui_path', '')
+    out_dir = paths.get('_parser_files_dir')
+    if not names or read is None or adapter is None or not base:
+        return []
+    key = (id(names), base, out_dir, keep)
+    if key in _CACHE:
+        return _CACHE[key]
+    container = adapter.resolve(base) + '/'
+    shared = paths.get('_run_shared')
+    skey = ('safari_cache_parsed', container)
+    if shared is not None and skey in shared:
+        parsed = shared.pop(skey)            # the second report: let the bodies go
+    else:
+        parsed = _parse(paths, names, read, container, base)
+        if shared is not None:
+            shared[skey] = parsed
+    src, by_url, page_found = parsed
+    write_media = keep in (None, 'media')
+    write_pages = keep in (None, 'pages')
+    # this report's own copies of the rows (the paths below are its own)
+    rows = [dict(r) for r in src]
+
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    for i, r in enumerate(rows):
+        if not out_dir or not write_media or not r.get('body') or not _is_media(r['content_type']):
+            continue
+        ext = _EXT.get(r['content_type'], '.bin')
+        path = os.path.join(out_dir, f'{i:05d}_{_safe(r["url"])}{ext}')
+        if not os.path.exists(path):
+            with open(path, 'wb') as f:
+                f.write(r['body'])
+        r['decoded_media_path'] = path
+        if r['content_type'] == 'image/jp2':
+            # shown as it is: the app decodes JPEG 2000 itself, in worker
+            # processes (jp2_decode); no PNG copy is written (2026-12-02:
+            # the Pillow conversion ran in the app's own process)
+            r['original_media_path'] = path
+            r['display_note'] = 'JPEG 2000: decoded by FFS Explorer, the cached file as it is'
+
+    import chrome_cache
+    if out_dir and write_pages:
+        for i, r in enumerate(rows):
+            if i not in page_found:
+                continue
             path = os.path.join(out_dir, f'{i:05d}_{_safe(r["url"])}.mhtml')
             if not os.path.exists(path):
-                mhtml = chrome_cache.build_synthetic_mhtml(r['url'], html, found, title=r['title'])
+                found = {}
+                for u, a in page_found[i]:
+                    body, kind = a['body'], a['content_type']
+                    if kind == 'image/jp2':
+                        # a browser page cannot show JPEG 2000: a PNG of it, made in
+                        # a worker process (jp2_decode), for the rebuilt page only
+                        import jp2_decode
+                        png = jp2_decode.to_png(body)
+                        if png:
+                            body, kind = png, 'image/png'
+                    found[u] = (body, kind or 'application/octet-stream')
+                mhtml = chrome_cache.build_synthetic_mhtml(r['url'], r['body'], found, title=r['title'])
                 mhtml = mhtml.replace(b'NOT a real Chrome snapshot', b'NOT a real Safari page snapshot', 1)
                 with open(path, 'wb') as f:
                     f.write(mhtml)
             r['reconstructed_mhtml_path'] = path
 
     replay_index = None
-    if out_dir:
+    if out_dir and write_pages:
         import replay_store
         replay_index = replay_store.write(out_dir, (
             {'url': r['url'], 'body': r.get('body'), 'type': r['content_type'], 'site': r['site'],

@@ -21,6 +21,8 @@ Verified 2026-11-14:
   snapshot load seven minutes earlier; they had not moved before the sync.
 """
 
+from artifact_runner import sibling_parser
+
 name = "Digital Wellbeing (Google)"
 warning = (
     "These are copies of Usage Stats events, made when Digital Wellbeing "
@@ -66,17 +68,7 @@ record_source = {
 
 
 def _event_names() -> dict:
-    import importlib.util
-    import sys
-    from pathlib import Path
-    key = "ffs_android_usagestats"
-    mod = sys.modules.get(key)
-    if mod is None:
-        spec = importlib.util.spec_from_file_location(key, Path(__file__).with_name("usagestats.py"))
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[key] = mod
-        spec.loader.exec_module(mod)
-    return mod._EVENT_TYPES
+    return sibling_parser(__file__, "usagestats")._EVENT_TYPES
 
 
 def _deleted_fields(values):

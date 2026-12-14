@@ -22,16 +22,15 @@ plugins don't load in a child process), available() is False and the
 caller decodes in its own process as before.
 """
 import io
-import multiprocessing as mp
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 
 from PySide6.QtCore import QBuffer, QIODevice, QSize, Qt
 from PySide6.QtGui import QImage, QImageReader
 
 import jp2_decode
+from decoder_pool import DecoderPool
 
 PROCESSES = 2        # set from Preferences ▸ Performance (CPU-heavy) by ffs-explorer.py
 TIMEOUT_S = 30       # one file; a worker past it is ended
@@ -248,42 +247,10 @@ def _selftest_job():
 
 # ── in the app ───────────────────────────────────────────────────────────
 
-_lock = threading.Lock()
-_pool = None
+_lock = threading.Lock()      # the one-time available() check
+_POOL = DecoderPool(lambda: PROCESSES, initializer=_worker_init)
+_get_pool, drop_pool = _POOL.get, _POOL.drop
 _available = None    # None: not checked yet
-
-
-def _get_pool():
-    global _pool
-    with _lock:
-        if _pool is None:
-            _pool = ProcessPoolExecutor(max(1, int(PROCESSES)),
-                                        mp_context=mp.get_context('spawn'),
-                                        initializer=_worker_init)
-        return _pool
-
-
-def drop_pool(pool=None, kill: bool = False) -> None:
-    """Forget a broken or stuck pool (the current one if *pool* is None);
-    the next submit starts a new one. *kill* ends its processes at once."""
-    global _pool
-    with _lock:
-        if pool is None:
-            pool = _pool
-        if _pool is pool:
-            _pool = None
-    if pool is None:
-        return
-    if kill:
-        for p in list((getattr(pool, '_processes', None) or {}).values()):
-            try:
-                p.kill()
-            except Exception:
-                pass
-    try:
-        pool.shutdown(wait=False, cancel_futures=True)
-    except Exception:
-        pass
 
 
 def available() -> bool:
@@ -337,8 +304,7 @@ BROKEN = ('broken',)   # the job's worker died, or its pool was ended: not the f
 def _drop_if_broken() -> None:
     """Drop the current pool only if it is the broken one (another thumbnail
     worker may already have started a healthy replacement)."""
-    with _lock:
-        pool = _pool
+    pool = _POOL.current()
     if pool is not None and getattr(pool, '_broken', False):
         drop_pool(pool)
 
@@ -366,8 +332,4 @@ def stuck(started: dict, now: float | None = None) -> bool:
 
 
 def shutdown() -> None:
-    global _pool
-    with _lock:
-        pool, _pool = _pool, None
-    if pool is not None:
-        pool.shutdown(wait=False, cancel_futures=True)
+    _POOL.shutdown()

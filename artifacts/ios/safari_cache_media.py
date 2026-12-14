@@ -42,7 +42,7 @@ hidden_fields = ["raw_ui_path"]
 def run(paths):
     import safari_cache
     out = []
-    for r in safari_cache.collect(paths):
+    for r in safari_cache.collect(paths, keep="media"):
         if not r.get("decoded_media_path") and not (r.get("content_type") or "").startswith(("image/", "video/", "audio/")):
             continue
         out.append({

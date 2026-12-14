@@ -49,7 +49,7 @@ the report shows the recovered row as `Comparison incomplete`.
 | SQLite with linked media or cache files | [iOS WhatsApp](artifacts/ios/whatsapp.py) exposes attachment paths through `link_fields` and `media_fields`. |
 | SQLite with JSON in a column | [Android Burner](artifacts/android/burner.py) uses `json_fields` to expose values from a JSON column in its recovery report. |
 | SQLite with an archived Apple plist in a BLOB | [iOS Instagram](artifacts/ios/instagram.py) uses the shared plist decoder and declares which decoded fields its recovery report uses. |
-| SQLite with protobuf in a BLOB | [Android Media Trash](artifacts/android/media_trash.py) reads known fields from `entity_blob` using its own protobuf helper. |
+| SQLite with protobuf in a BLOB | [Android Media Trash](artifacts/android/media_trash.py) reads known fields from `entity_blob` with the shared protobuf reader (`protobuf_fields`). |
 | A standalone structured file | [Android Notification History](artifacts/android/notification_history.py) reads protobuf history files directly. |
 
 ## The fast way: ask the app to draft one
@@ -766,6 +766,18 @@ are the one deliberate exception, importable directly from `run()`:
 from artifact_runner import first_nonempty
 attachment_path = first_nonempty(row["full_media_path"], row["thumbnail_path"])
 ```
+
+Three more do work a script should not repeat:
+- `from protobuf_fields import fields, fields_at, grouped, first`: raw
+  protobuf fields with no schema (field numbers you verified), for a
+  protobuf file or BLOB. `fields(data, fixed=False)` leaves out fixed
+  32/64-bit fields.
+- `open_archive_db(paths, ui_path)`: for a script that chooses its
+  databases itself instead of declaring `files`. It copies the database
+  with its `-wal`/`-shm` into the files folder and opens it with
+  `open_db_readonly`; None if the archive has no such file.
+- `sibling_parser(__file__, "usagestats")`: another script in the same
+  folder, loaded once (e.g. to reuse Usage Stats' events).
 
 `first_nonempty(*values)` returns the first truthy value, or `""` if
 they're all empty — for an app that sometimes only has a smaller cached

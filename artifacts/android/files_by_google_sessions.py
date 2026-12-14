@@ -8,6 +8,8 @@ entry names a file. The Poco X7 Pro image (Files 1.8662) held seven entries,
 all on one day, so older entries may be dropped.
 """
 
+from protobuf_fields import fields_at as fields
+
 name = "App Sessions"
 app_group_label = "Google Files"
 group_sort_key = 6
@@ -36,44 +38,6 @@ timeline_fields = {
 core_fields = ["start", "end", "duration_s"]
 record_source = [{"label": "Session entry", "ui_path_field": "raw_ui_path"}]
 hidden_fields = ["raw_ui_path", "raw_offset", "raw_length"]
-
-
-def _varint(data: bytes, i: int) -> tuple[int, int]:
-    value = shift = 0
-    while i < len(data) and shift <= 70:
-        b = data[i]
-        i += 1
-        value |= (b & 0x7F) << shift
-        if not b & 0x80:
-            return value, i
-        shift += 7
-    raise ValueError("truncated varint")
-
-
-def fields(data: bytes, base: int = 0) -> list[tuple[int, object, int, int]]:
-    """(field, value, offset, length) for each top-level field."""
-    out = []
-    i = 0
-    while i < len(data):
-        start = i
-        key, i = _varint(data, i)
-        field, wire = key >> 3, key & 7
-        if wire == 0:
-            value, i = _varint(data, i)
-        elif wire == 2:
-            length, i = _varint(data, i)
-            if i + length > len(data):
-                raise ValueError("truncated length")
-            value = data[i:i + length]
-            i += length
-        elif wire == 1:
-            value, i = data[i:i + 8], i + 8
-        elif wire == 5:
-            value, i = data[i:i + 4], i + 4
-        else:
-            raise ValueError(f"unsupported wire type {wire}")
-        out.append((field, value, base + start, i - start))
-    return out
 
 
 def _stamp(raw) -> int | None:

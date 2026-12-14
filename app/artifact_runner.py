@@ -675,6 +675,57 @@ def archive_has(paths: dict, ui_path: str) -> bool:
     return physical in names or physical.lstrip('/') in names
 
 
+def read_ui_bytes(paths: dict, ui_path: str) -> bytes | None:
+    """Archive bytes for one ui_path, or None when this archive has no
+    such file (adapter.resolve raises for a path shape the archive
+    doesn't have)."""
+    try:
+        return paths["_read_zip_bytes"](paths["_adapter"].resolve(ui_path))
+    except Exception:
+        return None
+
+
+def open_archive_db(paths: dict, ui_path: str) -> sqlite3.Connection | None:
+    """Copy one database out of the archive into the parser's files
+    folder WITH its -wal/-shm, and open it with open_db_readonly; None if
+    the archive has no such file. The sidecars make the connection see
+    the database's current state, not its last checkpoint: on the IOS17
+    JoshHickman image AddressBook.sqlitedb's WAL holds an email row the
+    main file lacks (7 rows vs 6, measured 2026-09-17). A sidecar the
+    archive lacks is skipped, and one left by an earlier run is deleted:
+    a stale -wal against fresh main-file bytes is worse than none. The
+    copies stay in the files folder, so the bytes a report was built from
+    can be checked."""
+    raw = read_ui_bytes(paths, ui_path)
+    if not raw:
+        return None
+    db_path = os.path.join(paths["_parser_files_dir"], os.path.basename(ui_path))
+    with open(db_path, "wb") as f:
+        f.write(raw)
+    for suffix in ("-wal", "-shm"):
+        side = read_ui_bytes(paths, ui_path + suffix)
+        if side:
+            with open(db_path + suffix, "wb") as f:
+                f.write(side)
+        elif os.path.exists(db_path + suffix):
+            os.remove(db_path + suffix)
+    return open_db_readonly(db_path)
+
+
+def sibling_parser(script_file: str, name: str):
+    """Another parser script in the same folder, loaded once per process
+    (e.g. usagestats.py's event reading, used by two other reports)."""
+    key = f"ffs_{os.path.basename(os.path.dirname(os.path.abspath(script_file)))}_{name}"
+    mod = sys.modules.get(key)
+    if mod is None:
+        spec = importlib.util.spec_from_file_location(
+            key, os.path.join(os.path.dirname(os.path.abspath(script_file)), name + ".py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[key] = mod
+        spec.loader.exec_module(mod)
+    return mod
+
+
 def resolve_mediastore_uri(paths: dict, uri: str) -> str:
     """The archive ui_path of the file an Android MediaStore URI
     ('content://media/external/images/media/1000000684') points at, from
@@ -1589,11 +1640,13 @@ def _extract_candidate(
     none of the candidates exist in the archive.
     """
     if zip_obj is not None:
-        zip_names = set(zip_obj.namelist())
+        # one lookup per name, not a set of the whole archive's names per
+        # call (1.35 million on Android 15; 2026-12-13, speed only)
         for candidate in candidates:
-            if candidate not in zip_names:
+            try:
+                zinfo = zip_obj.getinfo(candidate)
+            except KeyError:
                 continue
-            zinfo = zip_obj.getinfo(candidate)
             _save_entry(ZipEntry(zip_path, candidate, zinfo), dest_path)
             return True
 

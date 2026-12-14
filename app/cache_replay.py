@@ -268,8 +268,10 @@ def open_replay(parent, index_path: str, url: str, cached_time, *, on_screen: bo
     dlg._replay_keep = (profile, handler, redirect, page, view)   # keep alive with the dialog
     view.setUrl(QUrl(to_scheme(url)))
     dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-    if not on_screen:                               # tests
+    if not on_screen:                               # tests, page validation
         dlg.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        # never keeps the app running after the main window closes
+        dlg.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
     dlg._replay_log, dlg._replay_view = log, view
     dlg.show()
     return dlg

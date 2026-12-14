@@ -6978,6 +6978,46 @@ def _bundle_id_for_path(ui_path: str, guid_to_bundle: dict) -> str:
     return ''
 
 
+def _wait_off_window(parent, text: str, fn, *args):
+    """fn(*args) on a worker thread, for a caller that needs the answer
+    before it goes on: a small modal note stays painted and the window keeps
+    drawing meanwhile (no busy cursor). The archive fingerprint read froze
+    the window 3.5 s in Process Case > Browse (v0.50.150 test, 2026-12-14).
+    An exception in *fn* is raised here, as if it ran in place."""
+    import threading
+    from PySide6.QtCore import QEventLoop
+    from PySide6.QtWidgets import QProgressDialog
+    box: dict = {}
+
+    def work():
+        try:
+            box['result'] = fn(*args)
+        except BaseException as exc:          # handed back to the caller
+            box['error'] = exc
+
+    thread = threading.Thread(target=work, name='wait-off-window', daemon=True)
+    thread.start()
+    thread.join(0.2)                          # quick answers show no note
+    if thread.is_alive():
+        note = QProgressDialog(text, None, 0, 0, parent)
+        note.setWindowTitle("Please Wait")
+        note.setWindowModality(Qt.WindowModality.WindowModal)
+        note.setMinimumDuration(0)
+        note.show()
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.timeout.connect(lambda: None if thread.is_alive() else loop.quit())
+        timer.start(50)
+        loop.exec()
+        timer.stop()
+        note.close()
+        note.deleteLater()
+    thread.join()
+    if 'error' in box:
+        raise box['error']
+    return box.get('result')
+
+
 def _do_path_change_check(
     parent,
     zip_path: str,
@@ -7002,7 +7042,8 @@ def _do_path_change_check(
     if not trusted:
         return True   # no sidecar in this case folder — nothing to compare
 
-    new_hash = _cd_extract_hash(zip_path)
+    new_hash = _wait_off_window(parent, "Checking this archive matches the case folder…",
+                                _cd_extract_hash, zip_path)
     if new_hash is None:
         return True   # archive unreadable — allow
 
@@ -13226,14 +13267,23 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._inject_embedded_media()
         self._refresh_embedded_media_button()
         new_containers = self._embedded_media_containers - before
+        # each parent folder looked up once: one lookup per container was a
+        # 0.55 s window freeze after the IOS17 sweep (v0.50.150 test)
+        parent_items: dict = {}
         for ui_path in sorted(new_containers):
             parent_path = ui_path.rsplit('/', 1)[0] if '/' in ui_path else ''
-            parent_item = self._find_tree_item(parent_path)
+            if parent_path not in parent_items:
+                parent_items[parent_path] = self._find_tree_item(parent_path)
+            parent_item = parent_items[parent_path]
             if parent_item is None:
                 continue
             self._insert_tree_folder_item(parent_item, ui_path, Qt.CheckState.Unchecked)
         if new_containers:
             self._rebuild_file_view_from_checked(preserve_filter=True)
+        # the Views list's "Web Cache Media (N · M to review)" counts the
+        # cache media just injected; it said "(none on this case)" until
+        # the case was reopened (v0.50.150 test, 2026-12-14)
+        self._refresh_view_counts()
 
     @staticmethod
     def _exif_other_cell(path, fields) -> str:
@@ -17583,6 +17633,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._clear_sqlite_preview()
         self._clear_segb_preview()
         super().closeEvent(event)
+        # The main window closing ends the app, whatever else is open: an
+        # off-screen helper window (page thumbnails, page validation) counted
+        # as open and kept a closed app running (v0.50.150 test, 2026-12-14).
+        if event.isAccepted():
+            QApplication.instance().quit()
 
 
 def _qt_message_handler(msg_type, context, message):

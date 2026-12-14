@@ -1258,11 +1258,93 @@ class ArtifactRunnerWorker(QThread):
             self.log.emit(f"  Attachment linking skipped: {exc}")
 
 
+def parsers_for_case(platform, zip_names, adapter, guid_to_bundle):
+    """(available, load_errors): the parser scripts of *platform* whose files
+    this archive has, deleted-records reports left out (they run with their
+    main report). Qt-free and safe on a worker thread: it tests every parser
+    against every archive name, 3.9 s on the IOS17 case, which froze the
+    window when the Run Artifact Parsers dialog did it while opening
+    (v0.50.150 test, 2026-12-14). _open_artifact_runner runs it off the
+    window and keeps the answer for the case."""
+    guid_to_bundle = guid_to_bundle or {}
+    from artifact_runner import (load_artifacts, _resolve_app_group_base,
+                                 _resolve_app_bundle_base, _resolve_glob_subpath)
+    all_artifacts, load_errors = load_artifacts(platform)
+
+    def _exists(candidates):
+        return any(c in zip_names for c in candidates)
+
+    def _mod_matches(mod):
+        matches_entry = getattr(mod, 'matches_archive_entry', None)
+        if matches_entry is not None:
+            return any(matches_entry(name) for name in zip_names)
+        if getattr(mod, 'device_wide', False):
+            # Scans every app on the device rather than one app's own
+            # files. A device-wide report stays listed on every case
+            # of its platform unless it names existence_check_paths:
+            # a substring that must occur in some archive entry, so a
+            # report whose files are absent (notification history on
+            # an image that never wrote that folder) is not offered.
+            needles = tuple(getattr(mod, 'existence_check_paths', ()) or ())
+            if not needles:
+                return True
+            return any(
+                needle in name
+                for needle in needles
+                for name in zip_names
+            )
+        # The parser's base folder and files are resolved exactly as
+        # run_artifact resolves them (app_path, app_group or
+        # app_bundle_id; a glob in a file path), so the list and the run
+        # can't disagree. Until 2026-11-17 a glob was checked literally
+        # (never matched) and app_bundle_id had no branch: both kinds of
+        # parser were left out of this list (iOS Instagram, LINE).
+        app_base = None
+        if hasattr(mod, 'files'):
+            if hasattr(mod, 'app_path'):
+                app_base = mod.app_path.strip('/')
+            elif hasattr(mod, 'app_group'):
+                app_base = _resolve_app_group_base(mod.app_group, guid_to_bundle)
+                if app_base is None:
+                    return False
+            elif hasattr(mod, 'app_bundle_id'):
+                app_base = _resolve_app_bundle_base(mod.app_bundle_id, guid_to_bundle)
+                if app_base is None:
+                    return False
+        if app_base is not None:
+            # A parser that enumerates a whole directory itself rather
+            # than declaring fixed files (e.g. chrome_cache.py) names
+            # existence_check_paths instead; files itself is empty.
+            check_paths = (list(mod.files.values())
+                           or list(getattr(mod, 'existence_check_paths', ())))
+            for sub in check_paths:
+                resolved = _resolve_glob_subpath(app_base, sub, adapter, zip_names)
+                if resolved is None:
+                    continue
+                if _exists(adapter.user_candidates(f"{app_base}/{resolved.lstrip('/')}")):
+                    return True
+            return False
+        return any(
+            _exists(adapter.user_candidates(ui_path))
+            for ui_path in getattr(mod, 'target_paths', [])
+        )
+
+    # A deleted-records report is not a choice of its own: it runs with
+    # its main report (with_deleted_reports), named on that report's row.
+    available = [
+        (script_name, mod)
+        for script_name, mod in all_artifacts
+        if not getattr(mod, 'deleted_of', None) and _mod_matches(mod)
+    ]
+    return available, load_errors
+
+
 class ArtifactRunnerDialog(QDialog):
     parsers_completed = Signal()
 
     def __init__(self, zip_path, zip_names, adapter, case_dir,
-                 is_android, parent=None, guid_to_bundle: dict | None = None):
+                 is_android, parent=None, guid_to_bundle: dict | None = None,
+                 matched=None):
         super().__init__(parent)
         self.setWindowTitle("Run Artifact Parsers")
         self.setMinimumSize(620, 640)
@@ -1272,75 +1354,9 @@ class ArtifactRunnerDialog(QDialog):
         platform = 'android' if is_android else 'ios'
         self._platform = platform
 
-        from artifact_runner import (load_artifacts, _resolve_app_group_base,
-                                     _resolve_app_bundle_base, _resolve_glob_subpath)
-        all_artifacts, load_errors = load_artifacts(platform)
-
-        def _exists(candidates):
-            return any(c in zip_names for c in candidates)
-
-        def _mod_matches(mod):
-            matches_entry = getattr(mod, 'matches_archive_entry', None)
-            if matches_entry is not None:
-                return any(matches_entry(name) for name in zip_names)
-            if getattr(mod, 'device_wide', False):
-                # Scans every app on the device rather than one app's own
-                # files. A device-wide report stays listed on every case
-                # of its platform unless it names existence_check_paths:
-                # a substring that must occur in some archive entry, so a
-                # report whose files are absent (notification history on
-                # an image that never wrote that folder) is not offered.
-                needles = tuple(getattr(mod, 'existence_check_paths', ()) or ())
-                if not needles:
-                    return True
-                return any(
-                    needle in name
-                    for needle in needles
-                    for name in zip_names
-                )
-            # The parser's base folder and files are resolved exactly as
-            # run_artifact resolves them (app_path, app_group or
-            # app_bundle_id; a glob in a file path), so the list and the run
-            # can't disagree. Until 2026-11-17 a glob was checked literally
-            # (never matched) and app_bundle_id had no branch: both kinds of
-            # parser were left out of this list (iOS Instagram, LINE).
-            app_base = None
-            if hasattr(mod, 'files'):
-                if hasattr(mod, 'app_path'):
-                    app_base = mod.app_path.strip('/')
-                elif hasattr(mod, 'app_group'):
-                    app_base = _resolve_app_group_base(mod.app_group, self._guid_to_bundle)
-                    if app_base is None:
-                        return False
-                elif hasattr(mod, 'app_bundle_id'):
-                    app_base = _resolve_app_bundle_base(mod.app_bundle_id, self._guid_to_bundle)
-                    if app_base is None:
-                        return False
-            if app_base is not None:
-                # A parser that enumerates a whole directory itself rather
-                # than declaring fixed files (e.g. chrome_cache.py) names
-                # existence_check_paths instead; files itself is empty.
-                check_paths = (list(mod.files.values())
-                               or list(getattr(mod, 'existence_check_paths', ())))
-                for sub in check_paths:
-                    resolved = _resolve_glob_subpath(app_base, sub, adapter, zip_names)
-                    if resolved is None:
-                        continue
-                    if _exists(adapter.user_candidates(f"{app_base}/{resolved.lstrip('/')}")):
-                        return True
-                return False
-            return any(
-                _exists(adapter.user_candidates(ui_path))
-                for ui_path in getattr(mod, 'target_paths', [])
-            )
-
-        # A deleted-records report is not a choice of its own: it runs with
-        # its main report (with_deleted_reports), named on that report's row.
-        available = [
-            (script_name, mod)
-            for script_name, mod in all_artifacts
-            if not getattr(mod, 'deleted_of', None) and _mod_matches(mod)
-        ]
+        if matched is None:
+            matched = parsers_for_case(platform, zip_names, adapter, self._guid_to_bundle)
+        available, load_errors = matched
 
         layout = QVBoxLayout(self)
 
@@ -4752,14 +4768,53 @@ class ArtifactViewerMixin:
                                     "A case folder is required to store results.\n"
                                     "Use File → Process Case… to set one first.")
             return
+        # Which parsers this archive has is worked out off the window (it
+        # tests every parser against every archive name: 3.9 s on IOS17)
+        # and kept for the case: the archive's names and the scripts are
+        # the key, so a new nested archive or an edited script recomputes.
+        from artifact_runner import _scripts_signature
+        is_android = self._is_android_archive()
+        platform = 'android' if is_android else 'ios'
+        zip_names, guid_map = self.zip_names, self.guid_to_bundle
+        key = (self._case_dir, id(zip_names), len(zip_names), platform,
+               len(guid_map or ()), _scripts_signature(platform))
+        kept = getattr(self, '_art_runner_matched', None)
+        if kept is not None and kept[0] == key:
+            self._show_artifact_runner(is_android, kept[1])
+            return
+        if getattr(self, '_art_runner_pending', None) == key:
+            return                                  # already on its way
+        self._art_runner_pending = key
+        self.status_bar.showMessage("Finding the reports this case has…")
+        adapter, case_dir = self._adapter, self._case_dir
+
+        def done(matched):
+            self._art_runner_pending = None
+            self._art_runner_matched = (key, matched)
+            self.status_bar.clearMessage()
+            self._show_artifact_runner(is_android, matched)
+
+        def failed(exc):
+            self._art_runner_pending = None
+            self.status_bar.clearMessage()
+            QMessageBox.warning(self, "Run Artifact Parsers",
+                                f"Could not work out which reports this case has:\n{exc}")
+
+        off_window.run('artifact runner parsers', parsers_for_case,
+                       platform, zip_names, adapter, guid_map,
+                       done=done, failed=failed,
+                       still_valid=lambda: self._case_dir == case_dir)
+
+    def _show_artifact_runner(self, is_android, matched):
         dlg = ArtifactRunnerDialog(
             zip_path=self.zip_path,
             zip_names=self.zip_names,
             adapter=self._adapter,
             case_dir=self._case_dir,
-            is_android=self._is_android_archive(),
+            is_android=is_android,
             parent=self,
             guid_to_bundle=self.guid_to_bundle,
+            matched=matched,
         )
         dlg.parsers_completed.connect(self._refresh_artifact_tab)
         dlg.parsers_completed.connect(self._on_photo_index_changed)

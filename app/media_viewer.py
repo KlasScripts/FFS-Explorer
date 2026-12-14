@@ -3895,8 +3895,19 @@ class MediaViewerMixin:
         # intact) -- this only changes what's shown in the status bar.
         self.status_bar.showMessage(self._display_path(ui_path))
         self._select_file_in_table(ui_path)
-        self._load_hex_preview(ui_path)
+        self._load_media_item_preview(ui_path)
         self._media_sync_open_dialog(ui_path)
+
+    def _load_media_item_preview(self, ui_path: str) -> None:
+        """The bottom panel for one Media Browser item. Media that is not an
+        archive entry (web cache, database/plist BLOBs, nested archives,
+        LevelDB) is read from where the case keeps it, as the File Browser
+        does: the plain hex load resolved it as a zip name and showed
+        "Cannot preview: '<path>'" (v0.50.150 test, 2026-12-14)."""
+        if ui_path in getattr(self, '_nested_virtual_paths', ()):
+            self._load_virtual_entry_preview(ui_path)
+        else:
+            self._load_hex_preview(ui_path)
 
     def _select_media_item(self, ui_path: str) -> None:
         """Selects *ui_path* in the grid — updates QListView's own
@@ -4071,6 +4082,6 @@ class MediaViewerMixin:
         selection, not a stale one."""
         if self._selected_media_path and \
                 self._selected_media_path in self._media_all_paths:
-            self._load_hex_preview(self._selected_media_path)
+            self._load_media_item_preview(self._selected_media_path)
         else:
             self._clear_hex_preview()

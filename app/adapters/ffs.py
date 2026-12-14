@@ -882,7 +882,8 @@ class FfsAdapter:
         return None
 
     def canonical_app_path(self, ui_path: str, guid_map: dict,
-                           folder_map: dict | None = None) -> str:
+                           folder_map: dict | None = None,
+                           parents: tuple | None = None) -> str:
         """Return *ui_path* with its app-container GUID segment (if any)
         replaced by the resolved bundle/package id, keeping the rest of
         the path shape identical — e.g. "mobile/Containers/Data/
@@ -904,7 +905,10 @@ class FfsAdapter:
         returns the package name directly for an Android path (no GUID
         indirection exists there at all), so this is naturally a no-op
         for Android paths too — one function, safe for both platforms."""
-        for parent in self.container_parents(folder_map):
+        # *parents*: container_parents(folder_map), when the caller asks for
+        # many paths (asked per path, the skip list's Add check froze the
+        # window 1.4 s on IOS17, v0.50.150 test).
+        for parent in (parents if parents is not None else self.container_parents(folder_map)):
             prefix = parent + '/'
             if ui_path.startswith(prefix):
                 rest = ui_path[len(prefix):]

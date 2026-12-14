@@ -154,10 +154,13 @@ class EmbeddedMediaSkipListDialog(QDialog):
         text = text.strip()
         candidate_paths = self._ui_metadata
         if candidate_paths is not None and self._adapter is not None:
-            candidate_paths = [
-                self._adapter.canonical_app_path(p, self._guid_to_bundle, self._folder_map)
-                for p in candidate_paths
-            ]
+            # lazily, the container list worked out once: the check stops at
+            # the first match (a list of every path's canonical form froze
+            # the window 1.4 s on IOS17, v0.50.150 test)
+            adapter, guids, fmap = self._adapter, self._guid_to_bundle, self._folder_map
+            parents = adapter.container_parents(fmap)
+            candidate_paths = (adapter.canonical_app_path(p, guids, fmap, parents)
+                               for p in candidate_paths)
         if candidate_paths is not None and not embedded_media_skip_list.entry_matches_any_path(
                 text, candidate_paths):
             proceed = QMessageBox.question(

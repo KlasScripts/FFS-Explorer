@@ -115,6 +115,9 @@ class WebpageThumbnailRenderer(QObject):
                 QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, False)
             view.resize(400, 300)
             view.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+            # Shown off-screen, it still counts as an open window: without this
+            # closing the main window left the app running (v0.50.150 test).
+            view.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
             view.show()
             view.loadFinished.connect(self._on_load_finished)
             self._view = view

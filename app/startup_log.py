@@ -180,6 +180,8 @@ def _open_crash_file(directory):
 
 
 _native_file = None
+# written to the native dump file at a normal exit (_at_exit)
+_EXIT_MARK = '--- run ended normally ---'
 _FH_FRAME = re.compile(r'^\s*File "(?P<path>[^"]*)", line (?P<line>\d+) in (?P<func>\S+)')
 _FH_HEAD = re.compile(r'^(Windows fatal exception|Fatal Python error|'
                       r'(Current thread|Thread) 0x[0-9a-fA-F]+)')
@@ -204,11 +206,27 @@ def _enable_native_crash_dump(directory: str) -> None:
         if os.path.exists(raw) and os.path.getsize(raw) > 0:
             with open(raw, encoding='utf-8', errors='replace') as f:
                 text = f.read()
-            if _crash_file is not None:
-                _crash_file.write('\nThe previous run ended in a native crash:\n')
-                _crash_file.write(''.join(f'{line}\n' for line in shareable_native_dump(text)))
-                _crash_file.flush()
-            _logger.error('The previous run ended in a native crash (stacks in crash.log)')
+            # faulthandler on Windows also dumps an exception a library
+            # raised and handled itself (0x8001010d from the folder dialog's
+            # COM call): the run went on and ended normally, which the
+            # mark written at exit shows. Reported as such, not as a crash
+            # (v0.50.150 test, 2026-12-14).
+            ended_normally = text.rstrip().endswith(_EXIT_MARK)
+            dump = text.rstrip()[:-len(_EXIT_MARK)] if ended_normally else text
+            if not ended_normally:
+                head, message = ('The previous run ended in a native crash:',
+                                 'The previous run ended in a native crash (stacks in crash.log)')
+            else:
+                head, message = ('The previous run ended normally; during it Windows reported an '
+                                 'exception that a library handled (not a crash):',
+                                 'The previous run ended normally; an exception a library handled '
+                                 'was reported by Windows (stacks in crash.log)')
+            if shareable_native_dump(dump):
+                if _crash_file is not None:
+                    _crash_file.write(f'\n{head}\n')
+                    _crash_file.write(''.join(f'{line}\n' for line in shareable_native_dump(dump)))
+                    _crash_file.flush()
+                (_logger.info if ended_normally else _logger.error)('%s', message)
         import faulthandler
         _native_file = open(raw, 'w', encoding='utf-8')
         faulthandler.enable(file=_native_file, all_threads=True)
@@ -334,6 +352,9 @@ def _at_exit() -> None:
         if line := freeze_log.summary():
             _logger.info('%s', line)
         step('exiting')
+        if _native_file is not None:
+            _native_file.write(f'\n{_EXIT_MARK}\n')
+            _native_file.flush()
         _cancel_watchdog()
         freeze_log.arm_exit_watchdog()
     except Exception:

@@ -114,7 +114,7 @@ Details and decisions for each are in `ASSUMPTIONS.md` (section in brackets).
 - **Format viewers** (§11): bplist, XML, SQLite, SEGB, JSON,
   LevelDB/IndexedDB, ABX, protobuf. All read-only toward the archive.
 - **Import Bookmarks** (§14): `spreadsheet_import.py` (Qt-free) +
-  `ImportBookmarksWorker`/`ImportBookmarksDialog` in `ffs-explorer.py`.
+  `ImportBookmarksWorker`/`ImportBookmarksDialog` in `import_bookmarks_dialog.py`.
 
 ## Artifact parser scripting system
 
@@ -204,6 +204,8 @@ Which table belongs where and why: `ASSUMPTIONS.md` §13.
 | `evidence_shortcuts.py` | The "Jump to ▾" menu's locations, each with its per-OS-version candidates (newest first; a `*` pattern opens the folder of its first match, e.g. Notes' `NoteStore.sqlite`); `resolve()` picks the first one the extraction has, and the menu greys out an entry with none. Android users are read from the extraction (`android_users`: numeric folders under `data/user`, `data/user_de`, `data/media`, `data/system_ce`, ...); `android_shortcuts(user=u)` gives that user's entries (never a hardcoded 0), shown as a submenu per user other than 0, typed from `data/system/users/<u>.xml` (`user_type_label`, never the name). Paths are Cellebrite-form (no `private/var/`; `prefix_shortcut` adds it on GrayKey). Sources and version notes: `EVIDENCE_LOCATIONS.md`. Qt-free. Tests: `tests/test_evidence_locations.py` (no jump target is in a `scan_rules` excluded folder). |
 | `os_coverage.py` | The OS versions whose evidence locations were checked on real images (`CHECKED`) and documented by sources (`DOCUMENTED`); `warning()` gives the banner text shown under the time banner when an extraction is newer, older or of unreadable version. Update `CHECKED` only after checking a real extraction against `EVIDENCE_LOCATIONS.md`. Qt-free. |
 | `embedded_media_scan.py` | The embedded-media sweep. |
+| `media_list_dialogs.py` | View/Edit windows for the embedded-media skip list (`EmbeddedMediaSkipListDialog`; `_ask_skip_reason` asks why when an entry is added) and the shared ignore list (`UserMediaIgnoreListDialog`). |
+| `single_file_embedded_media.py` | The File Browser's "Search for Embedded Media" on one file: `SingleFileEmbeddedMediaWorker` (processing-registry check first, "Scan Anyway" forces it) and its non-modal `SingleFileEmbeddedMediaDialog`. |
 | `process_stages.py` | Process Case's stages as Qt-free functions (`header_scan`, `unpack_archives`, `leveldb_index`, `embedded_media_sweep`, `media_metadata`, `duplicates`, `integrity_hash`): each reads the case folder and archive, saves its own results, reports through paced `progress` / `cancel_check` callbacks; `ffs-explorer.py`'s stage QThreads only call them. Also the helpers they share (candidate lists, archive discovery, imported by `ffs-explorer.py` under the same names), the worker counts (`CPU_PROCESSES`, `DISK_PROCESSES`), and Qt-free versions of what the window worked out for Process Case: `header_type_overrides`, `local_media_metadata_candidates`, `leveldb_folders` / `leveldb_unindexed` / `plan_leveldb_jobs` (here, not in `leveldb_viewer.py`, whose source is its decode version), `due_after_header_upgrade` / `due_after_unpacking`, `MediaGroupConfirmer`. Phase 1 of running Process Case in a child process (phase 2: `stage_host.py`). Tests: `tests/test_process_stages.py`. |
 | `stage_host.py` | Process Case's stages in a child process of their own (phase 2): `StageHost.start` once per run (below-normal priority, in a kill-on-close job object with every process it starts, B-100), `call(fn, kwargs, events, cancel_check)` runs a `process_stages` function by name (`STAGES`), its callbacks and cancel crossing as messages, several at once; the file list and folder map go by their mapped file plus changes, big dicts in pieces (`CHUNK`). `HostUnavailable`: the stage runs on its thread in the window's process (`ffs-explorer.py` `_run_stage`); `StageFailed`: reported, never re-run there (`_StageThread`, `ProcessDialog._on_stage_failed`). LevelDB indexing stays on its thread (its jobs hold open `ZipEntry` handles; its decode is already on worker processes). Qt-free. Tests: `tests/test_stage_host.py`. |
 | `duplicate_scan.py` | Process Case duplicate detection: size+CRC grouping, MD5 to confirm (inode shortcut where trusted); with `confirm_group` (Process Case's default: groups holding a picture or video) only accepted groups are read, the rest saved as *possible* duplicates (`POSSIBLE` marker in the md5 field): `load_duplicate_files` returns confirmed rows only, `load_possible_duplicates` the rest, shown as "possible N" in the File Browser's Duplicate Count only. Also `proven_copies()`: files proven identical with no read (same size+CRC plus the same GrayKey SHA-256 or trusted inode), used by Header Scan (`_header_copy_map` / `_scan_headers_once_per_copy` in `ffs-explorer.py`) to read each set once and give every copy the result; size+CRC alone is never proof. Qt-free. Tests: `tests/test_header_scan_copies.py`. |
@@ -221,6 +223,8 @@ Which table belongs where and why: `ASSUMPTIONS.md` §13.
 | `config_seed.py` | Ships an examiner-editable config list with every install: seed in `_internal/config`, merged once per entry into the file next to the exe. Qt-free. |
 | `files_by_google_glide.py` | Files by Google Glide disk-cache linker: rebuild ResourceCacheKey hashes (scan/Recents/grid/list/viewer), link via index → media store → Safe folder → absent ids → carved external.db size/mtime; temp cleanup. Used by the Google Files thumbnail reports. Qt-free. |
 | `file_browser_presets.py` | Shared filter+sort presets (File Browser dropdown, Media Browser buttons). |
+| `filter_sort_preset_dialog.py` | `FilterSortPresetDialog`: the New/Edit Preset window for those presets. |
+| `export_progress_dialog.py` | `ExportProgressDialog`: progress window while files are exported from the archive. |
 | `dialog_helpers.py` | Shared Qt dialog-construction helpers; no business logic. |
 | `startup_log.py` | Bounded startup/error log + crash/stall snapshot (`Tools → Open Log Folder`). Qt-free. |
 | `freeze_log.py` | GUI-freeze logger: a QTimer beat from `main()`; a watcher thread logs each freeze over 0.5 s to the startup log with the GUI thread's sampled stack, the call it is in (read from the bytecode; `exec()` = inside Qt) and the other busy threads (code locations only, no values); when the watcher itself was shut out it names the thread that used the CPU meanwhile (per-thread CPU time: the lock holder), or says no CPU was free; `beat()` notes a gap the watcher missed; faulthandler dump to crash.log at 15 s; exit watchdog ends a process still alive 20 s after "exiting". Qt-free. |
@@ -293,6 +297,7 @@ Which table belongs where and why: `ASSUMPTIONS.md` §13.
 | `mcp_control.py` | Embedded MCP server lifecycle (localhost, per-start bearer token). |
 | `highlight_delegate.py` | Highlights the active search term in views. |
 | `spreadsheet_import.py` | Qt-free CSV/XLSX reading and path/hash normalization for Import Bookmarks. |
+| `import_bookmarks_dialog.py` | Import Bookmarks window and run: `ImportBookmarksDialog` (file, column mapping, presets) and `ImportBookmarksWorker` (matches each row to the archive, confirms by re-hashing, bookmarks). |
 
 ## ffs-explorer.py section map (no line numbers)
 
@@ -309,8 +314,11 @@ File order, top to bottom:
 - `ExtractorWorker`: archive discovery/classification.
 - `ZipMetadataWorker`: first-open orchestration.
 - `FileTableModel` + its filter proxy.
-- `ExportProgressDialog`.
 - Settings/preferences dialogs, small scan workers, integrity check.
+- Moved to `app/` (imported back under the same names): `ExportProgressDialog`
+  (`export_progress_dialog.py`), `FilterSortPresetDialog`, Import Bookmarks,
+  the skip-list / ignore-list windows (`media_list_dialogs.py`), the
+  single-file embedded-media scan.
 - `ProcessDialog`: extraction/processing hub, artifact parser runs.
 - `FastZipBrowser`: the main window. Everything else is a method on it:
   - `__init__`/column config, filtering;

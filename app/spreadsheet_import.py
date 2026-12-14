@@ -2,7 +2,7 @@
 report, or a Griffeye case-analysis export) for the "Import Bookmarks…"
 dialog, and the path/hash normalizing logic that turns one of its rows
 into something that can be looked up in the FFS. Pure Python, no Qt —
-see ffs-explorer.py's ImportBookmarksDialog and ImportBookmarksWorker for
+see import_bookmarks_dialog.py's ImportBookmarksDialog and ImportBookmarksWorker for
 the UI and the actual archive-matching run.
 
 Added 2026-10-07, direct request: import a spreadsheet of known hashes

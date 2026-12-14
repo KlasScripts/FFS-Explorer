@@ -8,3 +8,6 @@ __pycache__/
 .DS_Store
 config/keyword_lists_user.json
 config/epoch_formats_user.json
+
+# Code graph (graphify): rebuilt on each machine, never committed
+graphify-out/

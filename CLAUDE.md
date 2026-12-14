@@ -17,7 +17,7 @@ Everything else (bookmarks, Media Browser, keyword search, the tree UI) is
 built on these.
 
 **Always run with the project venv:** `venv/bin/python ffs-explorer.py`
-(system Python lacks PySide6). `ffs-explorer.py` is ~8k lines; use the
+(system Python lacks PySide6). `ffs-explorer.py` is ~19.5k lines; use the
 section map below instead of reading it whole.
 
 ## Where things are documented — read this first
@@ -26,6 +26,7 @@ section map below instead of reading it whole.
 |---|---|
 | **`ASSUMPTIONS.md`** | **Every fact about the data and every design decision**, with its evidence: the FFS formats and paths, what the zip reader relies on, scan scope, recovery limits, review-feature decisions, rejected ideas and why, Qt/build pitfalls. |
 | `CLAUDE.md` (this file) | Code map and coding rules only. No facts or decision history. |
+| `AGENTS.md` | Shared by every agent (Codex, Grok, Claude): how to use the code graph in `graphify-out/` (`graphify def/callers/importers/tests`) for where-is and who-calls questions. |
 | `WRITING_ARTIFACT_PARSERS.md` | How to write a parser, with examples. |
 | `STAGES.md` | Every stage the app runs (startup, case open, Process Case, parser runs, using the case, closing), each with what it does. Update it when a stage is added, removed or changed. |
 | **Issue log** (ffs-notes repo) | **Open bugs, features, and ideas.** GitHub issues on `KlasScripts/ffs-notes`, plus the `ISSUES.md` inbox there. See "Issue log" below. |

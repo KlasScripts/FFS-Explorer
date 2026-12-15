@@ -849,20 +849,25 @@ def scan_job(zip_path: str, items: list) -> list:
 def scan_all(zip_path: str, zip_candidates: list, local_candidates: list,
              progress_cb=None, cancel_check=None) -> dict:
     """scan_zip_candidates + scan_local_candidates in one pool of
-    METADATA_PROCESSES worker processes; progress_cb(files remaining).
+    METADATA_PROCESSES worker processes, or that stage's share of the
+    stage-host budget while duplicate hashing may still start a pool.
+    progress_cb(files remaining).
     On the threads as before when there are few files or no pool can be
     started. A job whose worker failed is read again on threads here,
     never dropped."""
     total = len(zip_candidates) + len(local_candidates)
     pool = None
-    if METADATA_PROCESSES > 1 and total >= PROCESS_MIN_FILES:
+    workers = _cpu_pool_size(METADATA_PROCESSES)
+    if workers > 1 and total >= PROCESS_MIN_FILES:
         try:
             import multiprocessing as mp
             from concurrent.futures import ProcessPoolExecutor
-            pool = ProcessPoolExecutor(METADATA_PROCESSES, mp_context=mp.get_context('spawn'))
+            pool = ProcessPoolExecutor(workers, mp_context=mp.get_context('spawn'))
         except Exception as exc:
             _log_warning(f'media metadata: no process pool ({exc}); using threads')
             pool = None
+        else:
+            _note_pool_capped(workers, METADATA_PROCESSES)
     if pool is None:
         n_local = len(local_candidates)
         results = scan_zip_candidates(
@@ -886,7 +891,7 @@ def scan_all(zip_path: str, zip_candidates: list, local_candidates: list,
         def top_up():
             for job in it:
                 pending[pool.submit(scan_job, zip_path, job)] = job
-                if len(pending) >= METADATA_PROCESSES * 3:
+                if len(pending) >= workers * 3:
                     break
 
         top_up()
@@ -928,6 +933,19 @@ def scan_all(zip_path: str, zip_candidates: list, local_candidates: list,
                     proc.terminate()
                 except Exception:
                     pass
+
+
+def _cpu_pool_size(want: int) -> int:
+    """Processes this stage may start. The full count outside the
+    stage-host child; its share of the shared budget while duplicate
+    hashing may still start a pool."""
+    import stage_host
+    return stage_host.cpu_pool_size(want)
+
+
+def _note_pool_capped(used: int, asked: int) -> None:
+    import stage_host
+    stage_host.note_pool_capped('media metadata', used, asked)
 
 
 def _log_warning(text: str) -> None:

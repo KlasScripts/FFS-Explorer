@@ -57,7 +57,9 @@ from zip_cd_cache import (CachedZipView, load as _cd_cache_load,
 # Worker counts (Preferences ▸ Performance, worker_counts.py, A-98), set by
 # app_prefs.py's _apply_worker_processes and read when a stage starts.
 # CPU-heavy: the embedded-media sweep and LevelDB indexing. Disk-heavy:
-# duplicate hashing.
+# duplicate hashing. In the stage-host child, a CPU stage running beside
+# duplicate hashing does not also start a full pool of CPU_PROCESSES:
+# stage_host.PoolBudget gives the two one budget of max(CPU, DISK).
 CPU_PROCESSES = max(1, min(8, (os.cpu_count() or 2) - 1))
 DISK_PROCESSES = 4
 
@@ -1001,24 +1003,41 @@ def _build_sweep_jobs(zip_path, ui_metadata, ffs_adapter, delta, unpacked, z,
     return jobs
 
 
+def _cpu_pool_size(want: int) -> int:
+    """Processes the sweep may start. The full count outside the
+    stage-host child; its share of the shared budget while duplicate
+    hashing may still start a pool."""
+    import stage_host
+    return stage_host.cpu_pool_size(want)
+
+
+def _note_pool_capped(what: str, used: int, asked: int) -> None:
+    import stage_host
+    stage_host.note_pool_capped(what, used, asked)
+
+
 def run_sweep_jobs(jobs: list, cancel_check=None):
     """Yield (ui_path, rows | None, kept) as jobs finish, from a pool of
-    CPU_PROCESSES worker processes (see embedded_media_scan.scan_job for
-    why processes, not threads). On cancel, queued jobs are dropped and
-    running ones stopped. Runs the jobs one at a time on this thread if a
-    pool can't be started."""
+    CPU_PROCESSES worker processes, or that stage's share of the stage-host
+    budget while duplicate hashing may still start a pool (see
+    embedded_media_scan.scan_job for why processes, not threads). On cancel,
+    queued jobs are dropped and running ones stopped. Runs the jobs one at
+    a time on this thread if a pool can't be started."""
     import embedded_media_scan as ems
     cancel_check = cancel_check or _never
     pool = None
-    if CPU_PROCESSES > 1 and len(jobs) > 1:
+    workers = _cpu_pool_size(CPU_PROCESSES)
+    if workers > 1 and len(jobs) > 1:
         try:
             import multiprocessing as mp
             from concurrent.futures import ProcessPoolExecutor
-            pool = ProcessPoolExecutor(CPU_PROCESSES, mp_context=mp.get_context('spawn'))
+            pool = ProcessPoolExecutor(workers, mp_context=mp.get_context('spawn'))
         except Exception as exc:
             startup_log.message('WARNING', f'embedded media: no process pool ({exc}); '
                                 'scanning on one thread')
             pool = None
+        else:
+            _note_pool_capped('embedded media', workers, CPU_PROCESSES)
     if pool is None:
         for job in jobs:
             if cancel_check():

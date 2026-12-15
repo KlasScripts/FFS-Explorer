@@ -220,6 +220,7 @@ def find_duplicate_groups(zip_path, candidates, inode_trusted=False,
     if progress_cb:
         progress_cb(0, total)
     if total == 0:
+        _note_disk_pool(False)   # no process pool: a CPU stage may take its full count
         return results
 
     # Hashed on THREAD_WORKERS threads: hashlib and file reads release the
@@ -265,11 +266,22 @@ def find_duplicate_groups(zip_path, candidates, inode_trusted=False,
             progress_cb(done, total)
 
     units_left = [(g, u) for g, units in enumerate(grouped_units) for u in range(len(units))]
-    if processes > 1 and total >= _MIN_FOR_PROCESSES:
-        units_left = _hash_in_processes(zip_path, grouped_units, units_left, processes,
-                                        _record, cancel_check)
+    # The stage-host child caps this beside a CPU stage (stage_host.PoolBudget).
+    # Outside that child the size is the caller's *processes*. Held only
+    # while the pool exists, so a CPU stage that starts after it can use
+    # its full count; cleared here too when this run does not start one.
+    n_proc = _disk_pool_size(processes)
+    if n_proc > 1 and total >= _MIN_FOR_PROCESSES:
+        _note_disk_pool(True)
+        try:
+            units_left = _hash_in_processes(zip_path, grouped_units, units_left, n_proc,
+                                            _record, cancel_check, asked=processes)
+        finally:
+            _note_disk_pool(False)
         if units_left is None:          # cancelled
             return results
+    else:
+        _note_disk_pool(False)
 
     with ThreadPoolExecutor(max_workers=zip_reader.THREAD_WORKERS) as pool:
         futures = [pool.submit(_hash, g, u) for g, u in units_left]
@@ -306,7 +318,26 @@ def _possible_group(group, inode_trusted, results) -> None:
         results[m[0]] = {'md5': f'{POSSIBLE}{size}:{crc}', 'size': size, 'group_size': len(group)}
 
 
-def _hash_in_processes(zip_path, grouped_units, units, processes, record, cancel_check):
+def _disk_pool_size(processes: int) -> int:
+    """Processes duplicate hashing may start. The caller's count outside
+    the stage-host child; its share of the shared budget when a CPU stage
+    may run beside it."""
+    import stage_host
+    return stage_host.disk_pool_size(processes)
+
+
+def _note_disk_pool(using: bool) -> None:
+    import stage_host
+    stage_host.note_disk_pool(using)
+
+
+def _note_pool_capped(used: int, asked: int) -> None:
+    import stage_host
+    stage_host.note_pool_capped('duplicate hashing', used, asked)
+
+
+def _hash_in_processes(zip_path, grouped_units, units, processes, record, cancel_check,
+                       asked=None):
     """Hash the stored main-zip entries among *units* [(g, u)] in worker
     processes, calling record(g, u, digest) for each. Returns the units
     left for the threads (unpacked files, compressed entries, entries whose
@@ -337,12 +368,18 @@ def _hash_in_processes(zip_path, grouped_units, units, processes, record, cancel
             items.append(((g, u), off, zinfo.file_size))
     items.sort(key=lambda x: x[1])              # archive order
     batches = [items[k:k + _PROCESS_BATCH] for k in range(0, len(items), _PROCESS_BATCH)]
+    if asked is None:
+        asked = processes
+    processes = _disk_pool_size(processes)
+    if processes <= 1:
+        return units
     try:
         import multiprocessing as mp
         from concurrent.futures import ProcessPoolExecutor
         pool = ProcessPoolExecutor(processes, mp_context=mp.get_context('spawn'))
     except Exception:
         return units
+    _note_pool_capped(processes, asked)
     recorded = set()
     try:
         futures = [pool.submit(md5_ranges, zip_path, b) for b in batches]

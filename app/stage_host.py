@@ -15,7 +15,10 @@ reports through (progress, discovery, item_done...) come back as messages
 and are called on the caller's thread, and its cancel_check reads a flag the
 caller's own cancel_check sets. Several calls can run at once (duplicates
 and the integrity hash run beside the other stages): each runs on a thread
-of its own in the child.
+of its own in the child. Duplicate hashing, the embedded-media sweep and
+media metadata each used to start their own process pool at the full
+CPU or disk setting; while duplicate hashing may still start a pool they
+share one budget (`PoolBudget`) of max(CPU_PROCESSES, DISK_PROCESSES).
 
 What crosses the pipe is kept in small pieces, since a big pickle or
 unpickle is one call that holds the window's lock for its whole length: the
@@ -33,7 +36,7 @@ raised or the child ended during it (the caller reports it, never runs it
 again in the window's process: whatever ended the child could end the
 window). `process_stages.StageSkipped` is raised again as itself.
 
-Qt-free. Tests: tests/test_stage_host.py.
+Qt-free. Tests: tests/test_stage_host.py, tests/test_pool_budget.py.
 """
 from __future__ import annotations
 
@@ -64,6 +67,140 @@ _NO_CANCEL = frozenset({'discover_archives', '_gzip_archive_types'})
 CHUNK = 5000              # dict items per message, both ways
 READY_TIMEOUT_S = 180.0   # a frozen build on a slow, busy machine can take a while
 POLL_S = 0.1              # how often a waiting call looks at its cancel_check
+
+
+class PoolBudget:
+    """How many worker processes beside-stages may start in this process.
+
+    Preferences set two counts (A-98): CPU for the embedded-media sweep
+    and media metadata, disk for duplicate hashing. Each stage started its
+    own pool of that many processes, so a duplicate run beside either CPU
+    stage started both. The pools stay separate (a cancel still ends only
+    that stage's workers) but their sizes share one budget of
+    max(cpu, disk): while duplicate hashing may still start a pool, a CPU
+    stage starts only its share; once duplicate hashing has decided it
+    will not, or its pool has shut down, a CPU stage starts its full
+    count. A run that does not put those stages beside each other is
+    unchanged. No budget is installed in the window's process, including
+    when the child could not start, so those runs keep today's sizes.
+    """
+
+    def __init__(self, cpu: int, disk: int, share: bool):
+        self.cpu = max(1, int(cpu))
+        self.disk = max(1, int(disk))
+        self.total = max(self.cpu, self.disk)
+        # One process is not a pool (the stages already skip it), and a
+        # budget of one cannot be split.
+        self.share = bool(share) and self.cpu > 1 and self.disk > 1 and self.total >= 2
+        if self.share:
+            self.cpu_share, self.disk_share = _split_shares(self.cpu, self.disk, self.total)
+        else:
+            self.cpu_share, self.disk_share = self.cpu, self.disk
+        self._lock = threading.Lock()
+        # True from the moment sharing is on until duplicate hashing has
+        # decided it will not start a pool, or that pool has shut down.
+        # Set before any stage runs so a CPU stage cannot take the whole
+        # budget in the gap before duplicate hashing's message is handled.
+        self._disk_limits_cpu = self.share
+
+    def cpu_workers(self, want: int) -> int:
+        want = _as_count(want)
+        if want <= 1:
+            return want
+        with self._lock:
+            cap = self.cpu_share if (self.share and self._disk_limits_cpu) else self.cpu
+            return min(want, cap)
+
+    def disk_workers(self, want: int) -> int:
+        want = _as_count(want)
+        if want <= 1 or not self.share:
+            return min(want, self.disk) if want > 1 else want
+        return min(want, self.disk_share)
+
+    def disk_pool(self, using: bool) -> None:
+        """Duplicate hashing is starting a process pool, or it is not
+        (decided not to, or the pool has shut down)."""
+        with self._lock:
+            self._disk_limits_cpu = bool(using) and self.share
+
+
+def _as_count(want: int) -> int:
+    try:
+        return int(want)
+    except (TypeError, ValueError):
+        return 1
+
+
+def _split_shares(cpu: int, disk: int, total: int) -> tuple[int, int]:
+    """(cpu_share, disk_share) summing to *total*, each at least 1 and
+    not above that kind's own preference. Proportional to the two
+    preferences, so a larger CPU setting keeps more of the budget."""
+    cpu_share = int(round(total * cpu / (cpu + disk)))
+    cpu_share = min(cpu, max(1, cpu_share))
+    disk_share = total - cpu_share
+    if disk_share < 1:
+        disk_share = 1
+        cpu_share = total - 1
+    if disk_share > disk:
+        disk_share = disk
+        cpu_share = min(cpu, max(1, total - disk_share))
+    if cpu_share < 1:
+        cpu_share = 1
+        disk_share = total - 1
+    return cpu_share, disk_share
+
+
+def share_pool(dedup: bool, cpu_stage: bool) -> bool:
+    """True when duplicate hashing and a CPU-pool stage (the sweep or
+    media metadata) will both run, so their pools must share a budget.
+    The header scan's pool is not included: it has finished before
+    duplicate hashing starts. LevelDB's pool is not in this child."""
+    return bool(dedup and cpu_stage)
+
+
+_budget: PoolBudget | None = None
+
+
+def install_pool_budget(cpu: int, disk: int, share: bool) -> PoolBudget:
+    """Install the budget for this process. The stage-host child does
+    this from the run's settings; tests install one directly."""
+    global _budget
+    _budget = PoolBudget(cpu, disk, share)
+    return _budget
+
+
+def clear_pool_budget() -> None:
+    global _budget
+    _budget = None
+
+
+def cpu_pool_size(want: int) -> int:
+    """Worker processes a CPU stage may start. *want* when this process
+    has no budget (the window, including when the child could not start)."""
+    budget = _budget
+    return want if budget is None else budget.cpu_workers(want)
+
+
+def disk_pool_size(want: int) -> int:
+    budget = _budget
+    return want if budget is None else budget.disk_workers(want)
+
+
+def note_disk_pool(using: bool) -> None:
+    budget = _budget
+    if budget is not None:
+        budget.disk_pool(using)
+
+
+def note_pool_capped(what: str, used: int, asked: int) -> None:
+    """One log line when a stage started fewer processes than its setting.
+    Counts only: startup_log.message drops the text, and a cap is not a
+    warning. `_relog` keeps this line (the child forwards it)."""
+    if used >= asked:
+        return
+    _relog(logging.INFO,
+           f'{what}: {used} worker processes (the setting is {asked}; '
+           f'duplicate hashing and the CPU stages share one budget)')
 
 
 class HostUnavailable(Exception):
@@ -119,7 +256,9 @@ class StageHost:
     def start(cls, settings: dict | None = None) -> 'StageHost':
         """Start the child; returns at once (its imports run meanwhile).
         Raises HostUnavailable if it cannot be started. *settings*: the
-        worker counts (`cpu`, `disk`) the stages use, from Preferences."""
+        worker counts (`cpu`, `disk`) the stages use, from Preferences,
+        and `share_pool` when duplicate hashing runs beside a CPU stage
+        so those pools share one budget."""
         try:
             import multiprocessing as mp
             ctx = mp.get_context('spawn')
@@ -507,6 +646,8 @@ def _apply_settings(settings: dict) -> None:
     if disk:
         process_stages.DISK_PROCESSES = disk
         zip_reader.THREAD_WORKERS = disk
+    install_pool_budget(process_stages.CPU_PROCESSES, process_stages.DISK_PROCESSES,
+                        bool(settings.get('share_pool')))
 
 
 def _child_main(conn, settings: dict) -> None:
@@ -555,6 +696,11 @@ def _child_main(conn, settings: dict) -> None:
             except Exception:
                 pass
         finally:
+            if fn == 'duplicates':
+                # The pool is already shut down; a CPU stage still to come
+                # (media metadata after a short duplicate run) may use its
+                # full count.
+                note_disk_pool(False)
             flags.pop(cid, None)
 
     try:

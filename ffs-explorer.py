@@ -11395,6 +11395,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.search_results_model.setHorizontalHeaderLabels(["Name", "Hits", "Context", "Offset"])
         self._search_folder_items.clear()
         self._search_file_items.clear()
+        self._sql_hit_files = set()
+        self._stop_sql_file_interpret()
         self._pending_db_hits.clear()
         self.search_status.setText("No search running")
         self.center_tabs.setCurrentIndex(0)
@@ -13463,7 +13465,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             already deleted parent_item. my_gen != self._tree_gen catches
             a full tree reset, but not every item deletion goes through
             that counter (e.g. a tri-state refresh replacing a branch).
-            Same defensive shape as SqlHitInterpretWorker's own
+            Same defensive shape as the search tab's SQL-result rendering
             try/except RuntimeError backstop for the identical stale-C++-
             object failure mode — bail out quietly rather than crash."""
             while state['idx'] < len(children):
@@ -16547,12 +16549,12 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             # which the variable name (`has_stop`) suggests was the
             # original intent.
             _stop(w, method='stop' if hasattr(w, 'stop') else 'quit')
-        # SqlHitInterpretWorker instances (app/keyword_search.py) — kept in
-        # a dict, not a single attribute, since more than one "Interpret as
-        # SQL Record" click can be in flight at once. Each normally finishes
-        # in single-digit-to-tens of milliseconds, well inside the same
-        # 2-second wait() budget every other worker here already gets.
+        # SqlFileInterpretWorker instances (app/keyword_search.py), kept in
+        # a dict since a hit and a database can be interpreted at once. Asked
+        # to stop first: a database's worker checks between hits, so it ends
+        # within the same 2-second wait() budget every other worker gets.
         for w in list(getattr(self, '_sql_interpret_workers', {}).values()):
+            w.requestInterruption()
             _stop(w)
 
     def closeEvent(self, event):

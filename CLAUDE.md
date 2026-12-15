@@ -174,7 +174,8 @@ Which table belongs where and why: `ASSUMPTIONS.md` §13.
 | `startup_log.py` | Bounded startup/error log + crash/stall snapshot (`Tools → Open Log Folder`). Qt-free. |
 | `timestamp_display.py` | `TimestampDisplayMixin`: timestamp-mode banner, `format_ts`, Timestamp Display dialog. |
 | `device_timezone.py` | Best-effort handset/acquisition/system timezone detection. |
-| `keyword_search.py` | Search workers (main archive, nested archives, LevelDB index), `KeywordSearchMixin`, `SqlHitInterpretWorker`. |
+| `keyword_search.py` | Search workers (main archive, nested archives, LevelDB index), `KeywordSearchMixin`, `SqlFileInterpretWorker` (interprets the selected hit or database). |
+| `sql_hit_interpret.py` | Which database record a search hit is in, for one file and many hits in one pass (page map and report lookup once). Qt-free. |
 | `hex_viewer.py` | Hex tab; Record/Attachment toggle and record-source combo. |
 | `media_viewer.py` | Media Browser grid (`MediaFileListModel`/`MediaGridDelegate`), PyAV video decode, `MediaFullViewDialog`, `_load_qimage`, seen-tracking. |
 | `sqlite_viewer.py` | Database tab: live rows, WAL before/after, and recovered versions (WAL history, journal, carved), each labelled with how certain its table is. |

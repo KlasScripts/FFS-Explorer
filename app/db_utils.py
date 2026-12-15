@@ -244,7 +244,7 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
     # the archive (a pure function of that file's own bytes, which never
     # change for a given case), so it belongs here, not caseresults.db —
     # same "rebuildable cache" reasoning as thumbnails/app_intelligence
-    # above. Built lazily (see keyword_search.py's SqlHitInterpretWorker)
+    # above. Built lazily (see sql_hit_interpret.py)
     # the first time an examiner interprets a Keyword Search hit inside
     # that file, then reused for every later hit in the same file, this
     # session or any future one — the whole point of persisting it here

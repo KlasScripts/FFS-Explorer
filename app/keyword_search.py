@@ -109,6 +109,23 @@ from PySide6.QtCore import Qt, QThread, Signal, QTimer
 _REPORT_JUMP_ROLE = Qt.ItemDataRole.UserRole + 10
 
 
+def _sql_result_summary(result: dict) -> str:
+    """One line for a search hit's own row once it is interpreted; the
+    detail is in the child rows under it."""
+    kind = result.get('kind')
+    if kind == 'report':
+        return f"In report: {result.get('report_name')}"
+    if kind == 'live':
+        return f"Row: {result.get('table')} #{result.get('rowid')} (no report)"
+    if kind == 'wal_row':
+        return f"WAL row: {result.get('table')} #{result.get('rowid')}"
+    if kind == 'unresolved':
+        return "Not a table row"
+    if kind == 'not_sqlite':
+        return "Not a SQLite database"
+    return "Could not interpret"
+
+
 # ── Shared zip-entry scanner ─────────────────────────────────────────────────
 
 def _build_zip_entries(zip_path: str, stop,
@@ -674,382 +691,83 @@ class SqlHitDiscoveryWorker(QThread):
             return None
 
 
-class BulkSqlInterpretProgressDialog(QDialog):
-    """Modal progress dialog for bulk "Interpret as SQL Record" — same
-    visual convention as SearchProgressDialog above (label + QProgressBar
-    + Cancel), not QProgressDialog, for consistency with this file's own
-    existing dialog style. Cancelling stops queuing further hits — an
-    already-running SqlHitInterpretWorker isn't interrupted mid-flight
-    (that worker has no cancellation support today), it's just the last
-    one started."""
+# ── SqlFileInterpretWorker ────────────────────────────────────────────────────
 
-    cancelled = Signal()
+class SqlFileInterpretWorker(QThread):
+    """Which database record each of a set of keyword-search hits is in, for
+    ONE file: the hit's own file, read once (sql_hit_interpret.py does the
+    work, Qt-free). Started when the examiner selects a hit, or a whole
+    database, in the results tree; never for every hit after a search.
 
-    def __init__(self, total: int, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Interpreting SQL/WAL Hits")
-        self.setModal(True)
-        self.setMinimumWidth(420)
-        layout = QVBoxLayout(self)
-        layout.setSpacing(8)
-        self._label = QLabel(f"Interpreting hit 1 of {total:,}…" if total else "")
-        layout.addWidget(self._label)
-        self._bar = QProgressBar()
-        self._bar.setRange(0, total)
-        layout.addWidget(self._bar)
-        btn_row = QHBoxLayout()
-        btn_row.addStretch()
-        self._cancel_btn = QPushButton("Cancel")
-        self._cancel_btn.clicked.connect(self.cancelled.emit)
-        btn_row.addWidget(self._cancel_btn)
-        layout.addLayout(btn_row)
-
-    def update_progress(self, done: int, total: int):
-        self._bar.setValue(done)
-        if done < total:
-            self._label.setText(f"Interpreting hit {done + 1:,} of {total:,}…")
-        else:
-            self._label.setText("Finishing…")
-
-    def mark_finished(self, total: int):
-        self._bar.setValue(total)
-        self._label.setText(
-            f"Done — interpreted {total:,} hit{'s' if total != 1 else ''}.")
-        self._cancel_btn.setText("Close")
-
-
-# ── SqlHitInterpretWorker ─────────────────────────────────────────────────────
-
-class SqlHitInterpretWorker(QThread):
-    """Background computation for "Interpret as SQL Record" — a Keyword
-    Search hit's file may be a SQLite database, in which case the hit's
-    own byte offset can be attributed to a specific table/rowid (and,
-    best-effort, column) via sqlite_carve.locate_offset, then further
-    resolved to either an existing artifact report's own row (the
-    common, most useful case) or a live-but-unsupported row shown with
-    its real PRAGMA table_info column names. See CLAUDE.md's
-    `locate_offset` Conventions entry for the byte-level mechanism this
-    builds on, and TODO.md item 1 for the feature this implements.
-
-    Never touches any GUI object — reads its own archive bytes fresh
-    (same "workers own their own reader, never share the GUI's cached
-    zip handle" convention KeywordSearchWorker/NestedArchiveSearchWorker
-    already establish in this file) and opens caseresults.db via its own
-    short-lived connection. Emits exactly one `finished(dict)` — never
-    raises, any failure surfaces as a `{'kind': 'error', ...}` result
-    rather than crashing the worker silently.
+    Results go out in batches (`results`, a list of (offset, result)) about
+    five times a second, so a database with thousands of hits fills in
+    steadily without flooding the window. Stops between hits when
+    interrupted (selecting another row). Never touches a GUI object and
+    owns its own archive reader.
     """
 
-    finished = Signal(dict)
+    results  = Signal(list)          # [(offset, result dict), ...]
+    finished = Signal(int, bool)     # hits done, stopped early
 
-    def __init__(self, zip_path: str, case_dir: str, offset: int,
+    def __init__(self, zip_path: str, case_dir: str, offsets: list,
                  physical: str | None, stored_path: str | None, entry_path: str | None,
-                 hit_ui_path: str, guid_to_bundle: dict, adapter, zip_names,
+                 hit_ui_path: str | None, guid_to_bundle: dict, adapter, zip_names,
                  platform: str, parent=None):
         super().__init__(parent)
-        self.zip_path       = zip_path
-        self.case_dir       = case_dir
-        self.offset         = offset
-        self.physical       = physical
-        self.stored_path    = stored_path
-        self.entry_path     = entry_path
-        self.hit_ui_path    = hit_ui_path
+        self.zip_path    = zip_path
+        self.case_dir    = case_dir
+        self.offsets     = list(offsets)
+        self.physical    = physical
+        self.stored_path = stored_path
+        self.entry_path  = entry_path
+        self.hit_ui_path = hit_ui_path
         self.guid_to_bundle = guid_to_bundle
-        self.adapter        = adapter
-        self.zip_names      = zip_names
-        self.platform       = platform
+        self.adapter     = adapter
+        self.zip_names   = zip_names
+        self.platform    = platform
 
-    def _read_raw_bytes(self, physical_override: str | None = None) -> bytes | None:
-        """Read this hit's own file, or — when *physical_override* is
-        given — an arbitrary OTHER main-archive path (used to read the
-        sibling BASE `.db` file's bytes for a WAL hit, see run()'s own
-        WAL branch below; a WAL sidecar's own schema-less content means
-        the base file has to be read too, and that's always a plain
-        main-archive path, never inside a nested archive — the same
-        scoping `_interpret_search_hit_as_sql`'s own `hit_ui_path`
-        derivation already applies)."""
-        if physical_override is not None:
-            physical = physical_override
-        elif self.stored_path and self.entry_path:
+    def _read(self, physical: str | None = None) -> bytes | None:
+        """This hit file's bytes, or another main-archive file's (*physical*:
+        the base database of a WAL hit, always in the main archive)."""
+        if physical is None and self.stored_path and self.entry_path:
             return read_nested_entry(self.stored_path, self.entry_path)
-        else:
-            physical = self.physical
+        physical = physical or self.physical
         if not physical:
             return None
         try:
-            # No raw-zipfile fallback on the main archive here either
-            # (see SqlHitDiscoveryWorker.run()'s own comment for the
-            # full reasoning) — a search hit can only exist once the
-            # case has fully loaded, and .zcd creation is the very first
-            # step of that load, so it's already guaranteed present by
-            # the time any hit could be interpreted at all. `infos is
-            # None` (case_dir unset, e.g. no case folder at all) falls
-            # through to the existing `except Exception: return None`
-            # below via CachedZipView(None) failing its own getinfo,
-            # same honest "couldn't read it" outcome as every other
-            # failure this method already handles this way.
             infos = _zcd_load(self.zip_path, self.case_dir) if self.case_dir else None
             zf = CachedZipView(self.zip_path, infos)
-            zinfo = zf.getinfo(physical)
-            entry = ZipEntry(self.zip_path, physical, zinfo)
-            return entry.read()
+            return ZipEntry(self.zip_path, physical, zf.getinfo(physical)).read()
         except Exception:
             return None
 
-    def _find_report_match(self, table: str, rowid: int) -> dict | None:
-        """First loaded parser whose SQL-backed record_source declares
-        *table* against the SAME file this hit is in, whose report
-        already has a row citing *rowid* — or None. Deliberately only
-        matches a FIXED `table` entry (never a per-row `table_field`
-        one — there's no live row here to read that field from), and
-        stops at the first match rather than trying to rank several —
-        a documented, narrow v1 scope, not an oversight."""
-        from artifact_runner import list_artifacts, resolve_module_file_ui_path
-        from artifact_db import list_completed_artifacts
-
-        try:
-            with closing(_open_results_db(self.case_dir)) as case_conn:
-                completed = set(list_completed_artifacts(case_conn))
-                for script_name, mod in list_artifacts(self.platform):
-                    if script_name not in completed:
-                        continue
-                    raw_rs = getattr(mod, 'record_source', None)
-                    if not raw_rs:
-                        continue
-                    entries = raw_rs if isinstance(raw_rs, list) else [raw_rs]
-                    for entry in entries:
-                        if 'table' not in entry or entry.get('table') != table:
-                            continue
-                        file_key = entry.get('file_key')
-                        if not file_key:
-                            continue
-                        try:
-                            ui_path = resolve_module_file_ui_path(
-                                mod, file_key, self.guid_to_bundle,
-                                adapter=self.adapter, zip_names=self.zip_names)
-                        except Exception:
-                            continue
-                        if ui_path != self.hit_ui_path:
-                            continue
-                        rowid_fields = entry.get('rowid_fields') or []
-                        if not rowid_fields:
-                            continue
-                        table_name = f"artifact_{script_name}"
-                        for field in rowid_fields:
-                            try:
-                                # rowid AS "_report_rowid" -- the SAME
-                                # implicit SQLite rowid ArtifactTableModel's
-                                # own DB mode keys its rows by (see
-                                # _art_show_report's `SELECT rowid FROM
-                                # ... ORDER BY rowid`), captured here so a
-                                # caller can jump the Artifact Viewer
-                                # straight to this exact row instead of
-                                # only naming the report (see
-                                # ArtifactViewerMixin._art_jump_to_report_row).
-                                # Selected as its own aliased column, not
-                                # mixed into `row` below, so it never shows
-                                # up as a spurious extra field in the
-                                # rendered result.
-                                cursor = case_conn.execute(
-                                    f'SELECT rowid AS "_report_rowid", * FROM "{table_name}" '
-                                    f'WHERE "{field}" = ?', (str(rowid),))
-                                row = cursor.fetchone()
-                            except Exception:
-                                row = None
-                            if row is not None:
-                                cols = [d[0] for d in cursor.description]
-                                row_dict = dict(zip(cols, row))
-                                report_rowid = row_dict.pop('_report_rowid')
-                                report_name = getattr(mod, 'name', script_name)
-                                return {
-                                    'kind':          'report',
-                                    'script_name':   script_name,
-                                    'report_name':   report_name,
-                                    'row':           row_dict,
-                                    'report_rowid':  report_rowid,
-                                }
-        except Exception:
-            pass
-        return None
-
-    def _get_page_map(self, raw: bytes, ui_path: str | None = None):
-        """The page-ownership map locate_offset/identify_structure both
-        consult (see sqlite_carve.build_page_map's own docstring) —
-        loaded from casecache.db's `evidence_page_map` table when a
-        previous interpretation (this session or any earlier one, same
-        case) already built it for this exact file, built and saved
-        fresh on a miss. *ui_path* defaults to `self.hit_ui_path` (the
-        hit's own file); a WAL hit passes the SIBLING BASE file's own
-        ui_path instead, so its page map is cached/shared under the
-        base file's own identity -- the natural key, and one a later
-        ordinary (non-WAL) hit in that same base file benefits from too.
-        Skipped entirely when no ui_path applies at all (a nested-archive
-        hit — see _interpret_search_hit_as_sql's own comment on why a
-        nested entry has no ui_path in the main archive's own space to
-        key a cache entry by); build_page_map still runs, just without
-        persistence, identical to every file's very first interpretation."""
-        import sqlite_carve
-        key = ui_path if ui_path is not None else self.hit_ui_path
-        if not key or not self.case_dir:
-            return sqlite_carve.build_page_map(raw)
-        try:
-            with closing(_open_cache_db(self.case_dir)) as cache_conn:
-                cached = load_evidence_page_map(cache_conn, key)
-                if cached is not None:
-                    return cached
-                page_map = sqlite_carve.build_page_map(raw)
-                if page_map is not None:
-                    save_evidence_page_map(cache_conn, key, page_map)
-                return page_map
-        except Exception:
-            # Caching is a pure optimization -- any failure here (a
-            # locked/corrupt casecache.db, an unexpected exception) must
-            # never block the interpretation itself, only its speed.
-            return sqlite_carve.build_page_map(raw)
-
-    def _run_wal(self, wal_raw: bytes):
-        """WAL-file counterpart of run()'s own base-file path — see
-        sqlite_carve.locate_wal_offset/identify_wal_structure's own
-        docstrings and CLAUDE.md's Conventions entry for why a WAL hit
-        needs the sibling BASE file's own schema/page map rather than
-        being self-sufficient the way a base-file hit is. Deliberately
-        does NOT attempt _find_report_match for a WAL-sourced row (see
-        TODO.md) — cross-referencing a row that may be historical or
-        genuinely deleted against a report built from a LIVE query is a
-        materially different, riskier claim than the base-file "live row
-        covered by this report" case, so a WAL hit always reports as its
-        own `wal_row` kind, never silently folded into `report`/`live`."""
-        import struct
-        import sqlite_carve
-
-        # Scoped to main-archive WAL hits only, matching hit_ui_path's
-        # own scoping in _interpret_search_hit_as_sql -- a nested-archive
-        # entry has no ui_path in the main archive's own space to derive
-        # a sibling base file's identity from.
-        if self.stored_path or not self.physical or not self.physical.endswith('-wal'):
-            self.finished.emit({'kind': 'not_sqlite'})
-            return
-
-        base_physical = self.physical[:-len('-wal')]
-        base_raw = self._read_raw_bytes(physical_override=base_physical)
-        if base_raw is None or base_raw[:16] != b'SQLite format 3\x00':
-            self.finished.emit({'kind': 'error',
-                                'message': "Could not read this WAL file's sibling base database"})
-            return
-
-        try:
-            wal_page_size = struct.unpack('>I', wal_raw[8:12])[0]
-        except Exception:
-            self.finished.emit({'kind': 'error', 'message': 'Malformed WAL header'})
-            return
-
-        try:
-            base_header = sqlite_carve.parse_db_header(base_raw)
-        except Exception:
-            base_header = {}
-        reserved_bytes = base_header.get('reserved_bytes', 0)
-
-        base_ui_path = (self.hit_ui_path[:-len('-wal')]
-                       if self.hit_ui_path and self.hit_ui_path.endswith('-wal') else None)
-        base_page_map = self._get_page_map(base_raw, ui_path=base_ui_path)
-        if base_page_map is None:
-            self.finished.emit({'kind': 'error',
-                                'message': "Could not read the base database's schema"})
-            return
-
-        # Reuses sqlite_carve's own shared _readonly_connection (added
-        # 2026-09-25) instead of this function's former hand-rolled
-        # write-a-temp-file/connect/remove block -- the identical pattern
-        # that helper replaced at six call sites inside sqlite_carve.py
-        # itself, for the identical reason: base_raw here is, BY
-        # DEFINITION, a WAL-mode-flagged database (that's what having a
-        # real -wal sidecar to interpret at all means), so this was
-        # writing a full copy of it to disk on every single "Interpret as
-        # SQL Record" click on a WAL hit -- see that helper's own
-        # docstring for the real AV-interception/disk-I/O reasoning, and
-        # its own real WAL-mode fix (deserialize() alone silently fails
-        # on a WAL-mode header) which applies here for exactly the same
-        # reason it does inside sqlite_carve.py.
-        try:
-            with sqlite_carve._readonly_connection(base_raw) as base_conn:
-                loc = sqlite_carve.locate_wal_offset(
-                    wal_raw, self.offset, wal_page_size, base_page_map, base_conn,
-                    reserved_bytes=reserved_bytes)
-                if loc is None:
-                    structure = sqlite_carve.identify_wal_structure(
-                        wal_raw, self.offset, wal_page_size, base_page_map, base_conn=base_conn)
-                    self.finished.emit({'kind': 'unresolved', 'structure': structure})
-                    return
-
-                self.finished.emit({
-                    'kind':             'wal_row',
-                    'table':            loc['table'],
-                    'rowid':            loc['rowid'],
-                    'row':              loc.get('row_values') or {},
-                    'column_name':      loc.get('column_name'),
-                    'wal_frame_index':  loc.get('wal_frame_index'),
-                })
-        except Exception:
-            self.finished.emit({'kind': 'error',
-                                'message': "Could not open this WAL file's sibling base database"})
-
     def run(self):
-        raw = self._read_raw_bytes()
-        if raw is None:
-            self.finished.emit({'kind': 'error', 'message': 'Could not read this file'})
-            return
-        # A WAL sidecar's own magic bytes are NOT "SQLite format 3\x00" —
-        # checked first, as its own real case, rather than falling
-        # through to the generic not_sqlite negative below (see _run_wal
-        # and CLAUDE.md's Conventions entry for why this needed its own
-        # separate handling: no schema of its own to resolve against).
-        if raw[:4] in (b'\x37\x7f\x06\x82', b'\x37\x7f\x06\x83'):
-            self._run_wal(raw)
-            return
-        if raw[:16] != b'SQLite format 3\x00':
-            self.finished.emit({'kind': 'not_sqlite'})
-            return
+        import sql_hit_interpret
+        is_wal = bool(not self.stored_path and self.physical and self.physical.endswith('-wal'))
+        base = self.physical[:-len('-wal')] if is_wal else None
+        report_index = None
+        if not is_wal:
+            report_index = sql_hit_interpret.ReportIndex(
+                self.case_dir, self.hit_ui_path, self.platform,
+                self.guid_to_bundle, self.adapter, self.zip_names)
+        pending, last = [], [time.monotonic()]
 
-        import sqlite_carve
-        page_map = self._get_page_map(raw)
-        loc = sqlite_carve.locate_offset(raw, self.offset, page_map=page_map)
-        if loc is None:
-            # Not a live table row -- but that doesn't mean "somewhere in
-            # the db" is the best this can say. identify_structure names
-            # the actual on-disk structure (an index, the schema table
-            # itself, the freelist, the file header, ...) whenever it can
-            # tell — see its own docstring and CLAUDE.md's Conventions
-            # entry for the real ServiceLogin/urls_url_index case this
-            # was built to stop flattening into a generic negative.
-            structure = sqlite_carve.identify_structure(raw, self.offset, page_map=page_map)
-            self.finished.emit({'kind': 'unresolved', 'structure': structure})
-            return
+        def on_result(offset, result):
+            pending.append((offset, result))
+            if time.monotonic() - last[0] >= 0.2:
+                self.results.emit(list(pending))
+                pending.clear()
+                last[0] = time.monotonic()
 
-        table, rowid = loc['table'], loc['rowid']
-
-        report_match = self._find_report_match(table, rowid)
-        if report_match is not None:
-            self.finished.emit(report_match)
-            return
-
-        live = sqlite_carve.read_live_row(raw, table, rowid)
-        if live is None:
-            # locate_offset already confirmed this rowid is live -- a
-            # failure here means something narrower went wrong (e.g. a
-            # column value sqlite3 itself can't decode), not that the
-            # row doesn't exist -- report it honestly as such rather
-            # than silently falling back to "unresolved".
-            self.finished.emit({'kind': 'error', 'message':
-                                f'Found live row {table}.rowid={rowid} but could not read its values'})
-            return
-        columns, values = live
-        self.finished.emit({
-            'kind':         'live',
-            'table':        table,
-            'rowid':        rowid,
-            'row':          dict(zip(columns, values)),
-            'column_name':  loc.get('column_name'),
-        })
+        out = sql_hit_interpret.interpret_offsets(
+            self._read(), self.offsets,
+            read_base=(lambda: self._read(base)) if base else None,
+            hit_ui_path=self.hit_ui_path, is_wal_path=is_wal, case_dir=self.case_dir,
+            report_index=report_index, cancel=self.isInterruptionRequested,
+            on_result=on_result)
+        if pending:
+            self.results.emit(list(pending))
+        self.finished.emit(len(out), len(out) < len(self.offsets))
 
 
 # ── DbSearchLoader ────────────────────────────────────────────────────────────
@@ -1327,7 +1045,7 @@ class KeywordSearchMixin:
         self.search_results_model.setHorizontalHeaderLabels(
             ["Name", "Hits", "Context", "Offset"])
         # Bumped every time the results model is cleared (a new search, a
-        # recent-search reload, ...) -- guards SqlHitInterpretWorker's
+        # recent-search reload, ...) -- guards SqlFileInterpretWorker's
         # completion handler against mutating a QStandardItem whose
         # underlying C++ object the model has since destroyed (a real
         # PySide6 crash risk, not just a cosmetic stale-update concern),
@@ -1335,6 +1053,8 @@ class KeywordSearchMixin:
         # started against is gone.
         self._search_generation = 0
         self._sql_interpret_workers = {}  # keep QThread refs alive while running
+        self._sql_file_worker = None      # the database being interpreted on selection
+        self._sql_hit_files: set = set()  # hit files that are SQLite/WAL (header bytes)
         self.search_results_view = QTreeView()
         self.search_results_view.setModel(self.search_results_model)
         self.search_results_view.setEditTriggers(QTreeView.EditTrigger.NoEditTriggers)
@@ -1658,6 +1378,8 @@ class KeywordSearchMixin:
         stored_path = item.data(_STORED_PATH_ROLE)
         entry_path  = item.data(_ENTRY_PATH_ROLE)
 
+        self._interpret_selected_search_row(item)
+
         keyword = self.search_field.text().strip()
         if stored_path and entry_path and offset is not None:
             self.status_bar.showMessage(f'{path}  —  offset: {offset:,}')
@@ -1858,69 +1580,104 @@ class KeywordSearchMixin:
         elif leveldb_action is not None and chosen == leveldb_action:
             self._show_leveldb_hit_in_browser(item)
 
-    def _interpret_search_hit_as_sql(self, item: QStandardItem, on_done=None):
-        """Kick off a background SqlHitInterpretWorker for the hit *item*
-        (lazy -- only ever runs for a hit the examiner explicitly asked
-        about, never eagerly for every hit) and show a "Computing…"
-        placeholder child under it until the result is ready — the
-        explicit usability requirement behind this feature (never a
-        silently-frozen wait): see CLAUDE.md's `locate_offset` Conventions
-        entry and TODO.md item 1.
+    # ── "Which record is this hit in?" ───────────────────────────────────────
+    # Runs only for what the examiner selects: one hit, or one database
+    # (all its hits, in one pass over the file). Never for every hit after a
+    # search. Work is in sql_hit_interpret.py; SqlFileInterpretWorker runs it.
 
-        *on_done*, if given, is called once this hit's own interpretation
-        is fully processed — used ONLY by the bulk runner
-        (_advance_bulk_sql_interpret) to know when to move on to the next
-        queued hit; the ordinary right-click path never passes it. Called
-        on every exit path, including the early-return below, so a
-        malformed hit item can never silently stall the bulk queue."""
-        _PATH_ROLE        = Qt.ItemDataRole.UserRole
-        _OFFSET_ROLE      = Qt.ItemDataRole.UserRole + 1
-        _PHYS_ROLE        = Qt.ItemDataRole.UserRole + 2
-        _STORED_PATH_ROLE = Qt.ItemDataRole.UserRole + 3
-        _ENTRY_PATH_ROLE  = Qt.ItemDataRole.UserRole + 4
+    _SQL_STATE_ROLE = Qt.ItemDataRole.UserRole + 9   # 'running' / 'done' on a hit item
 
-        offset      = item.data(_OFFSET_ROLE)
-        physical    = item.data(_PHYS_ROLE)
-        stored_path = item.data(_STORED_PATH_ROLE)
-        entry_path  = item.data(_ENTRY_PATH_ROLE)
-        if offset is None or not self._case_dir:
-            if on_done is not None:
-                on_done()
+    def _interpret_search_hit_as_sql(self, item: QStandardItem, force: bool = True):
+        """Interpret one hit (right-click "Interpret as SQL Record", or
+        selecting a hit in a database). *force* re-runs a hit already done."""
+        file_item = item.parent()
+        if file_item is None or item.data(Qt.ItemDataRole.UserRole + 1) is None:
             return
-        # NOT item.data(_PATH_ROLE) -- that's the DISPLAY path, which for
-        # an iOS third-party app has its GUID segment substituted with the
-        # bundle id (_display_path, for readability). record_source's own
-        # resolve_module_file_ui_path always resolves to a ui_path with
-        # the RAW GUID still in it (adapters/ffs.py's resolve()/
-        # strip_display_prefix() never do that substitution -- only
-        # _display_path does, a separate, later step) -- comparing the
-        # display path against it would silently never match any iOS
-        # app's report. _strip_archive_prefix on the RAW physical/archive
-        # path (no GUID substitution applied to it at all) gives the
-        # right ui_path space instead. Only meaningful for a main-archive
-        # hit -- a nested-archive hit's entry_path lives inside an
-        # extracted sidecar file, not the main archive's own ui_path
-        # space, so it correctly never matches any record_source entry.
+        if not force and item.data(self._SQL_STATE_ROLE):
+            return
+        self._start_sql_interpret(file_item, [item], file_level=False)
+
+    def _interpret_search_file_as_sql(self, file_item: QStandardItem):
+        """Interpret every hit in one database not yet done (selecting the
+        file row). Selecting another row stops it."""
+        hits = [file_item.child(r, 0) for r in range(file_item.rowCount())]
+        hits = [h for h in hits if h is not None
+                and h.data(Qt.ItemDataRole.UserRole + 1) is not None
+                and not h.data(self._SQL_STATE_ROLE)]
+        if hits:
+            self._start_sql_interpret(file_item, hits, file_level=True)
+
+    def _stop_sql_file_interpret(self):
+        worker = getattr(self, '_sql_file_worker', None)
+        if worker is not None and worker.isRunning():
+            worker.requestInterruption()
+
+    def _start_sql_interpret(self, file_item: QStandardItem, hits: list, file_level: bool):
+        if not self._case_dir:
+            return
+        physical    = file_item.data(Qt.ItemDataRole.UserRole + 2)
+        stored_path = file_item.data(Qt.ItemDataRole.UserRole + 3)
+        entry_path  = file_item.data(Qt.ItemDataRole.UserRole + 4)
+        # The RAW archive path with the GUID still in it (record_source
+        # resolves to that space), never the display path with the bundle
+        # id substituted. A nested-archive hit has no main-archive ui_path.
         hit_ui_path = self._strip_archive_prefix(physical) if physical and not stored_path else None
-
-        # Replace any previous interpretation (re-invoked on the same hit)
-        # rather than stacking a second result underneath it.
-        item.removeRows(0, item.rowCount())
-        placeholder = QStandardItem("⏳  Computing…")
-        placeholder.setEditable(False)
-        item.appendRow([placeholder, QStandardItem(''), QStandardItem(''), QStandardItem('')])
-        self.search_results_view.expand(item.index())
-
+        by_offset: dict = {}
+        for hit in hits:
+            hit.removeRows(0, hit.rowCount())
+            placeholder = QStandardItem("⏳  Computing…")
+            placeholder.setEditable(False)
+            hit.appendRow([placeholder, QStandardItem(''), QStandardItem(''), QStandardItem('')])
+            hit.setData('running', self._SQL_STATE_ROLE)
+            by_offset.setdefault(hit.data(Qt.ItemDataRole.UserRole + 1), []).append(hit)
+        if not file_level:
+            self.search_results_view.expand(hits[0].index())
         platform = 'android' if self._is_android_archive() else 'ios'
         generation = self._search_generation
-        worker = SqlHitInterpretWorker(
-            self.zip_path, self._case_dir, offset, physical, stored_path, entry_path,
+        worker = SqlFileInterpretWorker(
+            self.zip_path, self._case_dir, list(by_offset), physical, stored_path, entry_path,
             hit_ui_path, self.guid_to_bundle, self._adapter, self.zip_names, platform)
-        worker.finished.connect(
-            lambda result, it=item, gen=generation, w=worker:
-                self._on_sql_hit_interpreted(it, gen, result, w))
-        if on_done is not None:
-            worker.finished.connect(lambda *_args: on_done())
+        name = (physical or entry_path or '').rsplit('/', 1)[-1]
+        total = len(by_offset)
+        progress = {'done': 0}
+
+        def on_results(batch, gen=generation):
+            if gen != self._search_generation:
+                return
+            for offset, result in batch:
+                for hit in by_offset.get(offset, ()):
+                    self._render_sql_result(hit, result)
+            progress['done'] += len(batch)
+            if file_level:
+                self.status_bar.showMessage(
+                    f"Interpreting hits in {name}: {progress['done']:,} of {total:,} "
+                    f"(select another row to stop)")
+
+        def on_finished(done, stopped, gen=generation, w=worker):
+            self._sql_interpret_workers.pop(id(w), None)
+            if gen != self._search_generation:
+                return
+            if stopped:
+                # Hits not reached go back to "not interpreted", never left
+                # showing "Computing…" as if they were still running.
+                for hits_at in by_offset.values():
+                    for hit in hits_at:
+                        if hit.data(self._SQL_STATE_ROLE) == 'running':
+                            try:
+                                hit.removeRows(0, hit.rowCount())
+                                hit.setData(None, self._SQL_STATE_ROLE)
+                            except RuntimeError:
+                                pass
+            if file_level:
+                self.status_bar.showMessage(
+                    f"{name}: {done:,} of {total:,} hits interpreted"
+                    + (" (stopped)" if stopped else ""))
+
+        worker.results.connect(on_results)
+        worker.finished.connect(on_finished)
+        if file_level:
+            self._stop_sql_file_interpret()
+            self._sql_file_worker = worker
         self._sql_interpret_workers[id(worker)] = worker
         worker.start()
 
@@ -1994,16 +1751,10 @@ class KeywordSearchMixin:
         return [("Result", "Not attributable to any current database "
                            "structure (may be unallocated space)")]
 
-    def _on_sql_hit_interpreted(self, item: QStandardItem, generation: int,
-                                result: dict, worker: 'SqlHitInterpretWorker'):
-        self._sql_interpret_workers.pop(id(worker), None)
-        if generation != self._search_generation:
-            # A new search (or a recent-search reload) cleared the tree
-            # while this was running -- `item` may already be a dangling
-            # reference to a QStandardItem the model has destroyed
-            # (clear() releases the whole hierarchy), so nothing about it
-            # is safe to touch, not even a row-count check.
-            return
+    def _render_sql_result(self, item: QStandardItem, result: dict):
+        """Show one hit's interpretation as child rows under it, and a short
+        summary on the hit row itself, so a database's hits can be read
+        without expanding each one."""
         try:
             item.removeRows(0, item.rowCount())
         except RuntimeError:
@@ -2053,7 +1804,7 @@ class KeywordSearchMixin:
         # A 'report' result names the report and shows its row's values
         # inline, but doesn't yet select that exact row in the Artifact
         # Viewer's own Report table -- this child row is the jump. Only
-        # possible when _find_report_match actually resolved a real
+        # possible when ReportIndex actually resolved a real
         # underlying rowid (report_rowid); every current caller of that
         # method does, so this is unconditional on kind=='report' rather
         # than a defensive .get() check masking a real gap.
@@ -2064,8 +1815,8 @@ class KeywordSearchMixin:
                 (result['script_name'], result['report_rowid']), _REPORT_JUMP_ROLE)
             item.appendRow([jump_item, QStandardItem(''), QStandardItem(''), QStandardItem('')])
 
-        self.search_results_view.expand(item.index())
-        self.search_results_view.resizeColumnToContents(0)
+        item.setData('done', self._SQL_STATE_ROLE)
+        item.setText(_sql_result_summary(result))
 
     # ── Bulk SQL/WAL hit discovery + interpretation ─────────────────────────
 
@@ -2105,59 +1856,42 @@ class KeywordSearchMixin:
         self._sql_discovery_worker.start()
 
     def _on_sql_discovery_done(self, results: dict):
-        qualifying_keys = {k for k, v in results.items() if v}
-        if not qualifying_keys:
-            return
-        items = []
-        for key in qualifying_keys:
+        """Mark the hit files that are SQLite databases or WALs (by their
+        header bytes). Nothing is interpreted here: selecting one of these
+        files, or a hit in it, shows which record each hit is in."""
+        self._sql_hit_files = {k for k, v in results.items() if v}
+        note = "SQLite database: select it, or a hit, to see which record each hit is in"
+        for key in self._sql_hit_files:
             file_item = self._search_file_items.get(key)
             if file_item is None:
                 continue
-            for row in range(file_item.rowCount()):
-                items.append(file_item.child(row, 0))
-        if not items:
-            return
-        total_hits = sum(fi.rowCount() for fi in self._search_file_items.values())
-        ans = QMessageBox.question(
-            self, "Interpret SQL/WAL Hits?",
-            f"{len(items):,} of these {total_hits:,} hits are inside SQLite/"
-            f"WAL files (checked by real header bytes, not just file "
-            f"extension). Interpret them all now?\n\n"
-            "This runs the same background \"Interpret as SQL Record\" "
-            "step already available per hit via right-click — just "
-            "sequentially, for all of them.\n\n"
-            "Note: a header-byte check is a classification heuristic, not "
-            "an integrity guarantee — a deliberately altered file header "
-            "could make a real SQLite/WAL file not count toward this "
-            "number.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if ans != QMessageBox.StandardButton.Yes:
-            return
-        self._start_bulk_sql_interpret(items)
+            file_item.setToolTip(note)
+            parent = file_item.parent() or self.search_results_model.invisibleRootItem()
+            context = parent.child(file_item.row(), 2)
+            if context is not None and not context.text():
+                context.setText("SQLite: select to see the records")
+        if self._sql_hit_files:
+            self.status_bar.showMessage(
+                f"{len(self._sql_hit_files):,} hit file(s) are SQLite databases: "
+                f"select one, or a hit in it, to see which record each hit is in")
 
-    def _start_bulk_sql_interpret(self, items: list[QStandardItem]):
-        self._bulk_sql_items = items
-        self._bulk_sql_index = 0
-        self._bulk_sql_cancelled = False
-        self._bulk_sql_progress = BulkSqlInterpretProgressDialog(len(items), parent=self)
-        self._bulk_sql_progress.cancelled.connect(self._on_bulk_sql_cancel)
-        self._bulk_sql_progress.show()
-        self._advance_bulk_sql_interpret()
-
-    def _on_bulk_sql_cancel(self):
-        self._bulk_sql_cancelled = True
-
-    def _advance_bulk_sql_interpret(self):
-        total = len(self._bulk_sql_items)
-        if self._bulk_sql_cancelled or self._bulk_sql_index >= total:
-            self._bulk_sql_progress.mark_finished(self._bulk_sql_index)
+    def _interpret_selected_search_row(self, item: QStandardItem):
+        """Selecting a row in a SQLite hit file interprets it: a hit on its
+        own, or a database row (all its hits). Selecting anything else stops
+        a database that is still being interpreted."""
+        sql_files = getattr(self, '_sql_hit_files', set())
+        key = item.data(Qt.ItemDataRole.UserRole + 2)
+        is_hit = item.data(Qt.ItemDataRole.UserRole + 1) is not None
+        running = getattr(self, '_sql_file_worker', None)
+        if running is not None and running.isRunning() and not (
+                not is_hit and self._search_file_items.get(key) is item):
+            self._stop_sql_file_interpret()
+        if key not in sql_files or item.data(Qt.ItemDataRole.UserRole + 5) is not None:
             return
-        self._bulk_sql_progress.update_progress(self._bulk_sql_index, total)
-        item = self._bulk_sql_items[self._bulk_sql_index]
-        self._bulk_sql_index += 1
-        self._interpret_search_hit_as_sql(item, on_done=self._advance_bulk_sql_interpret)
+        if is_hit:
+            self._interpret_search_hit_as_sql(item, force=False)
+        elif self._search_file_items.get(key) is item:
+            self._interpret_search_file_as_sql(item)
 
     def _open_parent_folder_from_search(self, full_file_path: str):
         """Navigate the tree to the parent folder of *full_file_path*."""
@@ -2336,6 +2070,8 @@ class KeywordSearchMixin:
                 ["Name", "Hits", "Context", "Offset"])
             self._search_folder_items.clear()
             self._search_file_items.clear()
+            self._sql_hit_files = set()
+            self._stop_sql_file_interpret()
             if not complete:
                 self._set_incomplete_banner(files_searched, total_files)
                 self.search_status.setText(
@@ -2365,6 +2101,8 @@ class KeywordSearchMixin:
             ["Name", "Hits", "Context", "Offset"])
         self._search_folder_items.clear()
         self._search_file_items.clear()
+        self._sql_hit_files = set()
+        self._stop_sql_file_interpret()
         self.search_status.setText(f"Loading '{term}'{scope_tag} from cache…")
 
         self._db_loader_term   = term
@@ -2604,6 +2342,8 @@ class KeywordSearchMixin:
             ["Name", "Hits", "Context", "Offset"])
         self._search_folder_items.clear()
         self._search_file_items.clear()
+        self._sql_hit_files = set()
+        self._stop_sql_file_interpret()
         self._pending_db_hits.clear()
         self._live_hit_buffer.clear()
         self._search_hit_count = 0

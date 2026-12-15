@@ -1,6 +1,8 @@
 """The bookmark panel as a tree in the real window: group > Searches /
-Artifacts > report / Files; group click shows the summary in the File
-Browser's place, Files shows the files, a file listing brings them back."""
+Artifacts > report / Files. The Bookmarks tab lists every bookmark. A
+group click shows its files in place, with the tree filtered to them.
+Switching to the Media Browser after that does not keep an unrelated
+selection."""
 import os
 import sys
 import time
@@ -67,15 +69,20 @@ def test_bookmark_tree_branches_summary_and_files(tmp_path):
     assert artifacts.child(0).text() == "SMS Messages  (1)"
     assert artifacts.child(0).data(m.Qt.ItemDataRole.UserRole) == ("bm", group, "artifacts", "sms")
 
-    # the group: summary of all three in the File Browser's place
-    w._on_bookmark_item_clicked(tree.indexFromItem(item))
-    assert w._file_stack.currentIndex() == 1
+    # the Bookmarks tab: every bookmark, not a page of the File Browser
+    assert w._BOOKMARKS_TAB_INDEX == 5
+    w.center_tabs.setCurrentIndex(w._BOOKMARKS_TAB_INDEX)
+    assert w._file_stack.currentIndex() == 0
     assert _settle(app, lambda: w._bm_table.rowCount() == 3)
-    assert sorted(w._bm_table.item(r, 0).text() for r in range(3)) == ["File", "Log record", "Report row"]
-    assert w._bm_title.text() == "Evidence ▸ all bookmarks: 3"
+    assert sorted(w._bm_table.item(r, 1).text() for r in range(3)) == ["File", "Log record", "Report row"]
+    assert {w._bm_table.item(r, 0).text() for r in range(3)} == {"Evidence"}
+    assert w._bm_title.text() == "All bookmarks: 3"
+    assert w.center_tabs.currentIndex() == w._BOOKMARKS_TAB_INDEX
 
-    # one report: only its rows
+    # one report: only its rows, still on the Bookmarks tab
     w._on_bookmark_item_clicked(tree.indexFromItem(artifacts.child(0)))
+    assert w.center_tabs.currentIndex() == w._BOOKMARKS_TAB_INDEX
+    assert w._file_stack.currentIndex() == 0
     assert _settle(app, lambda: w._bm_title.text() == "Evidence ▸ SMS Messages: 1")
     row = w._bm_row_at(0)
     assert row["record"]["source"] == "sms"
@@ -84,20 +91,45 @@ def test_bookmark_tree_branches_summary_and_files(tmp_path):
     w._bm_go(row)
     assert jumps == [("sms", 1)]                                  # found again in the report
 
-    # "Back to files" and a file listing show the file table again
-    w._bm_hide_summary()
-    assert w._file_stack.currentIndex() == 0
+    # a click previews with the viewer that type already uses
+    seen = []
+    w._is_media_file = lambda path: str(path).endswith(".jpg")
+    w._load_file_preview = lambda path: seen.append(("file", path))
+    w._load_media_item_preview = lambda path: seen.append(("media", path))
+    w._open_media_full_view = lambda path: seen.append(("full", path))
+    w._bm_preview({"part": "files", "path": "cam/a.jpg", "name": "a.jpg"})
+    w._bm_preview({"part": "files", "path": "notes/a.txt", "name": "a.txt"})
+    assert ("media", "cam/a.jpg") in seen and ("full", "cam/a.jpg") in seen
+    assert ("file", "notes/a.txt") in seen
 
-    # Files: ticked, the tree on "Selected" with "Only Show Selected" on
-    w._on_bookmark_item_clicked(tree.indexFromItem(group_item().child(1)))   # summary again
-    assert w._file_stack.currentIndex() == 1
-    w._on_bookmark_item_clicked(tree.indexFromItem(group_item().child(2)))
+    # the group: files in place, the tree filtered to them
+    w._on_bookmark_item_clicked(tree.indexFromItem(group_item()))
     assert w._file_stack.currentIndex() == 0
     assert "Library/SMS/sms.db" in w._checked_files
     assert w._selected_only_mode and w._selected_only_chk.isChecked()
     chk = getattr(w, "_selected_only_filter_chk", None)          # made with a case's tree
     assert chk is None or chk.isChecked()
     assert w.center_tabs.currentIndex() == 0
+    assert w._bookmark_media_hold
+
+    # the Media Browser must not keep the previous, unrelated selection
+    w._selected_media_path = "DCIM/unrelated.jpg"
+    w._media_all_paths = ["DCIM/unrelated.jpg"]
+    w._media_context = ("DCIM/unrelated.jpg",)
+    w._pending_media_selection = "DCIM/unrelated.jpg"
+    shown = []
+    w._start_thumbnail_load = lambda paths, total=None, desc="", force_show_seen=False: shown.append(list(paths))
+    w.center_tabs.setCurrentIndex(1)
+    assert shown == [[]]
+    assert w._selected_media_path != "DCIM/unrelated.jpg"
+    assert w._media_context == ()
+
+    # a media bookmark opens in the Media Browser
+    w._bookmark_media_paths = ["cam/a.jpg"]
+    w._bookmark_media_hold = True
+    w._bm_go({"part": "files", "path": "cam/a.jpg", "name": "a.jpg"})
+    assert w.center_tabs.currentIndex() == 1
+    assert shown[-1] == ["cam/a.jpg"]
     w.close()
 
 
@@ -125,3 +157,47 @@ def test_keyword_hit_in_the_summary(tmp_path):
     assert (row["part"], row["type"], row["name"], row["path"]) == (
         "searches", "Keyword hit", "b.model · offset 149,381", "a/b.model")
     assert row["detail"] == "“josh”: ·hi· [josh]·"          # control characters as ·
+
+
+def test_preview_go_and_media_hold_are_pure():
+    """Filter and navigation without a window: which preview, which tab,
+    and that a previous media selection is not treated as a bookmark."""
+    from bookmark_tree import (
+        bookmark_media_selection, go_tab, insitu_jumps, media_paths, preview_kind,
+    )
+    is_media = lambda path: str(path).endswith(".jpg")
+    file_row = {"part": "files", "path": "notes/a.txt"}
+    media_row = {"part": "files", "path": "cam/a.jpg"}
+    report = {"part": "artifacts", "record": {"kind": "report_row"}}
+    log = {"part": "searches", "record": {"kind": "log_record"}}
+    hit = {"part": "searches", "record": {"kind": "search_hit"}}
+    assert preview_kind(file_row, is_media) == "file"
+    assert preview_kind(media_row, is_media) == "media"
+    assert preview_kind(report, is_media) == "report"
+    assert preview_kind(log, is_media) == "log"
+    assert preview_kind(hit, is_media) == "hit"
+    assert go_tab(file_row, is_media) == "file"
+    assert go_tab(media_row, is_media) == "media"
+    assert go_tab(report, is_media) == "artifact"
+    assert go_tab(log, is_media) == "search"
+    assert go_tab(hit, is_media) == "search"
+    assert media_paths([file_row, media_row, report], is_media) == ["cam/a.jpg"]
+    assert bookmark_media_selection(["cam/a.jpg"], "DCIM/unrelated.jpg") is None
+    assert bookmark_media_selection(["cam/a.jpg"], "cam/a.jpg") == "cam/a.jpg"
+    assert bookmark_media_selection([], "DCIM/unrelated.jpg") is None
+    assert insitu_jumps("notes/a.txt", is_media) == [("Show in Bookmarks", "bookmarks")]
+    assert insitu_jumps("cam/a.jpg", is_media) == [
+        ("Show in Bookmarks", "bookmarks"), ("Open in Media Browser", "media")]
+
+
+def test_load_all_tags_every_group(tmp_path):
+    from bookmark_tree import load_all
+    from db_utils import _open_results_db, get_or_create_bookmark_group, save_bookmark_entries
+    with closing(_open_results_db(str(tmp_path))) as db:
+        evidence = get_or_create_bookmark_group(db, "Evidence")
+        other = get_or_create_bookmark_group(db, "Interesting")
+        save_bookmark_entries(db, evidence, [("Library/SMS/sms.db", "sms.db")])
+        save_bookmark_entries(db, other, [("Media/DCIM/1.jpg", "1.jpg")])
+    rows = load_all(str(tmp_path))
+    assert {(r["group"], r["path"]) for r in rows} == {
+        ("Evidence", "Library/SMS/sms.db"), ("Interesting", "Media/DCIM/1.jpg")}

@@ -219,7 +219,7 @@ def test_preview_go_and_media_hold_are_pure():
     assert row_open_actions(report, is_media) == []
     assert row_open_actions(log, is_media) == []
     assert row_open_actions(hit, is_media) == []
-    assert branch_actions("files") == ["Show in Bookmarks tab", "Open in Media Browser"]
+    assert branch_actions("files") == ["Open in File Browser", "Open in Media Browser"]
     assert branch_actions("searches") == []
     assert branch_actions("artifacts") == []
     assert branch_actions("artifacts", "sms") == ["Open report"]
@@ -234,6 +234,54 @@ def test_preview_go_and_media_hold_are_pure():
     assert insitu_jumps("notes/a.txt", is_media) == [("Show in Bookmarks", "bookmarks")]
     assert insitu_jumps("cam/a.jpg", is_media) == [
         ("Show in Bookmarks", "bookmarks"), ("Open in Media Browser", "media")]
+
+
+def test_open_report_menu_shows_the_report(tmp_path):
+    """Open report is a menu action. Its checked flag must not become the
+    group id: the Artifact Viewer shows that report's rows. The Files child
+    offers the File Browser and the Media Browser, and nothing else."""
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QApplication, QMenu
+    import bookmark_records as br
+    from artifact_db import write_artifact_results
+    from db_utils import _open_results_db, get_or_create_bookmark_group
+
+    app = QApplication.instance() or QApplication([])
+    case = str(tmp_path)
+    with closing(_open_results_db(case)) as db:
+        group = get_or_create_bookmark_group(db, "Evidence")
+        write_artifact_results(db, "sms", [
+            {"time": "1764708837", "sender": "Bob", "text": "hello"},
+            {"time": "2", "sender": "Ann", "text": "yo"},
+        ])
+        mod = SimpleNamespace(name="SMS Messages", core_fields=["sender", "text"], timestamp_fields={"time": "s"})
+        br.add(db, group, [br.report_row_record(
+            "sms", mod, {"time": "1764708837", "sender": "Bob", "text": "hello"}, 1)])
+
+    m = _main_module()
+    w = m.FastZipBrowser()
+    w._case_dir = case
+    w.center_tabs.setCurrentIndex(w._BOOKMARKS_TAB_INDEX)
+    menu = QMenu()
+    w._bm_branch_menu(menu, ("bm", group, "artifacts", "sms"))
+    act = next(a for a in menu.actions() if a.text() == "Open report")
+    act.trigger()
+    assert _settle(app, lambda: w.center_tabs.currentIndex() == 3 and w._art_table_model.rowCount() == 2)
+    selected = w._art_report_view.currentIndex()
+    assert selected.isValid()
+    assert w._art_table_model._rowids[selected.row()] == 1
+
+    calls = []
+    w._bm_show_files = lambda gid: calls.append(("file", gid)) or True
+    w._bm_open_group_media = lambda gid: calls.append(("media", gid))
+    files = QMenu()
+    w._bm_branch_menu(files, ("bm", group, "files", None))
+    assert [a.text() for a in files.actions()] == ["Open in File Browser", "Open in Media Browser"]
+    assert "Show in Bookmarks tab" not in [a.text() for a in files.actions()]
+    for action in files.actions():
+        action.trigger()
+    assert calls == [("file", group), ("media", group)]
+    w.close()
 
 
 def test_load_all_tags_every_group(tmp_path):

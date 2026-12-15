@@ -11,9 +11,10 @@ The panel sits in the window's left column, so the same tree serves every
 tab. The Bookmarks tab lists bookmarks in one table. A click on a group
 opens that tab with every bookmark in the group. A click on a child shows
 only that type. A click on a row previews it with the viewer its type
-already uses. A right-click opens a file in the File Browser or the Media
-Browser, and a report row in the Artifact Viewer. A search record or a
-keyword hit has no jump to Keyword Search.
+already uses. A file bookmark's right-click opens it in the File Browser.
+The Files child opens those files in the File Browser or the Media Browser.
+Open report switches to the Artifact Viewer and shows that report's rows.
+A search or artifact bookmark has no menu. No item offers Show in Bookmarks tab.
 
 While a bookmark view is current, the Media Browser shows that view's
 media files. It does not keep the previous folder's selection and present
@@ -202,10 +203,11 @@ def row_open_actions(row, _is_media) -> list:
 
 def branch_actions(part, source=None) -> list:
     """Right-click labels for a child under a bookmark group. Searches
-    and the Artifacts heading have none. A report keeps Open report,
-    without Show in Bookmarks tab. Files can open in the Media Browser."""
+    and the Artifacts heading have none. A report opens in the Artifact
+    Viewer. Files open in the File Browser or the Media Browser. No item
+    offers Show in Bookmarks tab."""
     if part == "files":
-        return ["Show in Bookmarks tab", "Open in Media Browser"]
+        return ["Open in File Browser", "Open in Media Browser"]
     if part == "artifacts" and source:
         return ["Open report"]
     return []
@@ -451,20 +453,21 @@ class BookmarkViewMixin:
             return
 
     def _bm_branch_menu(self, menu, key):
-        """A Files child can open in the Bookmarks tab or the Media
-        Browser. A report can open in the Artifact Viewer. Searches,
-        and the Artifacts heading, have no menu."""
+        """A Files child opens in the File Browser or the Media Browser.
+        A report opens in the Artifact Viewer. Searches, and the Artifacts
+        heading, have no menu. triggered passes the action's checked flag,
+        so that flag is not the group id."""
         _tag, group_id, part, source = key
         for label in branch_actions(part, source):
-            if label == "Show in Bookmarks tab":
+            if label == "Open in File Browser":
                 menu.addAction(label).triggered.connect(
-                    lambda gid=group_id, p=part, s=source: self._bm_show_summary(gid, p, s))
+                    lambda _checked=False, gid=group_id: self._bm_show_files(gid))
             elif label == "Open in Media Browser":
                 menu.addAction(label).triggered.connect(
-                    lambda gid=group_id: self._bm_open_group_media(gid))
+                    lambda _checked=False, gid=group_id: self._bm_open_group_media(gid))
             elif label == "Open report":
                 menu.addAction(label).triggered.connect(
-                    lambda gid=group_id, s=source: self._bm_open_report(gid, s))
+                    lambda _checked=False, gid=group_id, s=source: self._bm_open_report(gid, s))
 
     def _bm_open_group_media(self, group_id):
         """The Files child's pictures and videos, in the Media Browser."""
@@ -499,10 +502,10 @@ class BookmarkViewMixin:
         for label, target in insitu_jumps(ui_path, self._is_media_file):
             if target == "bookmarks":
                 menu.addAction(label).triggered.connect(
-                    lambda gid=group_id: self._bm_show_summary(gid, "files"))
+                    lambda _checked=False, gid=group_id: self._bm_show_summary(gid, "files"))
             elif target == "media":
                 menu.addAction(label).triggered.connect(
-                    lambda path=ui_path: self._bm_go_media(path))
+                    lambda _checked=False, path=ui_path: self._bm_go_media(path))
 
     # ── summary page ─────────────────────────────────────────────────────────
 
@@ -650,7 +653,8 @@ class BookmarkViewMixin:
             return
         menu = QMenu(self._bm_table)
         for label in labels:
-            menu.addAction(label).triggered.connect(lambda r=row: self._bm_go_file(r))
+            menu.addAction(label).triggered.connect(
+                lambda _checked=False, r=row: self._bm_go_file(r))
         menu.exec(self._bm_table.viewport().mapToGlobal(pos))
 
     # ── go to ────────────────────────────────────────────────────────────────
@@ -838,20 +842,26 @@ class BookmarkViewMixin:
         self._art_jump_to_report_row(record["source"], rowid)
 
     def _bm_open_report(self, group_id, script):
+        """That report in the Artifact Viewer, with its rows. A bookmarked
+        row that is still in the report is the one selected."""
         import bookmark_records
         from db_utils import _open_results_db
-        with closing(_open_results_db(self._case_dir)) as db:
-            for record in bookmark_records.load(db, group_id, bookmark_records.REPORT_ROW, script):
-                rowid = bookmark_records.find_report_row(db, script, record["data"])
-                if rowid is not None:
-                    break
-            else:
-                rowid = None
-        if rowid is None:
-            self._bm_show_summary(group_id, "artifacts", script)
-            self.status_bar.showMessage("None of these rows is in the report now; showing the kept copies.", 8000)
+        rowid = None
+        try:
+            with closing(_open_results_db(self._case_dir)) as db:
+                for record in bookmark_records.load(db, group_id, bookmark_records.REPORT_ROW, script):
+                    found = bookmark_records.find_report_row(db, script, record["data"])
+                    if found is not None:
+                        rowid = found
+                        break
+        except Exception:
+            rowid = None
+        if rowid is not None:
+            self._art_jump_to_report_row(script, rowid)
             return
-        self._art_jump_to_report_row(script, rowid)
+        if hasattr(self, "center_tabs"):
+            self.center_tabs.setCurrentIndex(3)
+        self._art_show_report(script)
 
     def _bm_open_searches(self, group_id):
         """The group's log records in Keyword Search ▸ Unified Log's table."""

@@ -161,7 +161,8 @@ def test_finished_header_scan_clears_the_stopped_mark(main, tmp_path, monkeypatc
     case = str(tmp_path)
     with closing(_open_results_db(case)) as db:
         save_case_setting(db, 'header_scan_stopped', '1')
-    monkeypatch.setattr(main, '_save_header_scan_count', lambda *a, **k: None)
+    import process_dialog   # ProcessDialog calls it from its own module
+    monkeypatch.setattr(process_dialog, '_save_header_scan_count', lambda *a, **k: None)
     monkeypatch.setattr(main.process_stages, 'due_after_header_upgrade', lambda c: [])
     d = _header_dialog(main, case, cancelled=False)
     d._on_header_done({'a': 'Picture'})

@@ -55,7 +55,7 @@ from zip_cd_cache import (CachedZipView, load as _cd_cache_load,
                           compute_data_offsets as _compute_data_offsets)
 
 # Worker counts (Preferences ▸ Performance, worker_counts.py, A-98), set by
-# ffs-explorer.py's _apply_worker_processes and read when a stage starts.
+# app_prefs.py's _apply_worker_processes and read when a stage starts.
 # CPU-heavy: the embedded-media sweep and LevelDB indexing. Disk-heavy:
 # duplicate hashing.
 CPU_PROCESSES = max(1, min(8, (os.cpu_count() or 2) - 1))

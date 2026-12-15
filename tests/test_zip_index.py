@@ -310,3 +310,15 @@ def test_graykey_zero_recorded_hash_reads_the_payload(tmp_path, monkeypatch):
     infos = zc.load(str(archive), str(tmp_path))
     assert calls, "an all-zero recorded SHA-256 must be ignored and the payload read"
     assert [info.filename for info in infos if not info.filename.endswith("/")] == [name]
+
+
+def test_close_while_a_slice_of_the_map_is_alive(tmp_path):
+    """A slice of the map still alive elsewhere (the freeze logger holds
+    every thread's frames for a moment, with their locals, 2026-12-15) must
+    not make close() raise: the case snapshot was read, then thrown away
+    with 'BufferError: cannot close exported pointers exist'."""
+    idx = _index(tmp_path, _payload(_zip([("a.txt", b"x"), ("b/c.txt", b"yy")])))
+    held = idx._names[0:1]          # as all_names' `pool[...]` in a sampled frame
+    idx.close()                     # no BufferError
+    assert bytes(held) == bytes(held)   # the slice still reads: the map stays until it goes
+    del held

@@ -75,6 +75,9 @@ class FreezeCheck:
         self._gen = self._script()
         self._wait = None          # (condition, deadline) of the current step
         freeze_log.THRESHOLD_S = self.limit
+        # the check is the freeze logger's own listener: on for this run,
+        # whatever Preferences says (started by startup_log.window_shown)
+        freeze_log.ENABLED = True
         freeze_log.listeners.append(self._on_freeze)
         self._timer = QTimer(window)
         self._timer.timeout.connect(self._tick)

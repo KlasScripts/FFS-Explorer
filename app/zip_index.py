@@ -670,7 +670,14 @@ class ZipIndex:
             v = getattr(self, attr, None)
             if isinstance(v, memoryview):
                 v.release()
-        self._mm.close()
+        try:
+            self._mm.close()
+        except BufferError:
+            # A slice of the map is still alive elsewhere, e.g. in a frame
+            # the freeze logger holds for a moment (freeze_log._tick): the
+            # map is freed with the last slice instead. Raising here threw
+            # away a case snapshot that had been read whole (2026-12-15).
+            pass
         self._fh.close()
 
 

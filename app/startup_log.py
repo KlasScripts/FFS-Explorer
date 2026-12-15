@@ -136,9 +136,33 @@ def window_shown() -> None:
     _cancel_watchdog()
     step('main window shown, event loop running')
     crash_dump.reinstall()   # now Qt is up, in case a library replaced the filter
+    _freeze_state['shown'] = True
     try:
         import freeze_log
-        freeze_log.start(_crash_file)
+        if freeze_log.ENABLED:
+            freeze_log.start(_crash_file)
+        else:
+            _logger.info('freeze logger off (Preferences > Performance)')
+    except Exception:
+        pass
+
+
+_freeze_state = {'shown': False}
+
+
+def set_freeze_logging(on: bool) -> None:
+    """Preferences ▸ Performance "Log window freezes": on starts the
+    freeze logger now (once the window is up), off stops it."""
+    try:
+        import freeze_log
+        freeze_log.ENABLED = bool(on)
+        if not _freeze_state['shown']:
+            return              # window_shown starts it
+        if on:
+            freeze_log.start(_crash_file)
+        else:
+            freeze_log.stop()
+            _logger.info('freeze logger off (Preferences > Performance)')
     except Exception:
         pass
 

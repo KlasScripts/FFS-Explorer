@@ -70,6 +70,9 @@ def _load_prefs() -> dict:
         'disk_workers': s.value('disk_workers', 0, type=int),
         # stage_timing.tsv in the case folder (on by default, owner 2026-12-05)
         'performance_log': s.value('performance_log', True, type=bool),
+        # the freeze logger (freeze_log.py): off unless turned on to look
+        # into a hang or crash (owner, 2026-12-15)
+        'freeze_log': s.value('freeze_log', False, type=bool),
     }
 
 
@@ -89,6 +92,7 @@ def _save_prefs(prefs: dict):
     s.setValue('worker_processes', int(prefs.get('worker_processes', 0)))
     s.setValue('disk_workers', int(prefs.get('disk_workers', 0)))
     s.setValue('performance_log', bool(prefs.get('performance_log', True)))
+    s.setValue('freeze_log', bool(prefs.get('freeze_log', False)))
 
 
 # CPU-heavy worker processes (the zip index build here; the stages read

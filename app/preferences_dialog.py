@@ -1,7 +1,9 @@
 """Preferences window (PreferencesDialog). Moved from ffs-explorer.py."""
 import embedded_media_skip_list
+import freeze_log
 import off_window
 import stage_timing
+import startup_log
 import user_media_ignore_list
 from app_prefs import CASE_SLOT_OPTIONS, _DEFAULT_CASE_NAME_SLOTS, _apply_worker_processes, _format_archive_entry, _load_prefs, _save_prefs
 from contextlib import closing
@@ -163,6 +165,18 @@ class PreferencesDialog(QDialog):
             "Record a performance log (stage_timing.tsv in the case folder)")
         self._perf_log_check.setChecked(bool(prefs.get('performance_log', True)))
         layout.addWidget(self._perf_log_check)
+        self._freeze_log_check = QCheckBox(
+            "Log window freezes (turn on to look into a hang or crash)")
+        self._freeze_log_check.setChecked(bool(prefs.get('freeze_log', False)))
+        layout.addWidget(self._freeze_log_check)
+        layout.addWidget(note_label(
+            "Off by default. When on, every time the window stops responding "
+            "for more than half a second, the log (Tools > Open Log Folder) "
+            "records where the app's code was, code locations only, never "
+            "case data. To do that it briefly holds every thread's place in "
+            "the code, which can get in the way of the app's own work, so "
+            "leave it off unless you are tracking down a problem. Applies "
+            "at once."))
 
         layout.addStretch()
 
@@ -507,7 +521,10 @@ class PreferencesDialog(QDialog):
             'worker_processes': self._worker_spin.value(),
             'disk_workers': self._disk_spin.value(),
             'performance_log': self._perf_log_check.isChecked(),
+            'freeze_log': self._freeze_log_check.isChecked(),
         })
         _apply_worker_processes(self._worker_spin.value(), self._disk_spin.value())
         stage_timing.ENABLED = self._perf_log_check.isChecked()
+        if self._freeze_log_check.isChecked() != freeze_log.ENABLED:
+            startup_log.set_freeze_logging(self._freeze_log_check.isChecked())
         self.accept()

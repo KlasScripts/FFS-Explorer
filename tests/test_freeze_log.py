@@ -302,3 +302,55 @@ def test_sampled_locals_freed_on_the_gui_thread(fl, monkeypatch):
     assert sampled.is_set()
     assert before_beat == []               # nothing freed on the watcher
     assert freed_on == ['gui']             # freed by beat, on the GUI thread
+
+
+# ── the Preferences switch (off by default, owner 2026-12-15) ──────────
+
+def _watchers():
+    return [t for t in threading.enumerate() if t.name == 'ffs-freeze-watch' and t.is_alive()]
+
+
+def test_off_by_default():
+    m = importlib.reload(freeze_log)
+    try:
+        assert m.ENABLED is False
+    finally:
+        m.stop()
+
+
+def test_window_shown_starts_it_only_when_enabled(fl, monkeypatch):
+    import startup_log
+    monkeypatch.setattr(startup_log, '_freeze_state', {'shown': False})
+    monkeypatch.setattr(startup_log.crash_dump, 'reinstall', lambda: None)
+    monkeypatch.setattr(startup_log, '_cancel_watchdog', lambda: None)
+    fl.ENABLED = False
+    startup_log.window_shown()
+    assert not fl._state['started']
+    fl.ENABLED = True
+    monkeypatch.setattr(startup_log, '_freeze_state', {'shown': False})
+    startup_log.window_shown()
+    assert fl._state['started'] and not fl._state['stopped']
+
+
+def test_switch_starts_and_stops_it_once_the_window_is_up(fl, monkeypatch):
+    import startup_log
+    monkeypatch.setattr(startup_log, '_freeze_state', {'shown': False})
+    startup_log.set_freeze_logging(True)          # before the window: only noted
+    assert fl.ENABLED and not fl._state['started']
+    monkeypatch.setattr(startup_log, '_freeze_state', {'shown': True})
+    startup_log.set_freeze_logging(True)
+    assert fl._state['started'] and not fl._state['stopped']
+    startup_log.set_freeze_logging(False)
+    assert not fl.ENABLED and fl._state['stopped']
+
+
+def test_started_again_after_stop_has_one_watcher_and_keeps_counts(fl):
+    time.sleep(0.5)                                # earlier tests' watchers end
+    before = set(_watchers())
+    fl.start(None)
+    fl._state['count'] = 3
+    fl.stop()
+    fl.start(None)                                 # ticked again
+    assert fl._state['count'] == 3 and not fl._state['stopped']
+    time.sleep(fl.SAMPLE_S * 6)                    # the old watcher wakes and ends
+    assert len(set(_watchers()) - before) == 1

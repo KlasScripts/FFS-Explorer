@@ -11673,7 +11673,10 @@ if __name__ == "__main__":
         gc.callbacks.append(_gc_cb)
     try:
         _apply_worker_processes()
-        stage_timing.ENABLED = bool(_load_prefs().get('performance_log', True))
+        _prefs_now = _load_prefs()
+        stage_timing.ENABLED = bool(_prefs_now.get('performance_log', True))
+        import freeze_log
+        freeze_log.ENABLED = bool(_prefs_now.get('freeze_log', False))
         startup_log.step("worker processes configured")
     except Exception:
         pass

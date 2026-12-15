@@ -70,30 +70,43 @@ _HELD_DEPTH = 6        # innermost frames shown for a thread that held the lock
 _LATE_S = 0.25         # the watcher waking this much late counts as "could not run"
 _QT_WAITS = ('exec', 'exec_')   # calls that run Qt's event loop
 
+# Off unless Preferences ▸ Performance "Log window freezes" is ticked (or
+# the scripted freeze check runs): the watcher holds every thread's frames
+# for a moment each tick, which keeps their locals alive (owner, 2026-12-15:
+# a switch to turn on when the app hangs or crashes). startup_log starts
+# it (window_shown, set_freeze_logging); beat() and the exit watchdog run
+# either way.
+ENABLED = False
+
 _logger = logging.getLogger('ffs_explorer.startup')
 
 # Frames in these files mean a thread is idle (waiting), not competing.
 _IDLE_FILES = ('threading.py', 'queue.py', 'selectors.py', 'thread.py',
                'process.py', 'connection.py', 'socketserver.py', 'socket.py')
 
-_state = {
-    'last': 0.0,          # monotonic time of the last beat
-    'main': None,         # GUI thread ident
-    'samples': [],        # stacks sampled during the current freeze
-    'others': Counter(),  # other busy threads' stacks during it
-    'in_freeze': False,
-    'freeze_start': 0.0,
-    'dumped': False,      # this freeze's stacks are in crash.log
-    'callees': {},        # GUI stack -> the call its innermost frame is in
-    'starved': 0.0,       # seconds of this freeze the watcher could not run
-    'max_gap': 0.0,       # the longest of those stretches
-    'held': Counter(),    # (thread, stack, line's calls) -> CPU s used while shut out
-    'idle_cpu': 0.0,      # of 'starved', the part no thread here used the CPU
-    'cpu': {},            # every thread's CPU seconds at the last wake
-    'missed': [],         # freezes beat() saw that the watcher did not (s each)
-    'count': 0, 'total': 0.0, 'longest': 0.0, 'logged': 0,
-    'started': False, 'stopped': False,
-}
+
+def _new_state() -> dict:
+    return {
+        'last': 0.0,          # monotonic time of the last beat
+        'main': None,         # GUI thread ident
+        'samples': [],        # stacks sampled during the current freeze
+        'others': Counter(),  # other busy threads' stacks during it
+        'in_freeze': False,
+        'freeze_start': 0.0,
+        'dumped': False,      # this freeze's stacks are in crash.log
+        'callees': {},        # GUI stack -> the call its innermost frame is in
+        'starved': 0.0,       # seconds of this freeze the watcher could not run
+        'max_gap': 0.0,       # the longest of those stretches
+        'held': Counter(),    # (thread, stack, line's calls) -> CPU s used while shut out
+        'idle_cpu': 0.0,      # of 'starved', the part no thread here used the CPU
+        'cpu': {},            # every thread's CPU seconds at the last wake
+        'missed': [],         # freezes beat() saw that the watcher did not (s each)
+        'count': 0, 'total': 0.0, 'longest': 0.0, 'logged': 0,
+        'started': False, 'stopped': False,
+    }
+
+
+_state = _new_state()
 _lock = threading.Lock()
 
 # Every frame object the watcher touches is kept in this tick's list
@@ -119,10 +132,17 @@ def start(crash_file=None) -> None:
     """Start watching. Call on the GUI thread once the event loop runs, then
     call beat() from a QTimer every BEAT_S. *crash_file*: an open text file
     for the shareable stack snapshots of long freezes (startup_log's crash.log)."""
-    global _crash_file
+    global _crash_file, _state
     try:
-        if _state['started']:
+        if _state['started'] and not _state['stopped']:
             return
+        if _state['stopped']:
+            # started again after stop() (the preference ticked again): a
+            # fresh state, so the old watcher ends at its next wake
+            # (_watch: `_state is not mine`); the session's counts carry over
+            old, _state = _state, _new_state()
+            for key in ('count', 'total', 'longest', 'logged'):
+                _state[key] = old[key]
         _state['started'] = True
         _state['main'] = threading.get_ident()
         _state['last'] = time.monotonic()
@@ -134,8 +154,8 @@ def start(crash_file=None) -> None:
 
 
 def stop() -> None:
-    """The app is quitting: beats stop for good; nothing more is logged
-    as a freeze or dumped."""
+    """Stop watching (the app is quitting, or the preference was turned
+    off): nothing more is logged as a freeze or dumped until start()."""
     global _crash_file
     with _lock:
         _state['stopped'] = True

@@ -142,5 +142,63 @@ def main():
                           'uncertain': UNVERIFIED, 'failed': UNVERIFIED}, actual
 
 
+
+def test_replay_is_blank_only_if_every_look_was():
+    from cache_page_validation import replay_verdict
+    assert replay_verdict(['blank'] * 5) == 'blank'
+    assert replay_verdict(['blank', 'uncertain', 'blank']) == 'uncertain'
+    assert replay_verdict(['blank', None, 'blank']) is None      # probe failed: kept
+    assert replay_verdict([]) == 'blank'
+
+
+def test_lanes_return_results_in_input_order(monkeypatch):
+    """Pages finish in any order across lanes; the results come back in the
+    rows' order, each row checked once, with progress after every row."""
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PySide6.QtCore import QObject, QTimer
+    from PySide6.QtWidgets import QApplication
+    import cache_page_validation as cpv
+
+    app = QApplication.instance() or QApplication([])
+    checked = []
+
+    class FakeLane(QObject):
+        def __init__(self, owner, fields, stores):
+            super().__init__(owner)
+            self._owner = owner
+
+        def check(self, index, row):
+            checked.append(index)
+            # later rows finish first, so lanes complete out of order
+            QTimer.singleShot(30 - index, self,
+                              lambda: self._owner._lane_done(self, index, f"r{row['n']}"))
+
+    monkeypatch.setattr(cpv, '_PageCheck', FakeLane)
+    rows = [{'n': n} for n in range(25)]
+    validation = cpv.CachePageValidation(rows, {}, lanes=4)
+    progress, done = [], []
+    validation.progress.connect(lambda n, total: progress.append((n, total)))
+    validation.finished.connect(done.append)
+    validation.start()
+    deadline = __import__('time').monotonic() + 5
+    while not done and __import__('time').monotonic() < deadline:
+        app.processEvents()
+    assert done == [[f"r{n}" for n in range(25)]]
+    assert sorted(checked) == list(range(25))
+    assert progress == [(n, 25) for n in range(1, 26)]
+    assert len(validation._lanes) == 4
+
+
+def test_no_rows_finishes_at_once():
+    os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+    from PySide6.QtWidgets import QApplication
+    import cache_page_validation as cpv
+    QApplication.instance() or QApplication([])
+    done = []
+    validation = cpv.CachePageValidation([], {})
+    validation.finished.connect(done.append)
+    validation.start()
+    assert done == [[]]
+
 if __name__ == '__main__':
     main()

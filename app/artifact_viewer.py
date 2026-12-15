@@ -1053,6 +1053,9 @@ class ArtifactRunnerWorker(QThread):
                 done.set()
 
             validation.finished.connect(finish)
+            validation.progress.connect(
+                lambda n, total: (n % 25 == 0 or n == total)
+                and self.log.emit(f"  Checked {n:,} of {total:,} pages"))
             validation.start()
         except Exception:
             done.set()

@@ -72,17 +72,69 @@ class _PreviewRequests(QWebEngineUrlRequestInterceptor):
             info.block(True)
 
 
+# Pages checked at once. One at a time, 340 pages of the iOS 16.5 CTF23 image
+# took 13 minutes on Windows (6.6 on a Mac), 72% of it blank pages waiting
+# out replay's 2.5 s (2026-12-15). Each page keeps its own view, and each
+# lane its own preview profile: the preview profile's request filter lets
+# through only the one page it is checking.
+LANES = 4
+REPLAY_WAIT_MS = 2500     # how long a replayed page's scripts get to draw
+REPLAY_STEP_MS = 500      # how often replay looks in that time
+
+
+def replay_verdict(looks):
+    """Blank only if every look was blank; otherwise the first other answer
+    ('uncertain', or None when the probe could not run), so the page is kept."""
+    return next((look for look in looks if look != 'blank'), 'blank')
+
+
 class CachePageValidation(QObject):
-    """Check one row at a time and return its results in input order."""
+    """Check the rows, LANES at a time, and return their results in input
+    order. progress(done, total) after each row."""
 
     finished = Signal(list)
+    progress = Signal(int, int)
 
-    def __init__(self, rows, fields, parent=None):
+    def __init__(self, rows, fields, parent=None, lanes: int = LANES):
         super().__init__(parent)
         self._rows = rows
+        self._results = [None] * len(rows)
+        self._next = 0
+        self._done = 0
+        stores = {}
+        self._lanes = [_PageCheck(self, fields, stores) for _ in range(max(1, min(lanes, len(rows))))]
+
+    def start(self):
+        if not self._rows:
+            self.finished.emit([])
+            return
+        for lane in self._lanes:
+            self._feed(lane)
+
+    def _feed(self, lane):
+        if self._next < len(self._rows):
+            i = self._next
+            self._next += 1
+            lane.check(i, self._rows[i])
+
+    def _lane_done(self, lane, index, result):
+        self._results[index] = result
+        self._done += 1
+        self.progress.emit(self._done, len(self._rows))
+        if self._done == len(self._rows):
+            self.finished.emit(self._results)
+        else:
+            self._feed(lane)
+
+
+class _PageCheck(QObject):
+    """One lane: checks one row at a time, preview first, then replay."""
+
+    def __init__(self, owner, fields, stores):
+        super().__init__(owner)
+        self._owner = owner
         self._fields = fields
-        self._results = []
-        self._stores = {}
+        self._stores = stores
         self._view = None
         self._dialog = None
         self._generation = 0
@@ -92,14 +144,9 @@ class CachePageValidation(QObject):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(lambda: self._receive('unavailable'))
 
-    def start(self):
-        self._advance()
-
-    def _advance(self):
-        if len(self._results) == len(self._rows):
-            self.finished.emit(self._results)
-            return
-        self._row = self._rows[len(self._results)]
+    def check(self, index, row):
+        self._index = index
+        self._row = row
         self._preview = 'unavailable'
         self._replay = False
         self._open()
@@ -159,8 +206,13 @@ class CachePageValidation(QObject):
             self._receive('unavailable')
             return
         generation = self._generation
-        # Give scripts time to update the DOM after the load event.
-        QTimer.singleShot(2500 if self._replay else 100,
+        # Give scripts time to update the DOM after the load event. Replay
+        # looks every REPLAY_STEP_MS up to REPLAY_WAIT_MS: content seen at any
+        # look keeps the page at once; it is blank only if every look was.
+        # One look at 2.5 s dropped a page that drew late when other pages
+        # were checked beside it (LANES).
+        self._looks = []
+        QTimer.singleShot(REPLAY_STEP_MS if self._replay else 100,
                           self, lambda: self._inspect(generation))
 
     def _inspect(self, generation):
@@ -172,8 +224,16 @@ class CachePageValidation(QObject):
         self._view.page().runJavaScript(_PROBE, 1, lambda value: self._sample(generation, value))
 
     def _sample(self, generation, value):
-        if generation == self._generation:
+        if generation != self._generation:
+            return
+        if not self._replay or value == 'content':
             self._receive(value)
+            return
+        self._looks.append(value)
+        if len(self._looks) * REPLAY_STEP_MS < REPLAY_WAIT_MS:
+            QTimer.singleShot(REPLAY_STEP_MS, self, lambda: self._inspect(generation))
+            return
+        self._receive(replay_verdict(self._looks))
 
     def _receive(self, value):
         self._generation += 1
@@ -203,5 +263,4 @@ class CachePageValidation(QObject):
             return
         else:
             result = BLANK if self._preview == value == 'blank' else UNVERIFIED
-        self._results.append(result)
-        QTimer.singleShot(0, self, self._advance)
+        QTimer.singleShot(0, self, lambda: self._owner._lane_done(self, self._index, result))

@@ -1657,7 +1657,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.jump_btn.clicked.connect(self._show_jump_menu)
         self.collapse_btn = QPushButton("Collapse")
         self.collapse_btn.clicked.connect(self._collapse_tree)
-        tree_top = QHBoxLayout()
+        # One bar so the Bookmarks tab can hide the folder-tree controls
+        # and bring them back with the tree on the File Browser.
+        self._folder_tree_bar = QWidget()
+        tree_top = QHBoxLayout(self._folder_tree_bar)
+        tree_top.setContentsMargins(0, 0, 0, 0)
         tree_top.addWidget(tree_header)
         tree_top.addStretch()
         tree_top.addWidget(self._selected_only_chk)
@@ -1671,7 +1675,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(2)
-        left_layout.addLayout(tree_top)
+        left_layout.addWidget(self._folder_tree_bar)
 
         # Vertical splitter: tree_view top, bookmark panel bottom.
         self.left_splitter = QSplitter(Qt.Orientation.Vertical)
@@ -3121,6 +3125,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Switching away — restore tree if it was hidden
         if self.splitter.sizes()[0] == 0 and self._tree_splitter_sizes:
             self.splitter.setSizes(self._tree_splitter_sizes)
+        # The folder tree and Selected Files belong to the File Browser.
+        # The Bookmarks tab hides both; every other tab that shows this
+        # column puts them back.
+        self._bm_file_browser_chrome(index != getattr(self, "_BOOKMARKS_TAB_INDEX", -1))
         if index == 1:
             # A bookmark view was just opened: show its media (or none),
             # never the folder that happened to be open before.
@@ -8424,6 +8432,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # nothing to warn about switching TO it, since it can never
         # discard anything (it already IS whatever's currently ticked).
         sel_item = BookmarkItem()
+        self._selected_files_item = sel_item
         sel_item.setData(Qt.ItemDataRole.UserRole, _SELECTED_FILES_SENTINEL)
         sel_item.setToolTip(
             "Whatever is currently ticked in the tree or File Browser "
@@ -8488,6 +8497,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Pass the already-loaded groups so it doesn't reopen the results DB.
         if hasattr(self, 'search_scope_combo'):
             self._refresh_search_scope_combo(groups)
+        # A refresh rebuilds Selected Files visible. Hide it again when
+        # the Bookmarks tab is the one on screen.
+        if (getattr(self, "center_tabs", None) is not None
+                and self.center_tabs.currentIndex() == getattr(self, "_BOOKMARKS_TAB_INDEX", -1)):
+            self._bm_file_browser_chrome(False)
 
     def _show_user_media_folders(self) -> None:
         """The User Media and Web Cache Media views' "Folders…": Preferences ▸

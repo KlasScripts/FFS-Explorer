@@ -73,6 +73,9 @@ def test_bookmark_tree_branches_summary_and_files(tmp_path):
     assert w._BOOKMARKS_TAB_INDEX == 5
     w.center_tabs.setCurrentIndex(w._BOOKMARKS_TAB_INDEX)
     assert w._file_stack.currentIndex() == 0
+    assert w.tree_view.isHidden()
+    assert w._folder_tree_bar.isHidden()
+    assert w._selected_files_item.isHidden()
     assert _settle(app, lambda: w._bm_table.rowCount() == 3)
     assert sorted(w._bm_table.item(r, 1).text() for r in range(3)) == ["File", "Log record", "Report row"]
     assert {w._bm_table.item(r, 0).text() for r in range(3)} == {"Evidence"}
@@ -110,6 +113,9 @@ def test_bookmark_tree_branches_summary_and_files(tmp_path):
     chk = getattr(w, "_selected_only_filter_chk", None)          # made with a case's tree
     assert chk is None or chk.isChecked()
     assert w.center_tabs.currentIndex() == 0
+    assert not w.tree_view.isHidden()
+    assert not w._folder_tree_bar.isHidden()
+    assert not w._selected_files_item.isHidden()
     assert w._bookmark_media_hold
 
     # the Media Browser must not keep the previous, unrelated selection

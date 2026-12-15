@@ -17,7 +17,9 @@ the Bookmarks tab or, for a picture or video, the Media Browser.
 
 While a bookmark view is current, the Media Browser shows that view's
 media files. It does not keep the previous folder's selection and present
-it as the bookmarks. Report rows and log records are bookmark_records
+it as the bookmarks. On the Bookmarks tab the folder tree and the
+Selected Files row are hidden; the File Browser still shows both.
+Report rows and log records are bookmark_records
 (each with its own copy of the values); files are bookmark_entries.
 """
 
@@ -109,6 +111,8 @@ class BookmarkTree(QTreeWidget):
         count, stack = 0, [self.topLevelItem(i) for i in range(self.topLevelItemCount())]
         while stack:
             item = stack.pop()
+            if item.isHidden():
+                continue
             count += 1
             if item.isExpanded():
                 stack.extend(item.child(i) for i in range(item.childCount()))
@@ -473,6 +477,26 @@ class BookmarkViewMixin:
         stack = getattr(self, "_file_stack", None)
         if stack is not None and stack.currentIndex() != 0:
             stack.setCurrentIndex(0)
+
+    def _bm_file_browser_chrome(self, show: bool) -> None:
+        """The folder tree and the Selected Files row belong to the File
+        Browser. The Bookmarks tab hides both. The tree model and the row
+        stay, and come back when the File Browser (or any other tab that
+        shows this column) is selected."""
+        sized = getattr(self, "_bm_panel_user_sized", False)
+        bar = getattr(self, "_folder_tree_bar", None)
+        if bar is not None and bar.isHidden() == show:
+            bar.setVisible(show)
+        view = getattr(self, "tree_view", None)
+        if view is not None and view.isHidden() == show:
+            view.setVisible(show)
+        item = getattr(self, "_selected_files_item", None)
+        if item is not None and item.isHidden() == show:
+            item.setHidden(not show)
+        listing = getattr(self, "_bookmark_list", None)
+        if listing is not None:
+            listing.fit_height()
+        self._bm_panel_user_sized = sized
 
     def _bm_open_tab(self):
         index = getattr(self, "_BOOKMARKS_TAB_INDEX", None)

@@ -50,6 +50,7 @@ def _report_for(tmp_path, monkeypatch, raw_text):
     crash = io.StringIO()
     monkeypatch.setattr(startup_log, '_crash_file', crash)
     monkeypatch.setattr(faulthandler, 'enable', lambda **_: None)
+    monkeypatch.setattr(startup_log.crash_dump, 'install', lambda *a: True)   # not in pytest itself
     startup_log._enable_native_crash_dump(str(shareable))
     startup_log._native_file.close()
     return crash.getvalue()
@@ -78,3 +79,40 @@ def test_a_dump_with_no_normal_exit_is_a_crash(tmp_path, monkeypatch):
 
 def test_a_normal_run_with_nothing_dumped_reports_nothing(tmp_path, monkeypatch):
     assert _report_for(tmp_path, monkeypatch, f'\n{startup_log._EXIT_MARK}\n') == ''
+
+
+CRASH = r'''--- run 20261215-070452-1234
+Windows fatal exception: access violation
+
+Current thread 0x00002bc8 (most recent call first):
+  File "C:\Users\someone\FFS\ffs-explorer.py", line 7796 in _open_preferences
+'''
+
+
+def test_a_crash_is_kept_in_its_own_file_and_names_its_dump(tmp_path, monkeypatch):
+    """crash.log is replaced at every start: each crash is also kept in
+    shareable/crashes/, and the private dump of that run is named (not
+    copied: it can hold case text)."""
+    (tmp_path / 'logs').mkdir()
+    (tmp_path / 'logs' / 'crash-20261215-070452-1234.dmp').write_bytes(b'MDMP')
+    report = _report_for(tmp_path, monkeypatch, CRASH)
+    assert 'crash-20261215-070452-1234.dmp' in report
+    assert 'ffs-explorer.py:7796 _open_preferences' in report
+    kept = tmp_path / 'logs' / 'shareable' / 'crashes' / 'crash-20261215-070452-1234.log'
+    assert kept.read_text(encoding='utf-8').startswith('The previous run ended in a native crash:')
+    assert not list((tmp_path / 'logs' / 'shareable').rglob('*.dmp'))
+    # the next run's record starts with its own run mark
+    raw = (tmp_path / 'logs' / 'native_crash.raw').read_text(encoding='utf-8')
+    assert startup_log._run_stamp_of(raw)
+
+
+def test_a_crash_with_no_dump_says_nothing_of_one(tmp_path, monkeypatch):
+    report = _report_for(tmp_path, monkeypatch, CRASH)
+    assert '.dmp' not in report
+    assert (tmp_path / 'logs' / 'shareable' / 'crashes' / 'crash-20261215-070452-1234.log').exists()
+
+
+def test_a_handled_exception_is_not_kept_as_a_crash(tmp_path, monkeypatch):
+    _report_for(tmp_path, monkeypatch, CRASH + startup_log._EXIT_MARK + '\n')
+    assert not (tmp_path / 'logs' / 'shareable' / 'crashes').exists()
+

@@ -1,6 +1,12 @@
-"""Print the native call stacks in a crash.dmp written by app/startup_log.py.
+"""Print the native call stacks in a crash dump written by app/crash_dump.py
+(crash-<run>.dmp in the private log folder, beside native_crash.raw).
 
-usage: python scripts/read_crash_dump.py <crash.dmp> [--all]
+usage: python scripts/read_crash_dump.py <crash-....dmp> [--all]
+
+A dump from an access violation or other unhandled exception starts with
+the exception: its code, the address of the faulting instruction (module
+and offset) and, for an access violation, the address read or written.
+The crashed thread's stack is then read from the moment of the fault.
 
 Standard library only, no debugger needed. For each thread it scans the
 saved stack for return addresses: values that point into a loaded module
@@ -48,6 +54,26 @@ def _modules(buf, streams):
         base, size, _ck, _ts, name_rva = struct.unpack_from('<QIIII', buf, rva + 4 + 108 * i)
         mods.append((base, size, _mdstring(buf, name_rva)))
     return sorted(mods)
+
+
+_CODES = {0xC0000005: 'access violation', 0xC0000409: 'stack buffer overrun (fail fast)',
+          0xC00000FD: 'stack overflow', 0xC0000374: 'heap corruption',
+          0x80000003: 'breakpoint', 0xC000001D: 'illegal instruction'}
+
+
+def _exception(buf, streams):
+    """(thread id, code, fault address, parameters, rsp, rip) from the
+    exception stream, or None (a dump written on an abort has none)."""
+    if 6 not in streams:
+        return None
+    rva, _ = streams[6]
+    tid, = struct.unpack_from('<I', buf, rva)
+    code, _flags, _rec, addr, nparams = struct.unpack_from('<IIQQI', buf, rva + 8)
+    params = struct.unpack_from('<15Q', buf, rva + 8 + 32)[:min(nparams, 15)]
+    ctx_size, ctx_rva = struct.unpack_from('<II', buf, rva + 8 + 32 + 120)
+    rsp = struct.unpack_from('<Q', buf, ctx_rva + 0x98)[0] if ctx_size >= 0xA0 else None
+    rip = struct.unpack_from('<Q', buf, ctx_rva + 0xF8)[0] if ctx_size >= 0x100 else addr
+    return tid, code, addr, params, rsp, rip
 
 
 def _threads(buf, streams):
@@ -155,8 +181,30 @@ def main():
             return None
         return f'{os.path.basename(path)}!{pe.name(addr - base)}'
 
+    def where(addr):
+        i = bisect.bisect_right(bases, addr) - 1
+        if i >= 0 and mods[i][0] <= addr < mods[i][0] + mods[i][1]:
+            base, _size, path = mods[i]
+            pe = pes.get(path)
+            if pe is None:
+                pe = pes[path] = _Pe(path)
+            return f'{os.path.basename(path)}!{pe.name(addr - base) if pe.ok else hex(addr - base)}'
+        return f'{addr:#x} (in no loaded module)'
+
+    exc = _exception(buf, streams)
+    if exc:
+        etid, code, addr, params, ersp, _erip = exc
+        print(f'Exception {code:#010x} {_CODES.get(code, "")} in thread {etid:#x}')
+        print(f'  at {where(addr)}')
+        if code == 0xC0000005 and len(params) >= 2:
+            kind = {0: 'reading', 1: 'writing', 8: 'executing'}.get(params[0], f'access {params[0]}')
+            print(f'  {kind} address {params[1]:#x}'
+                  + ('  (a null pointer, or a small offset from one)' if params[1] < 0x10000 else ''))
+        print()
     stacks = []
     for tid, start, mem, rsp, _rip in _threads(buf, streams):
+        if exc and tid == exc[0] and exc[4] is not None:
+            rsp = exc[4]          # the stack as it was at the fault, not in the dump handler
         frames = []
         first = max(0, rsp - start)
         for off in range(first - first % 8, len(mem) - 7, 8):
@@ -166,6 +214,16 @@ def main():
         stacks.append((tid, frames))
     # The aborting thread is the one that ran startup_log's handler, which
     # called MiniDumpWriteDump (dbghelp.dll, which hands the work to dbgcore.dll).
+    if exc:
+        crashed = [s for s in stacks if s[0] == exc[0]]
+        show = stacks if '--all' in sys.argv else (crashed or stacks)
+        for tid, frames in show:
+            mark = '  <- crashed' if tid == exc[0] else ''
+            print(f'Thread {tid:#x}{mark}  ({len(frames)} likely return addresses, innermost first)')
+            for f in frames[:60]:
+                print('   ', f)
+            print()
+        return
     aborted = ([s for s in stacks if any(f.lower().startswith(('dbghelp.dll!', 'dbgcore.dll!')) for f in s[1])]
                or [s for s in stacks if any(f.lower().startswith('ucrtbase.dll!') for f in s[1])][:1])
     show = stacks if '--all' in sys.argv else (aborted or stacks)

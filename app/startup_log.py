@@ -11,6 +11,8 @@ import sys
 import threading
 import time
 
+import crash_dump
+
 LOG_NAME = 'ffs-explorer.log'
 CRASH_NAME = 'crash.log'
 MAX_BYTES = 1_000_000
@@ -133,6 +135,7 @@ def step(message: str) -> None:
 def window_shown() -> None:
     _cancel_watchdog()
     step('main window shown, event loop running')
+    crash_dump.reinstall()   # now Qt is up, in case a library replaced the filter
     try:
         import freeze_log
         freeze_log.start(_crash_file)
@@ -213,22 +216,39 @@ def _enable_native_crash_dump(directory: str) -> None:
             # (v0.50.150 test, 2026-12-14).
             ended_normally = text.rstrip().endswith(_EXIT_MARK)
             dump = text.rstrip()[:-len(_EXIT_MARK)] if ended_normally else text
+            prev_stamp = _run_stamp_of(dump)
             if not ended_normally:
                 head, message = ('The previous run ended in a native crash:',
                                  'The previous run ended in a native crash (stacks in crash.log)')
+                dmp = crash_dump.dump_name(prev_stamp) if prev_stamp else None
+                if dmp and os.path.exists(os.path.join(os.path.dirname(directory), dmp)):
+                    head += (f'\n(A Windows crash dump with the native stacks was saved in the '
+                             f'private log folder, not this one: {dmp}. It can hold case text; '
+                             f'read it there with scripts/read_crash_dump.py.)')
             else:
                 head, message = ('The previous run ended normally; during it Windows reported an '
                                  'exception that a library handled (not a crash):',
                                  'The previous run ended normally; an exception a library handled '
                                  'was reported by Windows (stacks in crash.log)')
             if shareable_native_dump(dump):
+                report = f'\n{head}\n' + ''.join(f'{line}\n' for line in shareable_native_dump(dump))
                 if _crash_file is not None:
-                    _crash_file.write(f'\n{head}\n')
-                    _crash_file.write(''.join(f'{line}\n' for line in shareable_native_dump(dump)))
+                    _crash_file.write(report)
                     _crash_file.flush()
+                if not ended_normally:
+                    # crash.log is replaced at every start, so a crash was gone
+                    # two starts later (v0.50.152 test, 2026-12-15): each one is
+                    # also kept in a file of its own.
+                    _keep_crash_report(directory, prev_stamp, report)
                 (_logger.info if ended_normally else _logger.error)('%s', message)
         import faulthandler
+        stamp = crash_dump.run_stamp()
         _native_file = open(raw, 'w', encoding='utf-8')
+        _native_file.write(f'{_RUN_MARK}{stamp}\n')
+        _native_file.flush()
+        # before faulthandler: it passes an abort on to the handler set here
+        crash_dump.prune(os.path.dirname(directory))
+        crash_dump.install(os.path.dirname(directory), stamp)
         faulthandler.enable(file=_native_file, all_threads=True)
         if sys.stderr is None:
             # A windowed build has no stderr, where Python writes why it
@@ -237,6 +257,34 @@ def _enable_native_crash_dump(directory: str) -> None:
             # Case, 2026-12-07). The same private file takes it.
             os.dup2(_native_file.fileno(), 2)
     except Exception:
+        pass
+
+
+_RUN_MARK = '--- run '
+KEEP_CRASH_REPORTS = 10
+
+
+def _run_stamp_of(text: str) -> str | None:
+    """The run id written first in native_crash.raw (crash_dump.run_stamp)."""
+    first = text.split('\n', 1)[0].strip()
+    stamp = first[len(_RUN_MARK):] if first.startswith(_RUN_MARK) else ''
+    return stamp if re.fullmatch(r'\d{8}-\d{6}-\d+', stamp) else None
+
+
+def _keep_crash_report(directory: str, stamp: str | None, report: str) -> None:
+    """The shareable report of one crash in shareable/crashes/, newest
+    KEEP_CRASH_REPORTS kept."""
+    try:
+        folder = os.path.join(directory, 'crashes')
+        os.makedirs(folder, exist_ok=True)
+        name = f'crash-{stamp or time.strftime("%Y%m%d-%H%M%S")}.log'
+        with open(os.path.join(folder, name), 'w', encoding='utf-8') as f:
+            f.write(report.lstrip('\n'))
+        kept = sorted((os.path.join(folder, n) for n in os.listdir(folder) if n.endswith('.log')),
+                      key=os.path.getmtime, reverse=True)
+        for old in kept[KEEP_CRASH_REPORTS:]:
+            os.remove(old)
+    except OSError:
         pass
 
 

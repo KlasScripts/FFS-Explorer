@@ -1061,9 +1061,14 @@ class ProcessDialog(QDialog):
         while the case finishes opening; if it cannot start, the stages run
         on threads here as before."""
         self._close_stage_host()
+        # Duplicate hashing runs beside the sweep and media metadata, and
+        # each would otherwise start its own full process pool (A-98).
+        share = stage_host.share_pool(
+            self._chk_dedup.isChecked(),
+            self._chk_embedded_media.isChecked() or self._chk_media_metadata.isChecked())
         try:
             self._host = stage_host.StageHost.start(
-                {'cpu': cpu, 'disk': process_stages.DISK_PROCESSES})
+                {'cpu': cpu, 'disk': process_stages.DISK_PROCESSES, 'share_pool': share})
         except stage_host.HostUnavailable as exc:
             startup_log.message('warning', f"Process Case: no stage process ({exc})")
             self._host = None

@@ -21,3 +21,28 @@ checking ground truth. About 8% of its links are inferred by a model, so
 treat them as leads. After changing code, `graphify update .` refreshes it
 (code only, no model, a few seconds). If the graph is missing or stale,
 just work without it.
+
+## Working alongside other agents
+
+Several agents (Claude, Codex, Grok, Cursor, and Claude on the Windows PC)
+work on this repo, sometimes at the same time. Each has its own folder, a
+git worktree on its own branch:
+
+| Agent | Folder | Branch |
+|---|---|---|
+| Claude (Mac) | `~/script/ios-ffs-browser` | `main` |
+| Codex | `~/script/ffs-codex` | `codex/work` |
+| Grok | `~/script/ffs-grok` | `grok/work` |
+| Cursor | `~/script/ffs-cursor` | `cursor/work` |
+| Claude (PC) | its own clone | `main`, pull before, push after |
+
+- Work only in the folder you were started in. Never edit files in another
+  agent's folder.
+- Never `git stash`, `checkout --`, `restore`, `reset` or `clean` changes you
+  did not make. If the tree holds changes that are not yours, leave them and
+  say so.
+- Before starting: `git fetch` and rebase your branch on `main`
+  (`git rebase main`). Commit on your branch; the owner merges into `main`.
+  Do not push to or merge into `main` unless the owner asks.
+- Each folder builds its own code graph (`graphify update .`); `venv` is a
+  link to the shared one in `~/script/ios-ffs-browser`.

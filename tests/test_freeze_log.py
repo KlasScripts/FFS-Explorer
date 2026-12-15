@@ -129,6 +129,7 @@ def test_every_missed_freeze_counted(fl):
     """While the watcher is shut out the GUI thread can freeze several
     times: beat() notes each one and all are logged (only the last was,
     first version 2026-11-20), the longest with what the watcher saw."""
+    fl._state['started'] = True     # a running logger (beats record nothing while off)
     fl._state['last'] = time.monotonic() - 0.7
     fl.beat()
     fl._state['last'] = time.monotonic() - 1.2
@@ -354,3 +355,16 @@ def test_started_again_after_stop_has_one_watcher_and_keeps_counts(fl):
     assert fl._state['count'] == 3 and not fl._state['stopped']
     time.sleep(fl.SAMPLE_S * 6)                    # the old watcher wakes and ends
     assert len(set(_watchers()) - before) == 1
+
+
+def test_beats_while_off_are_not_freezes_when_turned_on(fl, caplog):
+    """Beats run all session; with the logger off they must record nothing,
+    or turning it on reports the time since boot as one freeze (v0.50.155:
+    'GUI froze 16520.39 s' the moment the preference was ticked)."""
+    caplog.set_level(logging.INFO, logger='ffs_explorer.startup')
+    fl.beat()                      # first beat of the session: 'last' was 0.0
+    time.sleep(fl.THRESHOLD_S + 0.1)
+    fl.beat()                      # a real gap, while off
+    _run_as_gui(fl, lambda: _beat_for(fl, 0.5))
+    assert fl._state['count'] == 0
+    assert not [r for r in caplog.records if 'froze' in r.getMessage()]

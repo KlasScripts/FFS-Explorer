@@ -176,6 +176,11 @@ def beat() -> None:
     while len(_release) > 1:
         _release.pop(0)
     now = time.monotonic()
+    if not _state['started'] or _state['stopped']:
+        # off (the preference) or stopped: no gap is recorded, or turning
+        # it on reported the time since boot as one freeze (v0.50.155)
+        _state['last'] = now
+        return
     if now - _state['last'] >= THRESHOLD_S and not _state['in_freeze']:
         missed = _state['missed']
         if len(missed) < 200:

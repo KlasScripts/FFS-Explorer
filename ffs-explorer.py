@@ -8597,7 +8597,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._rebuild_file_view_from_checked()
             return
         if group_id is not None:
-            # a group: its files in their folders, the tree filtered to them
+            # a group: the Bookmarks tab, every bookmark in the group
             self._bm_activate_group(int(group_id))
 
     def _show_bookmark_panel_menu(self, point):
@@ -8618,10 +8618,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             # saved groups get these.
             if group_id != _SELECTED_FILES_SENTINEL:
                 menu.addSeparator()
-                files_act = QAction("Show files in the File Browser", self)
-                files_act.triggered.connect(partial(self._bm_show_files, group_id))
-                menu.addAction(files_act)
-                tab_act = QAction("Open in Bookmarks tab", self)
+                tab_act = QAction("Show all bookmarks", self)
                 tab_act.triggered.connect(partial(self._bm_show_summary, group_id))
                 menu.addAction(tab_act)
                 color_act = QAction("Change Color…", self)

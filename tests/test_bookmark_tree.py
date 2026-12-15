@@ -1,8 +1,8 @@
 """The bookmark panel as a tree in the real window: group > Searches /
-Artifacts > report / Files. The Bookmarks tab lists every bookmark. A
-group click shows its files in place, with the tree filtered to them.
-Switching to the Media Browser after that does not keep an unrelated
-selection."""
+Artifacts > report / Files. A group click lists every bookmark in that
+group on the Bookmarks tab; a child lists only that type. The folder
+tree stays hidden there. Switching to the Media Browser after that does
+not keep an unrelated selection."""
 import os
 import sys
 import time
@@ -105,17 +105,22 @@ def test_bookmark_tree_branches_summary_and_files(tmp_path):
     assert ("media", "cam/a.jpg") in seen and ("full", "cam/a.jpg") in seen
     assert ("file", "notes/a.txt") in seen
 
-    # the group: files in place, the tree filtered to them
+    # a group: the Bookmarks tab, every bookmark in the group
     w._on_bookmark_item_clicked(tree.indexFromItem(group_item()))
-    assert w._file_stack.currentIndex() == 0
-    assert "Library/SMS/sms.db" in w._checked_files
-    assert w._selected_only_mode and w._selected_only_chk.isChecked()
-    chk = getattr(w, "_selected_only_filter_chk", None)          # made with a case's tree
-    assert chk is None or chk.isChecked()
-    assert w.center_tabs.currentIndex() == 0
-    assert not w.tree_view.isHidden()
-    assert not w._folder_tree_bar.isHidden()
-    assert not w._selected_files_item.isHidden()
+    assert w.center_tabs.currentIndex() == w._BOOKMARKS_TAB_INDEX
+    assert w.tree_view.isHidden() and w._selected_files_item.isHidden()
+    assert _settle(app, lambda: w._bm_title.text() == "Evidence ▸ all bookmarks: 3")
+    assert sorted(w._bm_table.item(r, 1).text() for r in range(3)) == ["File", "Log record", "Report row"]
+    assert "Library/SMS/sms.db" not in w._checked_files
+
+    # a child type: only that type, still on the Bookmarks tab
+    files = next(group_item().child(i) for i in range(group_item().childCount())
+                 if group_item().child(i).text().startswith("Files"))
+    w._on_bookmark_item_clicked(tree.indexFromItem(files))
+    assert w.center_tabs.currentIndex() == w._BOOKMARKS_TAB_INDEX
+    assert w.tree_view.isHidden()
+    assert _settle(app, lambda: w._bm_title.text() == "Evidence ▸ Files: 1")
+    assert w._bm_table.item(0, 1).text() == "File"
     assert w._bookmark_media_hold
 
     # the Media Browser must not keep the previous, unrelated selection
@@ -170,6 +175,7 @@ def test_preview_go_and_media_hold_are_pure():
     and that a previous media selection is not treated as a bookmark."""
     from bookmark_tree import (
         bookmark_media_selection, go_tab, insitu_jumps, media_paths, preview_kind,
+        row_open_actions,
     )
     is_media = lambda path: str(path).endswith(".jpg")
     file_row = {"part": "files", "path": "notes/a.txt"}
@@ -185,8 +191,13 @@ def test_preview_go_and_media_hold_are_pure():
     assert go_tab(file_row, is_media) == "file"
     assert go_tab(media_row, is_media) == "media"
     assert go_tab(report, is_media) == "artifact"
-    assert go_tab(log, is_media) == "search"
-    assert go_tab(hit, is_media) == "search"
+    assert go_tab(log, is_media) is None
+    assert go_tab(hit, is_media) is None
+    assert row_open_actions(file_row, is_media) == ["Show in File Browser"]
+    assert row_open_actions(media_row, is_media) == ["Show in Media Browser", "Show in File Browser"]
+    assert row_open_actions(report, is_media) == ["Open row in report"]
+    assert row_open_actions(log, is_media) == []
+    assert row_open_actions(hit, is_media) == []
     assert media_paths([file_row, media_row, report], is_media) == ["cam/a.jpg"]
     assert bookmark_media_selection(["cam/a.jpg"], "DCIM/unrelated.jpg") is None
     assert bookmark_media_selection(["cam/a.jpg"], "cam/a.jpg") == "cam/a.jpg"

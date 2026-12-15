@@ -1355,6 +1355,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # are never tracked here, only a real saved group.
         self._active_bookmark_group_id: int | None = None
         self._active_bookmark_group_paths: set = set()
+        # While a bookmark view is what was just opened, the Media Browser
+        # shows that view's media (possibly none). It must not keep the
+        # previous folder's selection and present it as the bookmarks.
+        self._bookmark_media_hold = False
+        self._bookmark_media_paths: list = []
+        self._bm_opening_folder = False
+        self._bm_last_row = None
         # Folders that AREN'T themselves fully checked but contain (at
         # any depth) something that is — a checked descendant folder, or
         # an individually-ticked file — rendered as a "half tick"
@@ -1650,7 +1657,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.jump_btn.clicked.connect(self._show_jump_menu)
         self.collapse_btn = QPushButton("Collapse")
         self.collapse_btn.clicked.connect(self._collapse_tree)
-        tree_top = QHBoxLayout()
+        # One bar so the Bookmarks tab can hide the folder-tree controls
+        # and bring them back with the tree on the File Browser.
+        self._folder_tree_bar = QWidget()
+        tree_top = QHBoxLayout(self._folder_tree_bar)
+        tree_top.setContentsMargins(0, 0, 0, 0)
         tree_top.addWidget(tree_header)
         tree_top.addStretch()
         tree_top.addWidget(self._selected_only_chk)
@@ -1664,7 +1675,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(2)
-        left_layout.addLayout(tree_top)
+        left_layout.addWidget(self._folder_tree_bar)
 
         # Vertical splitter: tree_view top, bookmark panel bottom.
         self.left_splitter = QSplitter(Qt.Orientation.Vertical)
@@ -1912,12 +1923,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._nested_time_note.setVisible(False)
         file_tab_layout.addWidget(self._nested_time_note)
         self._file_listing = False
-        # The file table and the bookmark summary (a group or branch clicked
-        # in the bookmark tree) share this place; a file listing shows page 0.
+        # The file table. Bookmarks are their own centre tab, not a second
+        # page in this stack (the stack stays so a listing can still ask
+        # for the file table).
         from PySide6.QtWidgets import QStackedWidget
         self._file_stack = QStackedWidget()
         self._file_stack.addWidget(self.file_view)
-        self._file_stack.addWidget(self._bm_build_summary())
+        self._bookmark_tab = self._bm_build_summary()
         file_tab_layout.addWidget(self._file_stack)
 
         # ── Media Browser tab ───────────────────────────────────────────────
@@ -1939,6 +1951,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.center_tabs.addTab(search_tab,  "Keyword Search")     # 2
         self.center_tabs.addTab(artifact_tab,"Artifact Viewer")    # 3
         self.center_tabs.addTab(timeline_tab, "Timeline")          # 4 (TIMELINE_TAB_INDEX)
+        self._BOOKMARKS_TAB_INDEX = self.center_tabs.addTab(self._bookmark_tab, "Bookmarks")
         self.center_tabs.currentChanged.connect(self._on_center_tab_changed)
 
         # Ctrl+B — bookmark the current selection, in whichever of File
@@ -3112,7 +3125,15 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Switching away — restore tree if it was hidden
         if self.splitter.sizes()[0] == 0 and self._tree_splitter_sizes:
             self.splitter.setSizes(self._tree_splitter_sizes)
+        # The folder tree and Selected Files belong to the File Browser.
+        # The Bookmarks tab hides both; every other tab that shows this
+        # column puts them back.
+        self._bm_file_browser_chrome(index != getattr(self, "_BOOKMARKS_TAB_INDEX", -1))
         if index == 1:
+            # A bookmark view was just opened: show its media (or none),
+            # never the folder that happened to be open before.
+            if self._bm_take_media_tab():
+                return
             # Showing the embedded-media sweep's own results, OR a view's
             # files (_show_view_files) — leave either alone rather than
             # silently reverting to the last-selected folder. Only picking an ordinary folder again
@@ -3169,6 +3190,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             # Search hit or an Artifact record instead, from whatever tab
             # was active in between. See "Per-tab state on switching".
             self._resync_file_browser_preview()
+        elif index == getattr(self, "_BOOKMARKS_TAB_INDEX", -1):
+            # First visit lists every bookmark. A group or branch already
+            # chosen keeps that list and puts its preview back.
+            if self._bm_summary_key is None:
+                self._bm_show_all()
+            else:
+                self._bm_resync_preview()
 
     _TIME_HEADERS = ('Created', 'Changed', 'Modified')
 
@@ -4126,6 +4154,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         item = self.tree_model.itemFromIndex(index)
         if not item: return
         folder_path = item.data(Qt.ItemDataRole.UserRole)
+        # A real folder pick leaves the bookmark media hold, except the
+        # navigation a bookmark-group click does to open those files.
+        if not getattr(self, "_bm_opening_folder", False):
+            self._bookmark_media_hold = False
 
         # Display only -- see on_file_selected's own comment on
         # _display_path; folder_path itself (GUID intact) is what's
@@ -4509,6 +4541,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             # is actually clicked instead of paying it on every right-click.
             self._bookmark_submenu(
                 menu, partial(self._collect_bookmark_paths, folder_path))
+            self._bm_add_insitu_jumps(menu, folder_path)
             self._research_menu_action(menu, folder_path)
             menu.addSeparator()
             # Offered whenever this folder either still looks like a real,
@@ -5181,6 +5214,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if self.file_view.selectionModel().selectedRows():
             menu.addSeparator()
             self._bookmark_submenu(menu, self._get_paths_for_bookmark)
+        if ui_path:
+            self._bm_add_insitu_jumps(menu, ui_path)
 
         # User Media ignore list — added 2026-09-27, direct request:
         # "i also wa[n]t to be able to select a folder and file [and] be
@@ -8397,6 +8432,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # nothing to warn about switching TO it, since it can never
         # discard anything (it already IS whatever's currently ticked).
         sel_item = BookmarkItem()
+        self._selected_files_item = sel_item
         sel_item.setData(Qt.ItemDataRole.UserRole, _SELECTED_FILES_SENTINEL)
         sel_item.setToolTip(
             "Whatever is currently ticked in the tree or File Browser "
@@ -8461,6 +8497,14 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Pass the already-loaded groups so it doesn't reopen the results DB.
         if hasattr(self, 'search_scope_combo'):
             self._refresh_search_scope_combo(groups)
+        expanded = getattr(self, "_bm_expanded_group_id", None)
+        if expanded is not None:
+            self._bm_expand_group(expanded)
+        # A refresh rebuilds Selected Files visible. Hide it again when
+        # the Bookmarks tab is the one on screen.
+        if (getattr(self, "center_tabs", None) is not None
+                and self.center_tabs.currentIndex() == getattr(self, "_BOOKMARKS_TAB_INDEX", -1)):
+            self._bm_file_browser_chrome(False)
 
     def _show_user_media_folders(self) -> None:
         """The User Media and Web Cache Media views' "Folders…": Preferences ▸
@@ -8551,18 +8595,21 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             # a group that isn't even displayed any more.
             self._active_bookmark_group_id = None
             self._active_bookmark_group_paths = set()
+            self._bookmark_media_hold = False
+            self._bookmark_media_paths = []
             self._rebuild_file_view_from_checked()
             return
         if group_id is not None:
-            # a group: the summary of every bookmark in it (Files shows its files)
-            self._bm_show_summary(int(group_id))
+            # a group: the Bookmarks tab, every bookmark in the group
+            self._bm_activate_group(int(group_id))
 
     def _show_bookmark_panel_menu(self, point):
         item = self._bookmark_list.itemAt(point)
         if item is not None and isinstance(item.data(Qt.ItemDataRole.UserRole), tuple):
             branch = QMenu(self)
             self._bm_branch_menu(branch, item.data(Qt.ItemDataRole.UserRole))
-            branch.exec(self._bookmark_list.viewport().mapToGlobal(point))
+            if branch.actions():
+                branch.exec(self._bookmark_list.viewport().mapToGlobal(point))
             return
         menu = QMenu(self)
         new_act = QAction("New Group…", self)
@@ -8575,6 +8622,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             # saved groups get these.
             if group_id != _SELECTED_FILES_SENTINEL:
                 menu.addSeparator()
+                tab_act = QAction("Show all bookmarks", self)
+                tab_act.triggered.connect(partial(self._bm_show_summary, group_id))
+                menu.addAction(tab_act)
                 color_act = QAction("Change Color…", self)
                 color_act.triggered.connect(partial(self._change_bookmark_group_color, group_id))
                 menu.addAction(color_act)

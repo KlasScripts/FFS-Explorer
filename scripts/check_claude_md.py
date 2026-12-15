@@ -123,10 +123,18 @@ def check_module_table(text: str, blocking: list):
 def _tracked_app_files(app_dir):
     """app/-relative paths git tracks (index, so staged new files count), or
     None outside a git checkout (then every file on disk is checked)."""
+    import os
     import subprocess
+    # A commit hook sets GIT_DIR. Without a work tree, ls-files ignores
+    # this directory and lists the repository root, so every app module
+    # looks missing (seen from a linked worktree, 2026-12-15).
+    env = os.environ.copy()
+    env.pop("GIT_DIR", None)
+    env.pop("GIT_WORK_TREE", None)
+    env.pop("GIT_INDEX_FILE", None)
     try:
         out = subprocess.run(["git", "ls-files", "-z", "--", "."], cwd=app_dir,
-                             capture_output=True, check=True).stdout
+                             env=env, capture_output=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
     return {p for p in out.decode("utf-8", "replace").split("\0") if p}

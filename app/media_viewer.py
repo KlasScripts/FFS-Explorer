@@ -1986,6 +1986,7 @@ class MediaViewerMixin:
                 recovered = sum(1 for h in load_embedded_media_hits(db) if h.get('recovered'))
         except Exception:
             recovered = 0
+        self._bookmark_media_hold = False
         self._media_showing_embedded = True
         self._media_context = tuple(media_paths)
         # _start_thumbnail_load (below) renders the final status text
@@ -2319,6 +2320,7 @@ class MediaViewerMixin:
         # attribute's docstring, ffs-explorer.py's __init__)
         self._active_bookmark_group_id = None
         self._active_bookmark_group_paths = set()
+        self._bookmark_media_hold = False
         if getattr(self, '_selected_only_filter_chk', None) is not None:
             self._selected_only_filter_chk.setChecked(True)
         self._deselect_all_files()
@@ -2768,6 +2770,7 @@ class MediaViewerMixin:
         result IS the seen set — see _start_thumbnail_load's own
         docstring for the full root-cause writeup."""
         media_paths = self._user_media_seen_paths()
+        self._bookmark_media_hold = False
         self._media_showing_user_only = True
         self._media_context = tuple(media_paths)
         sort_desc = " marked \"Not Relevant\" in known user-created locations"
@@ -2798,6 +2801,7 @@ class MediaViewerMixin:
         are independent), not be silently dropped by the "hide seen
         files" preference."""
         media_paths = self._user_media_ignored_paths()
+        self._bookmark_media_hold = False
         self._media_showing_user_only = True
         self._media_context = tuple(media_paths)
         sort_desc = " excluded by the User Media ignore list"
@@ -3053,6 +3057,7 @@ class MediaViewerMixin:
         _recompute_media_all_paths/_load_media_page instead, never back
         through here), so resetting unconditionally on every call is
         correct, not just a narrow special case."""
+        self._bookmark_media_hold = False
         self._media_showing_embedded = False
         self._media_showing_user_only = False
         # inside a view (a folder of its Selected Only tree) the filter

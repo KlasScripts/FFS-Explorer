@@ -219,3 +219,26 @@ def test_peer_extraction_scopes_device_name_to_transfer_and_role():
     assert peer(inbound.replace("New incoming transfer X with items:", "Discovered device:")) == {}
     assert peer(inbound.replace("SenderID", "ReceiverID"))["peer_airdrop_id"] is None
     assert peer(outbound.replace("validated", "did NOT validate")) == {}
+
+
+
+def test_two_searches_publish_one_complete_staged_capture(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ready = Barrier(2)
+
+    def stage(source, entries, opener, folder, cancelled):
+        ready.wait(timeout=3)
+        (folder / "trace").write_text("complete")
+        return True
+
+    monkeypatch.setattr(unified_log_case, "_stage_capture", stage)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(unified_log_case._kept_capture, tmp_path, "capture", None,
+                            None, lambda: False) for _ in range(2)]
+        first, second = [job.result(timeout=5) for job in jobs]
+
+    assert first == second
+    assert (first / "trace").read_text() == "complete"
+    assert list(first.parent.iterdir()) == [first]

@@ -1,12 +1,11 @@
 """Shared capture discovery, temporary input staging, and case storage."""
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
@@ -67,6 +66,15 @@ def _captures(names):
     return {**{root: files for root, files in groups.items() if any(map(_trace, files))}, **nested}
 
 
+def _copy_member(contents, output, cancelled):
+    while not cancelled():
+        block = contents.read(1024 * 1024)
+        if not block:
+            return True
+        output.write(block)
+    return False
+
+
 def _stage_sysdiagnose(source, folder, cancelled=lambda: False):
     seen = set()
     capture_root = None
@@ -85,7 +93,8 @@ def _stage_sysdiagnose(source, folder, cancelled=lambda: False):
             target = folder / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.extractfile(member) as contents, target.open("wb") as output:
-                shutil.copyfileobj(contents, output)
+                if not _copy_member(contents, output, cancelled):
+                    return False
     # Read through the ZIP member trailer so its CRC is checked even if TAR
     # parsing stopped at the end-of-archive marker.
     while not cancelled() and source.read(1024 * 1024):
@@ -113,7 +122,8 @@ def _stage_capture(source, entries, open_entry, folder, cancelled=lambda: False)
         target = folder / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         with open_entry(name) as member, target.open("wb") as output:
-            shutil.copyfileobj(member, output)
+            if not _copy_member(member, output, cancelled):
+                return False
     return True
 
 
@@ -192,19 +202,29 @@ def window_records(zip_path, case_dir, adapter, start_ms, end_ms, cancelled=lamb
     for source, entries in sorted(captures.items()):
         if cancelled():
             return
-        with TemporaryDirectory(prefix="ffs-unified-window-") as temporary:
-            folder = Path(temporary)
-            staged = _stage_capture(source, entries, open_entry, folder, cancelled)
-            if cancelled():
-                return
-            if not staged:
-                continue
+        excluded = set(_excluded_traces(case_dir, _shared_capture(version, source), start_ms, end_ms))
+        if entries is not None and all(not _trace(name) or name in excluded for name in entries):
             found = True
-            excluded = _excluded_traces(case_dir, _shared_capture(version, source), start_ms, end_ms)
+            continue
+        cached = _capture_cache_path(case_dir, source)
+        cached_ready = (cached / ".complete").is_file()
+        workspace = (TemporaryDirectory(prefix="ffs-unified-window-")
+                     if excluded or not cached_ready else nullcontext())
+        with workspace as temporary:
+            if cached_ready:
+                folder = cached
+            else:
+                folder = Path(temporary)
+                if not _stage_capture(source, entries, open_entry, folder, cancelled):
+                    if cancelled():
+                        return
+                    continue
+            found = True
             options = {}
             if excluded:
-                plan = folder / "exclude.json"
-                plan.write_text(json.dumps(excluded))
+                # Keep excluded traces available for cross-file oversize references.
+                plan = Path(temporary) / "exclude.json"
+                plan.write_text(json.dumps(sorted(excluded)))
                 options["index_path"] = plan
             with closing(iter_logarchive(
                 binary, folder, workers=workers, rule="window", window=(start_ms, end_ms),
@@ -219,22 +239,27 @@ def window_records(zip_path, case_dir, adapter, start_ms, end_ms, cancelled=lamb
         raise ValueError("No readable Unified Log capture was found")
 
 
+def _capture_cache_path(case_dir, source):
+    return Path(case_dir) / "unified_log_inputs" / sha256(source.encode()).hexdigest()[:16]
+
+
 def _kept_capture(case_dir, source, entries, open_entry, cancelled):
-    """The capture's log files copied once into the case folder and reused by
-    every search (a copy per search cost 5.5 s on the CTF23 image). Written
-    to a .partial folder and renamed when complete."""
-    root = Path(case_dir) / "unified_log_inputs" / sha256(source.encode()).hexdigest()[:16]
+    """Publish a complete copy for reuse by searches and Timeline windows."""
+    root = _capture_cache_path(case_dir, source)
     if (root / ".complete").is_file():
         return root
-    partial = root.with_name(root.name + ".partial")
-    shutil.rmtree(partial, ignore_errors=True)
-    partial.mkdir(parents=True)
-    if not _stage_capture(source, entries, open_entry, partial, cancelled) or cancelled():
-        shutil.rmtree(partial, ignore_errors=True)
-        return None
-    (partial / ".complete").write_text(source, encoding="utf-8")
-    shutil.rmtree(root, ignore_errors=True)
-    partial.rename(root)
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=root.name + "-", dir=root.parent) as temporary:
+        partial = Path(temporary) / "capture"
+        partial.mkdir()
+        if not _stage_capture(source, entries, open_entry, partial, cancelled) or cancelled():
+            return None
+        (partial / ".complete").write_text(source, encoding="utf-8")
+        try:
+            partial.rename(root)
+        except OSError:
+            if not (root / ".complete").is_file():
+                raise
     return root
 
 

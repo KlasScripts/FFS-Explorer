@@ -15,6 +15,7 @@ and mode replaces it.
 """
 
 import time
+from functools import partial
 from contextlib import closing
 from datetime import datetime, timezone
 
@@ -36,7 +37,7 @@ HIT_FIELDS = ("timestamp", "timestamp_ms", "process", "pid", "event_type", "log_
               "subsystem", "category", "message", "evidence", "source_path", "capture")
 
 
-def save_search(case_dir, term, exact, records, *, record_count, complete, summaries, seconds):
+def save_search(case_dir, term, exact, records, *, record_count, complete, summaries, seconds, discarded=lambda: False):
     """Keep a search's records in caseresults.db, replacing an earlier run of
     the same term and mode. Qt-free (run on the search worker). Returns its id."""
     from db_utils import _open_results_db
@@ -55,6 +56,9 @@ def save_search(case_dir, term, exact, records, *, record_count, complete, summa
             f"INSERT INTO unified_log_search_hits (search_id, {', '.join(HIT_FIELDS)}) "
             f"VALUES (?{', ?' * len(HIT_FIELDS)})",
             ((search_id, *(record.get(field) for field in HIT_FIELDS)) for record in records))
+        if discarded():
+            db.rollback()
+            return None
     return search_id
 
 
@@ -131,9 +135,14 @@ class UnifiedLogSearchWorker(QThread):
         super().__init__(parent)
         self._args = (zip_path, case_dir, adapter, term, exact)
         self._stopped = False
+        self._discarded = False
 
     def stop(self):
         self._stopped = True
+
+    def discard(self):
+        self._discarded = True
+        self.stop()
 
     def run(self):
         import unified_log_case
@@ -159,10 +168,10 @@ class UnifiedLogSearchWorker(QThread):
             self.rows_found.emit(batch)
         seconds = time.monotonic() - started
         note = ""
-        if not error:
+        if not error and not self._discarded:
             try:
                 save_search(case_dir, term, exact, kept, record_count=count, complete=not self._stopped,
-                            summaries=summaries, seconds=seconds)
+                            summaries=summaries, seconds=seconds, discarded=lambda: self._discarded)
             except Exception as exc:      # the results stay on screen; say they were not kept
                 note = f"not kept for later review ({exc})"
         self.done.emit(count, error, summaries, self._stopped, seconds, note)
@@ -202,6 +211,8 @@ class UnifiedLogSearchMixin:
         self._ul_view.setVisible(False)
         layout.addWidget(self._ul_view, stretch=1)
         self._ul_worker = None
+        self._ul_request = 0
+        self._ul_cleanup = {}
         self._ul_term = ""
         self._ul_feed = []
 
@@ -219,27 +230,56 @@ class UnifiedLogSearchMixin:
         if not case_dir:
             self.search_status.setText("Open an FFS case to search the Unified Log.")
             return
-        self._ul_stop(wait=True)
+        self._ul_reset_request()
         self._ul_model.removeRows(0, self._ul_model.rowCount())
         self._ul_term = term
         exact = self.search_ul_exact.isChecked()
         worker = UnifiedLogSearchWorker(self.zip_path, case_dir, self._adapter, term, exact, parent=self)
         self._ul_worker = worker
-        worker.rows_found.connect(lambda rows, w=worker: self._ul_add_rows(rows) if w is self._ul_worker else None)
-        worker.stage.connect(lambda text, w=worker: self.search_status.setText(text) if w is self._ul_worker else None)
-        worker.done.connect(lambda *result, w=worker: self._ul_done(*result) if w is self._ul_worker else None)
+        worker.rows_found.connect(lambda rows: self._ul_add_rows(rows) if worker is self._ul_worker else None)
+        worker.stage.connect(lambda text: self.search_status.setText(text) if worker is self._ul_worker else None)
+        worker.done.connect(lambda *result: self._ul_done(*result) if worker is self._ul_worker else None)
+        cleanup = partial(self._ul_release_thread, worker)
+        self._ul_cleanup[worker] = cleanup
+        worker.finished.connect(cleanup, Qt.ConnectionType.QueuedConnection)
         self._ul_feed = []
         self.search_btn.setEnabled(False)
         self.search_stop_btn.setEnabled(True)
         self.search_status.setText("Unified Log: preparing…")
         worker.start()
 
-    def _ul_stop(self, wait=False):
+    def _ul_release_thread(self, worker):
+        # finished can arrive before Qt has completed thread teardown.
+        if not worker.wait(0):
+            QTimer.singleShot(10, lambda: self._ul_release_thread(worker))
+            return
+        worker.rows_found.disconnect()
+        worker.stage.disconnect()
+        worker.done.disconnect()
+        worker.finished.disconnect(self._ul_cleanup.pop(worker))
+        worker.setParent(None)
+
+    def _ul_stop(self):
         worker = getattr(self, "_ul_worker", None)
-        if worker is not None and worker.isRunning():
+        if worker is not None:
             worker.stop()
-            if wait:
-                worker.wait()
+
+    def _ul_reset_request(self):
+        if not hasattr(self, "_ul_request"):
+            return
+        self._ul_request += 1
+        worker, self._ul_worker = self._ul_worker, None
+        if worker is not None:
+            worker.discard()
+        self._ul_feed = []
+        self.search_btn.setEnabled(True)
+        self.search_stop_btn.setEnabled(False)
+
+    def _ul_shutdown(self):
+        self._ul_reset_request()
+        for worker in self.findChildren(UnifiedLogSearchWorker):
+            worker.discard()
+            worker.wait()
 
     def _ul_add_rows(self, records):
         # Sorting stays off while rows arrive (a re-sort per batch paused the
@@ -273,6 +313,7 @@ class UnifiedLogSearchMixin:
         self.search_status.setText(f"Unified Log: {self._ul_model.rowCount():,} records so far…")
 
     def _ul_done(self, count, error, summaries, stopped, seconds, save_note=""):
+        self._ul_worker = None
         self._ul_view.setSortingEnabled(True)
         self.search_btn.setEnabled(True)
         self.search_stop_btn.setEnabled(False)
@@ -322,7 +363,7 @@ class UnifiedLogSearchMixin:
         """A new case: no rows or kept search of the previous one stay on screen."""
         if not hasattr(self, "_ul_model"):
             return
-        self._ul_stop(wait=True)
+        self._ul_reset_request()
         self._ul_model.removeRows(0, self._ul_model.rowCount())
         self._ul_term = ""
         self._ul_feed = []
@@ -332,14 +373,20 @@ class UnifiedLogSearchMixin:
         case_dir = getattr(self, "_case_dir", None)
         if not case_dir:
             return
-        self._ul_stop(wait=True)
+        self._ul_reset_request()
         self._ul_feed = []
         self._ul_model.removeRows(0, self._ul_model.rowCount())
         self.search_status.setText("Opening a kept Unified Log search…")
+        request = self._ul_request
+
+        def failed(message):
+            self.search_status.setText(f"Could not open the kept search: {message}")
+            self._ul_saved_shown(False)
+
         off_window.run("unified log open", load_search, case_dir, search_id,
                        done=lambda result: self._ul_show_saved(case_dir, result),
-                       failed=lambda message: self.search_status.setText(
-                           f"Could not open the kept search: {message}"))
+                       failed=failed,
+                       still_valid=lambda: self._ul_request == request and self._case_dir == case_dir)
 
     def _ul_show_records(self, records, note):
         """Show *records* (e.g. a bookmark group's log records) in this
@@ -347,7 +394,7 @@ class UnifiedLogSearchMixin:
         if hasattr(self, "center_tabs"):
             self.center_tabs.setCurrentIndex(2)
         self.search_mode_combo.setCurrentIndex(self.search_mode_combo.findData("unified_log"))
-        self._ul_stop(wait=True)
+        self._ul_reset_request()
         self._ul_feed = []
         self._ul_model.removeRows(0, self._ul_model.rowCount())
         self._ul_add_rows(list(records))
@@ -371,12 +418,14 @@ class UnifiedLogSearchMixin:
                 f"{summary_text(meta)} · press Search to run it again")
         # in pieces, so a large kept search does not hold the window
         self._ul_feed = list(records)
-        self._ul_feed_note = note
+        request = self._ul_request
 
         def feed():
+            if request != self._ul_request:
+                return
             if not self._ul_feed:
                 self._ul_view.setSortingEnabled(True)
-                self.search_status.setText(self._ul_feed_note)
+                self.search_status.setText(note)
                 self._ul_saved_shown(True)
                 return
             chunk, self._ul_feed = self._ul_feed[:BATCH], self._ul_feed[BATCH:]

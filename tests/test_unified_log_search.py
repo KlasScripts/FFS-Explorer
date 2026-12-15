@@ -55,7 +55,7 @@ def test_launcher_passes_term_and_reads_summary(tmp_path):
     assert json.loads(lines[0])["search"]["decoded_files"] == 2
 
 
-def test_results_table_sorts_by_time_and_keeps_the_record():
+def test_results_table_sorts_by_time_and_keeps_the_record(monkeypatch):
     from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTreeView, QVBoxLayout, QWidget
     QApplication.instance() or QApplication([])
 
@@ -94,6 +94,36 @@ def test_results_table_sorts_by_time_and_keeps_the_record():
     assert host.search_status.text() == "2 log records for “bob” · decoded 3 of 949 trace files · 1.2 s"
     host._ul_done(0, "No Unified Log capture was found", [], False, 0.1)
     assert host.search_status.text() == "Unified Log search failed: No Unified Log capture was found"
+
+
+    # Queue results before clearing the view. Keep the worker alive until
+    # after clear returns so a synchronous wait would fail this check.
+    import threading
+
+    import unified_log_case
+
+    queued, release = threading.Event(), threading.Event()
+
+    def records(*args, **kwargs):
+        yield later
+        queued.set()
+        if not release.wait(3):
+            raise RuntimeError("case clear waited for the worker")
+
+    monkeypatch.setattr(uls, "BATCH", 1)
+    monkeypatch.setattr(unified_log_case, "search_records", records)
+    host._case_dir, host.zip_path, host._adapter = "case", "evidence.zip", None
+    host._ul_start("bob")
+    worker = host._ul_worker
+    try:
+        assert queued.wait(3)
+        host._ul_clear()
+        assert worker.isRunning()
+    finally:
+        release.set()
+        assert worker.wait(3000)
+    QApplication.processEvents()
+    assert host._ul_model.rowCount() == 0
 
 
 def test_context_menu_requires_resolved_time(monkeypatch):

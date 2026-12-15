@@ -3864,7 +3864,7 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
             self._leveldb_search_worker.stop()
 
     def _stop_keyword_search(self):
-        self._ul_stop(wait=True)
+        self._ul_reset_request()
         self._rs_stop(wait=True)
         names = getattr(self, '_name_search_worker', None)
         if names and names.isRunning():

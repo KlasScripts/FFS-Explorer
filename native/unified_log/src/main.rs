@@ -7,11 +7,12 @@ use macos_unifiedlogs::filesystem::{LogarchiveProvider, collect_tracev3_paths};
 use macos_unifiedlogs::logarchive::{load_timesync_data, visit_logarchive_tracev3_files};
 use regex::bytes::Regex;
 use rusqlite::{Connection, ffi, params};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
 use std::thread;
 
 const AIRDROP_PATTERN: &str = r"(?i-u:AirDrop ID|SharingDaemon State|Scanning mode|startSending|New incoming transfer|alertLog: idx:|Activating com\.apple\.sharing\.sharesheet)";
@@ -153,17 +154,32 @@ fn main() -> Result<(), Box<dyn Error>> {
             let window = &window;
             let search = &search;
             let value_files = &value_files;
-            scope.spawn(move || -> io::Result<(Vec<Value>, TraceRanges)> {
-                let mut matches = Vec::new();
+            // Unbounded, so no worker waits for the ones before it to be
+            // written out (a 128-row bound made a broad search on CTF23 4x
+            // slower, 12 s to 48 s); worker 0 still streams at once and the
+            // output keeps the worker order.
+            let (send, receive) = channel();
+            let job = scope.spawn(move || -> io::Result<TraceRanges> {
                 let mut ranges = TraceRanges::new();
                 let db = uses_sql.then(Connection::open_in_memory)
                     .transpose().map_err(io::Error::other)?;
                 let mut selection = db.as_ref().map(|db| db.prepare(IMPORTANT_QUERY))
                     .transpose().map_err(io::Error::other)?;
-                let mut query_error = None;
+                let mut worker_error = None;
+                // The entry's file, worked out once per file, not per entry:
+                // strip_prefix and hashing a Path walk its components, and
+                // did so for every entry (a fifth of a broad search's time).
+                let mut file: Option<(std::ffi::OsString, PathBuf, bool)> = None;
                 // Each worker can resolve oversize payloads anywhere in the archive.
                 visit_logarchive_tracev3_files(archive, files, |_, entry| {
-                    let relative = entry.evidence.strip_prefix(archive).unwrap_or(entry.evidence.as_path());
+                    if file.as_ref().is_none_or(|(path, _, _)| path.as_os_str() != entry.evidence.as_os_str()) {
+                        let relative = entry.evidence.strip_prefix(archive).unwrap_or(entry.evidence.as_path());
+                        let has_values = value_files.as_ref()
+                            .is_some_and(|values| values.contains(entry.evidence.as_path()));
+                        file = Some((entry.evidence.as_os_str().to_os_string(), relative.to_path_buf(), has_values));
+                    }
+                    let (_, relative, has_values) = file.as_ref().expect("set above");
+                    let (relative, has_values) = (relative.as_path(), *has_values);
                     let timestamp = ((window.is_some() || search.is_some() || range_index.is_some())
                         && timesync.contains_key(&entry.boot_uuid)).then(|| entry.timestamp());
                     if let Some(timestamp) = timestamp.filter(|_| range_index.is_some()) {
@@ -180,10 +196,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let selected = if let Some(window) = window {
                         timestamp.is_some_and(|stamp| window.contains(&stamp.timestamp_millis()))
                     } else if let Some((term, _)) = search {
-                        let build = value_files.as_ref().is_none_or(|values| {
-                            values.contains(entry.evidence.as_path())
-                                || entry.format_string.is_none_or(|template| term.message_matches(template))
-                        });
+                        let build = value_files.is_none() || has_values
+                            || entry.format_string.is_none_or(|template| term.message_matches(template));
                         build && term.message_matches(&entry.message())
                     } else if selected_by_airdrop {
                         true
@@ -201,7 +215,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             ) {
                                 Ok(selected) => selected,
                                 Err(error) => {
-                                    query_error = Some(error);
+                                    worker_error = Some(io::Error::other(error));
                                     return std::ops::ControlFlow::Break(());
                                 }
                             },
@@ -243,28 +257,32 @@ fn main() -> Result<(), Box<dyn Error>> {
                             row["labels"] = json!(names);
                             row["stages"] = json!(stages);
                         }
-                        matches.push(row);
+                        if send.send(row).is_err() {
+                            worker_error = Some(io::Error::new(io::ErrorKind::BrokenPipe, "result reader closed"));
+                            return std::ops::ControlFlow::Break(());
+                        }
                     }
                     std::ops::ControlFlow::Continue(())
                 })?;
-                if let Some(error) = query_error {
-                    return Err(io::Error::other(error));
+                if let Some(error) = worker_error {
+                    return Err(error);
                 }
-                Ok((matches, ranges))
-            })
+                Ok(ranges)
+            });
+            (receive, job)
         }).collect();
         let mut ranges = TraceRanges::new();
-        for job in jobs {
-            let (rows, worker_ranges) = job.join().map_err(|_| io::Error::other("decoder worker panicked"))??;
+        for (rows, job) in jobs {
+            for row in rows {
+                serde_json::to_writer(&mut stdout, &row)?;
+                writeln!(stdout)?;
+            }
+            let worker_ranges = job.join().map_err(|_| io::Error::other("decoder worker panicked"))??;
             for (trace, (first, last)) in worker_ranges {
                 ranges.entry(trace).and_modify(|bounds| {
                     bounds.0 = bounds.0.min(first);
                     bounds.1 = bounds.1.max(last);
                 }).or_insert((first, last));
-            }
-            for row in rows {
-                serde_json::to_writer(&mut stdout, &row)?;
-                writeln!(stdout)?;
             }
         }
         stdout.flush()?;

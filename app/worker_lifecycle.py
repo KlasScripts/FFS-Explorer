@@ -121,6 +121,7 @@ class WorkerLifecycleMixin:
         # running QThread destroyed with the window aborts Qt, and a search's
         # ffs-unified-log process would be left running (B-100).
         try:
+            self._ul_shutdown()
             self._stop_keyword_search()
         except Exception:
             pass

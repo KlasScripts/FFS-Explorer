@@ -9,7 +9,9 @@ tab 2026-12-15, owner design):
 
 The panel sits in the window's left column, so the same tree serves every
 tab. The Bookmarks tab lists bookmarks in one table. A click on a group
-opens that tab with every bookmark in the group. A click on a child shows
+opens that tab with every bookmark in the group. That click collapses every
+other group. The clicked group stays collapsed when it holds only files; any
+other type opens it fully, reports included. A click on a child shows
 only that type. A click on a row previews it with the viewer its type
 already uses. A file bookmark's right-click opens it in the File Browser.
 The Files child opens those files in the File Browser or the Media Browser.
@@ -219,6 +221,12 @@ def show_files_in_browser(on_file_tab, n_files, n_records) -> bool:
     return bool(on_file_tab and n_files and not n_records)
 
 
+def group_expands_fully(n_other) -> bool:
+    """A clicked group stays collapsed only when every bookmark in it is a
+    file. Any other type opens the group fully."""
+    return bool(n_other)
+
+
 def media_paths(rows, is_media) -> list:
     """File bookmarks that are media, in list order, each path once."""
     return paths_that_are_media(
@@ -425,32 +433,56 @@ class BookmarkViewMixin:
         on_file = (hasattr(self, "center_tabs")
                    and self.center_tabs.currentIndex() == 0)
         n_files, n_records = self._bm_group_counts(group_id)
+        self._bm_expand_group(group_id)
         if show_files_in_browser(on_file, n_files, n_records):
             self._bm_show_files(group_id)
             return
         self._bm_show_summary(group_id)
 
+    def _bm_other_types(self, item) -> int:
+        """Bookmark types under this group other than files, ignoring an
+        empty branch ("Searches  (0)")."""
+        n = 0
+        for i in range(item.childCount()):
+            child = item.child(i)
+            key = child.data(ROLE)
+            if not isinstance(key, tuple) or len(key) < 3 or key[2] == "files":
+                continue
+            if child.text().endswith("(0)"):
+                continue
+            n += 1
+        return n
+
     def _bm_expand_group(self, group_id):
-        """Open this group in the bookmark panel, and every branch under
-        it, so the group is fully open when its folder is shown."""
+        """One group is current. Every other group collapses. This group
+        stays collapsed when it holds only files. Any other bookmark type
+        opens it fully, so the reports under Artifacts are visible."""
         tree = getattr(self, "_bookmark_list", None)
         if tree is None or group_id is None:
             return
         self._bm_expanded_group_id = group_id
+        chosen = None
         for i in range(tree.topLevelItemCount()):
             item = tree.topLevelItem(i)
             if item.data(ROLE) != group_id:
+                item.setExpanded(False)
                 continue
-
-            def open_all(node):
-                node.setExpanded(True)
-                for c in range(node.childCount()):
-                    open_all(node.child(c))
-
-            open_all(item)
-            tree.scrollToItem(item)
+            chosen = item
+        if chosen is None:
             tree.fit_height()
             return
+
+        def open_all(node):
+            node.setExpanded(True)
+            for c in range(node.childCount()):
+                open_all(node.child(c))
+
+        if group_expands_fully(self._bm_other_types(chosen)):
+            open_all(chosen)
+        else:
+            chosen.setExpanded(False)
+        tree.scrollToItem(chosen)
+        tree.fit_height()
 
     def _bm_branch_menu(self, menu, key):
         """A Files child opens in the File Browser or the Media Browser.

@@ -142,10 +142,14 @@ def test_bookmark_tree_branches_summary_and_files(tmp_path):
     assert w.center_tabs.currentIndex() == 1
     assert shown[-1] == ["cam/a.jpg"]
 
-    # the group opens fully when its folder is shown
+    # a group with another type opens fully; every other group collapses
+    other = next(tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
+                 if tree.topLevelItem(i).text().startswith("Interesting"))
+    other.setExpanded(True)
     w._bm_expand_group(group)
     assert group_item().isExpanded()
     assert group_item().child(1).isExpanded()          # Artifacts, and its report
+    assert not other.isExpanded()
 
     # files only, and the File Browser is showing: stay there
     calls = []
@@ -195,8 +199,8 @@ def test_preview_go_and_media_hold_are_pure():
     """Filter and navigation without a window: which preview, which tab,
     and that a previous media selection is not treated as a bookmark."""
     from bookmark_tree import (
-        bookmark_media_selection, branch_actions, go_tab, insitu_jumps, media_paths,
-        preview_kind, row_open_actions, show_files_in_browser,
+        bookmark_media_selection, branch_actions, go_tab, group_expands_fully,
+        insitu_jumps, media_paths, preview_kind, row_open_actions, show_files_in_browser,
     )
     is_media = lambda path: str(path).endswith(".jpg")
     file_row = {"part": "files", "path": "notes/a.txt"}
@@ -223,6 +227,8 @@ def test_preview_go_and_media_hold_are_pure():
     assert branch_actions("searches") == []
     assert branch_actions("artifacts") == []
     assert branch_actions("artifacts", "sms") == ["Open report"]
+    assert group_expands_fully(0) is False
+    assert group_expands_fully(2) is True
     assert show_files_in_browser(True, 2, 0) is True
     assert show_files_in_browser(False, 2, 0) is False
     assert show_files_in_browser(True, 2, 1) is False
@@ -281,6 +287,55 @@ def test_open_report_menu_shows_the_report(tmp_path):
     for action in files.actions():
         action.trigger()
     assert calls == [("file", group), ("media", group)]
+    w.close()
+
+
+def test_files_only_group_stays_collapsed(tmp_path):
+    """A files-only group stays collapsed. A group with any other type
+    opens fully, and the files-only group collapses."""
+    from PySide6.QtWidgets import QApplication
+    from db_utils import _open_results_db, get_or_create_bookmark_group, save_bookmark_entries
+    import bookmark_records as br
+    from types import SimpleNamespace
+    from artifact_db import write_artifact_results
+
+    app = QApplication.instance() or QApplication([])
+    case = str(tmp_path)
+    with closing(_open_results_db(case)) as db:
+        files_only = get_or_create_bookmark_group(db, "Photos")
+        mixed = get_or_create_bookmark_group(db, "Evidence")
+        save_bookmark_entries(db, files_only, [("Media/DCIM/1.jpg", "1.jpg")])
+        save_bookmark_entries(db, mixed, [("Library/SMS/sms.db", "sms.db")])
+        write_artifact_results(db, "sms", [{"sender": "Bob", "text": "hello"}])
+        mod = SimpleNamespace(name="SMS Messages", core_fields=["sender", "text"])
+        br.add(db, mixed, [br.report_row_record("sms", mod, {"sender": "Bob", "text": "hello"}, 1)])
+
+    m = _main_module()
+    w = m.FastZipBrowser()
+    w._case_dir = case
+    w._refresh_bookmark_panel()
+    tree = w._bookmark_list
+
+    def named(prefix):
+        for i in range(tree.topLevelItemCount()):
+            item = tree.topLevelItem(i)
+            if item.text().startswith(prefix):
+                return item
+        return None
+
+    assert _settle(app, lambda: named("Photos") is not None and named("Evidence") is not None
+                   and named("Evidence").childCount() == 3)
+    photos, evidence = named("Photos"), named("Evidence")
+    w._on_bookmark_item_clicked(tree.indexFromItem(photos))
+    assert not photos.isExpanded()
+    assert not evidence.isExpanded()
+    w._on_bookmark_item_clicked(tree.indexFromItem(evidence))
+    assert evidence.isExpanded()
+    artifacts = evidence.child(1)
+    assert artifacts.text().startswith("Artifacts")
+    assert artifacts.isExpanded()
+    assert artifacts.childCount() == 1
+    assert not photos.isExpanded()
     w.close()
 
 

@@ -17,7 +17,7 @@ Everything else (bookmarks, Media Browser, keyword search, the tree UI) is
 built on these.
 
 **Always run with the project venv:** `venv/bin/python ffs-explorer.py`
-(system Python lacks PySide6). `ffs-explorer.py` is ~14k lines; use the
+(system Python lacks PySide6). `ffs-explorer.py` is ~11.7k lines; use the
 section map below instead of reading it whole.
 
 ## Where things are documented — read this first
@@ -59,7 +59,7 @@ separate **process** (`ffs_metadata.py`) and the embedded-media sweep in a
 ## Data flow (opening an archive)
 
 1. `FastZipBrowser.start_loading()` → case dir chosen/created.
-2. `ZipMetadataWorker` → `app/ffs_metadata.py parse_archive_metadata()` in a
+2. `ZipMetadataWorker` (`app/zip_metadata_worker.py`) → `app/ffs_metadata.py parse_archive_metadata()` in a
    child process: central-directory parse, `ui_metadata` build, folder
    tree/sizes. A snapshot is saved to the case dir (msgpack) so re-opens are
    instant.
@@ -233,6 +233,10 @@ Which table belongs where and why: `ASSUMPTIONS.md` §13.
 | `preferences_dialog.py` | `PreferencesDialog`: the Preferences window and its tabs. |
 | `process_stage_workers.py` | Process Case's stage threads (`_StageThread` and one subclass per stage: header scan, nested archives, integrity, embedded media, media metadata, duplicates, LevelDB index, single-file scan), `_run_stage`, and the integrity check's sidecar-hash reading. |
 | `process_dialog.py` | `ProcessDialog`: the Process Case window; picks and runs the stages in order. |
+| `zip_metadata_worker.py` | `ZipMetadataWorker`: a case's first open and later loads (the archive parse in a child process, `_ffs_parse_child`; nested and embedded items planned into the tree, `_nested_inject_plan` / `_embedded_inject_plan`), `wait_for_parse_tail`. Tests patch the parse here, not on the main module. |
+| `file_table_model.py` | `FileTableModel`: the File Browser's table (rows, column tooltips, sorting) and the metadata column names (`_EXIF_HEADERS`, `_META_COL_HEADERS`). |
+| `lazy_selection_model.py` | `LazySelectionModel`: the Show Only Selected table, rows built when first shown; sliced sorting (`_run_in_slices`, `_sorted_in_slices`) and `FRAME_BUDGET_SECS`. |
+| `extractor_worker.py` | `ExtractorWorker`: exports files from the archive, with Windows-safe export paths (`_sanitize_export_rel`, `_fs_path`). |
 | `dialog_helpers.py` | Shared Qt dialog-construction helpers; no business logic. |
 | `startup_log.py` | Bounded startup/error log + crash/stall snapshot (`Tools → Open Log Folder`). Qt-free. |
 | `freeze_log.py` | GUI-freeze logger: a QTimer beat from `main()`; a watcher thread logs each freeze over 0.5 s to the startup log with the GUI thread's sampled stack, the call it is in (read from the bytecode; `exec()` = inside Qt) and the other busy threads (code locations only, no values); when the watcher itself was shut out it names the thread that used the CPU meanwhile (per-thread CPU time: the lock holder), or says no CPU was free; `beat()` notes a gap the watcher missed; faulthandler dump to crash.log at 15 s; exit watchdog ends a process still alive 20 s after "exiting". Qt-free. |
@@ -317,11 +321,12 @@ grep -n "^class \|^def \|^    def " ffs-explorer.py     # whole file's structure
 ```
 
 File order, top to bottom:
-- Module-level helpers: device-info readers, photo-flag rules, export path sanitizers.
-- `ExtractorWorker`: archive discovery/classification.
-- `ZipMetadataWorker`: first-open orchestration.
-- `FileTableModel` + its filter proxy.
-- Moved to `app/` (imported back under the same names): prefs and worker
+- Module-level helpers: device-info readers, photo-flag rules, column
+  formatting; the table's filter proxy and delegates.
+- Moved to `app/` (imported back under the same names): `ZipMetadataWorker`
+  (`zip_metadata_worker.py`), `FileTableModel` (`file_table_model.py`),
+  `LazySelectionModel` (`lazy_selection_model.py`), `ExtractorWorker`
+  (`extractor_worker.py`), prefs and worker
   counts (`app_prefs.py`), thread pools (`bg_pools.py`), header-scan helpers,
   `CaseSettingsDialog`, `PreferencesDialog`, `ProcessDialog` and its stage
   workers (`process_dialog.py`, `process_stage_workers.py`),

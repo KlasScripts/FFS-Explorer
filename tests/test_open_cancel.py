@@ -105,6 +105,7 @@ def test_cancel_during_the_index_build(tmp_path, monkeypatch):
 
 def test_cancel_during_the_parse(tmp_path, monkeypatch):
     m = _main()
-    monkeypatch.setattr(m, '_ffs_parse_child', helpers.slow_parse_child)
+    import zip_metadata_worker   # ZipMetadataWorker starts the child from its own module
+    monkeypatch.setattr(zip_metadata_worker, '_ffs_parse_child', helpers.slow_parse_child)
     zp, case = _case(tmp_path)
     _cancel_when_running(m, zp, case, 'parse', 1, monkeypatch)

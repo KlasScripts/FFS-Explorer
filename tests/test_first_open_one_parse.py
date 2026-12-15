@@ -82,6 +82,7 @@ def _values(got):
 
 def test_child_and_in_thread_parse_save_the_same_case(tmp_path, monkeypatch):
     m = _main()
+    import zip_metadata_worker   # ZipMetadataWorker calls the parse from its own module
     zp, case = _case(tmp_path, 'child')
     got, _ = _open(m, zp, case)
     assert len(got) == 1
@@ -105,7 +106,7 @@ def test_child_and_in_thread_parse_save_the_same_case(tmp_path, monkeypatch):
     assert _saved(case2) == child_saved
 
     # a reopen reads the saved case, with no parse at all
-    monkeypatch.setattr(m, 'parse_archive_metadata',
+    monkeypatch.setattr(zip_metadata_worker, 'parse_archive_metadata',
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError('parsed again')))
     got3, _ = _open(m, zp2, case2)
     assert len(got3) == 1 and sorted(got3[0][1]) == child_tree
@@ -113,21 +114,23 @@ def test_child_and_in_thread_parse_save_the_same_case(tmp_path, monkeypatch):
 
 def test_a_failed_parse_ends_the_open_without_a_tree(tmp_path, monkeypatch):
     m = _main()
+    import zip_metadata_worker   # ZipMetadataWorker calls the parse from its own module
     zp, case = _case(tmp_path, 'fail')
     monkeypatch.setattr(m.ZipMetadataWorker, '_parse_in_subprocess', lambda self: False)
 
     def boom(*a, **k):
         raise RuntimeError('bad archive')
-    monkeypatch.setattr(m, 'parse_archive_metadata', boom)
+    monkeypatch.setattr(zip_metadata_worker, 'parse_archive_metadata', boom)
     got, status = _open(m, zp, case)
     assert got == []
     assert any('Metadata parse error: bad archive' in s for s in status)
 
 
 def test_the_old_parse_steps_are_gone():
-    src = open(os.path.join(ROOT, 'ffs-explorer.py'), encoding='utf-8').read()
+    src = open(os.path.join(ROOT, 'app', 'zip_metadata_worker.py'), encoding='utf-8').read()
     start = src.index('class ZipMetadataWorker(QThread):')
-    body = src[start:src.index('\nclass ', start + 10)]
+    end = src.find('\nclass ', start + 10)
+    body = src[start:end if end > 0 else len(src)]
     run = body[body.index('    def run(self):'):]
     for gone in ('build_ui_metadata', 'pack_snapshot', '_scan_headers_once_per_copy',
                  'repair_guid_map'):

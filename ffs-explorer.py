@@ -1086,25 +1086,22 @@ def _set_metadata_many(metadata, items: dict, not_stored=None) -> None:
         metadata.update(items)
 
 
-class _LabelsNeverWiden(QObject):
+def _labels_never_widen(window) -> None:
     """A one-line QLabel is at least as wide as its text, so a long path or
     summary line made its pane, and the window, as wide as the text
     (2026-12-11 sweep of every tab: the preview's file-path line wanted
     980 px, the Database tab's table line and the report's deleted-records
     line more). Each label in the main window, made now or later, gets a
-    minimum width of 1 as it is first shown, unless it set its own: it
-    keeps its full width while there is room and is cut off when there is
-    not, and the dividers can still be dragged."""
-
-    def __init__(self, window):
-        super().__init__(window)
-        self._window = window
-
-    def eventFilter(self, obj, event):
-        if (event.type() == QEvent.Type.Polish and isinstance(obj, QLabel)
-                and obj.minimumWidth() == 0 and obj.window() is self._window):
-            obj.setMinimumWidth(1)
-        return False
+    minimum width of 1, unless it set its own: it keeps its full width
+    while there is room and is cut off when there is not, and the dividers
+    can still be dragged. Run by FastZipBrowser.event before each relayout
+    of the window. It was a Python event filter on the whole application
+    until 2026-12-15: every event of every object then went through
+    PySide's wrapper lookup, which crashed (access violation) on an object
+    being torn down while a web view was checking cached pages."""
+    for label in window.findChildren(QLabel):
+        if label.minimumWidth() == 0 and label.window() is window:
+            label.setMinimumWidth(1)
 
 
 class _TreeRowSpacing(QStyledItemDelegate):
@@ -1482,7 +1479,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # its own also stops the growth (Qt never raises a minimum that was
         # set explicitly); both are kept so neither is load-bearing alone.
         self.layout().setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
-        QApplication.instance().installEventFilter(_LabelsNeverWiden(self))
         self.setMinimumSize(800, 500)
         layout = QVBoxLayout(main_widget)
         layout.setContentsMargins(6, 6, 6, 4)
@@ -5501,6 +5497,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 self.update_dropdown_ui()
             path = new_path
         self.start_loading(path)
+
+    def event(self, event):
+        # before Qt lays the window out again: a label added since gives way
+        # (_labels_never_widen) instead of widening the window
+        if event.type() == QEvent.Type.LayoutRequest:
+            _labels_never_widen(self)
+        return super().event(event)
 
     def showEvent(self, event):
         super().showEvent(event)

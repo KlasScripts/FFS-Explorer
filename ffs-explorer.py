@@ -8497,6 +8497,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Pass the already-loaded groups so it doesn't reopen the results DB.
         if hasattr(self, 'search_scope_combo'):
             self._refresh_search_scope_combo(groups)
+        expanded = getattr(self, "_bm_expanded_group_id", None)
+        if expanded is not None:
+            self._bm_expand_group(expanded)
         # A refresh rebuilds Selected Files visible. Hide it again when
         # the Bookmarks tab is the one on screen.
         if (getattr(self, "center_tabs", None) is not None
@@ -8605,7 +8608,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if item is not None and isinstance(item.data(Qt.ItemDataRole.UserRole), tuple):
             branch = QMenu(self)
             self._bm_branch_menu(branch, item.data(Qt.ItemDataRole.UserRole))
-            branch.exec(self._bookmark_list.viewport().mapToGlobal(point))
+            if branch.actions():
+                branch.exec(self._bookmark_list.viewport().mapToGlobal(point))
             return
         menu = QMenu(self)
         new_act = QAction("New Group…", self)

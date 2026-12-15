@@ -141,6 +141,27 @@ def test_bookmark_tree_branches_summary_and_files(tmp_path):
     w._bm_go({"part": "files", "path": "cam/a.jpg", "name": "a.jpg"})
     assert w.center_tabs.currentIndex() == 1
     assert shown[-1] == ["cam/a.jpg"]
+
+    # the group opens fully when its folder is shown
+    w._bm_expand_group(group)
+    assert group_item().isExpanded()
+    assert group_item().child(1).isExpanded()          # Artifacts, and its report
+
+    # files only, and the File Browser is showing: stay there
+    calls = []
+    w._bm_show_files = lambda gid: calls.append(("files", gid)) or True
+    w._bm_show_summary = lambda *args: calls.append(("summary", args))
+    w.center_tabs.setCurrentIndex(0)
+    w._bm_group_counts = lambda gid: (3, 0)
+    w._bm_activate_group(7)
+    assert calls == [("files", 7)]
+    w.center_tabs.setCurrentIndex(w._BOOKMARKS_TAB_INDEX)
+    w._bm_activate_group(7)
+    assert calls[-1] == ("summary", (7,))
+    w.center_tabs.setCurrentIndex(0)
+    w._bm_group_counts = lambda gid: (3, 1)
+    w._bm_activate_group(8)
+    assert calls[-1] == ("summary", (8,))
     w.close()
 
 
@@ -174,8 +195,8 @@ def test_preview_go_and_media_hold_are_pure():
     """Filter and navigation without a window: which preview, which tab,
     and that a previous media selection is not treated as a bookmark."""
     from bookmark_tree import (
-        bookmark_media_selection, go_tab, insitu_jumps, media_paths, preview_kind,
-        row_open_actions,
+        bookmark_media_selection, branch_actions, go_tab, insitu_jumps, media_paths,
+        preview_kind, row_open_actions, show_files_in_browser,
     )
     is_media = lambda path: str(path).endswith(".jpg")
     file_row = {"part": "files", "path": "notes/a.txt"}
@@ -194,10 +215,18 @@ def test_preview_go_and_media_hold_are_pure():
     assert go_tab(log, is_media) is None
     assert go_tab(hit, is_media) is None
     assert row_open_actions(file_row, is_media) == ["Show in File Browser"]
-    assert row_open_actions(media_row, is_media) == ["Show in Media Browser", "Show in File Browser"]
-    assert row_open_actions(report, is_media) == ["Open row in report"]
+    assert row_open_actions(media_row, is_media) == ["Show in File Browser"]
+    assert row_open_actions(report, is_media) == []
     assert row_open_actions(log, is_media) == []
     assert row_open_actions(hit, is_media) == []
+    assert branch_actions("files") == ["Show in Bookmarks tab", "Open in Media Browser"]
+    assert branch_actions("searches") == []
+    assert branch_actions("artifacts") == []
+    assert branch_actions("artifacts", "sms") == ["Open report"]
+    assert show_files_in_browser(True, 2, 0) is True
+    assert show_files_in_browser(False, 2, 0) is False
+    assert show_files_in_browser(True, 2, 1) is False
+    assert show_files_in_browser(True, 0, 0) is False
     assert media_paths([file_row, media_row, report], is_media) == ["cam/a.jpg"]
     assert bookmark_media_selection(["cam/a.jpg"], "DCIM/unrelated.jpg") is None
     assert bookmark_media_selection(["cam/a.jpg"], "cam/a.jpg") == "cam/a.jpg"

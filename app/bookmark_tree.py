@@ -183,8 +183,8 @@ def preview_kind(row, is_media) -> str:
 
 
 def go_tab(row, is_media):
-    """Where a right-click opens this bookmark: file, media or artifact.
-    A search record or a keyword hit has nowhere to go."""
+    """Where a double-click opens this bookmark. A right-click menu is
+    narrower: see row_open_actions. Search and artifact rows have no menu."""
     if row.get("part") == "files":
         return "media" if is_media(row.get("path") or "") else "file"
     if row.get("part") == "artifacts":
@@ -192,17 +192,29 @@ def go_tab(row, is_media):
     return None
 
 
-def row_open_actions(row, is_media) -> list:
-    """Right-click labels that open this row in its own tab. Search
-    records and keyword hits have none."""
-    where = go_tab(row, is_media)
-    if where == "media":
-        return ["Show in Media Browser", "Show in File Browser"]
-    if where == "file":
+def row_open_actions(row, _is_media) -> list:
+    """Right-click labels for one bookmark row. A file can open in the
+    File Browser. A search or an artifact bookmark has no menu."""
+    if row.get("part") == "files":
         return ["Show in File Browser"]
-    if where == "artifact":
-        return ["Open row in report"]
     return []
+
+
+def branch_actions(part, source=None) -> list:
+    """Right-click labels for a child under a bookmark group. Searches
+    and the Artifacts heading have none. A report keeps Open report,
+    without Show in Bookmarks tab. Files can open in the Media Browser."""
+    if part == "files":
+        return ["Show in Bookmarks tab", "Open in Media Browser"]
+    if part == "artifacts" and source:
+        return ["Open report"]
+    return []
+
+
+def show_files_in_browser(on_file_tab, n_files, n_records) -> bool:
+    """A group header clicked on the File Browser shows its files there
+    when the group holds files and nothing else."""
+    return bool(on_file_tab and n_files and not n_records)
 
 
 def media_paths(rows, is_media) -> list:
@@ -377,6 +389,7 @@ class BookmarkViewMixin:
         n = len(entries)
         self.status_bar.showMessage(
             f"{n:,} bookmarked file{'' if n == 1 else 's'} ticked; the tree shows the selected files.", 6000)
+        self._bm_expand_group(group_id)
         return True
 
     def _bm_group_has_records(self, group_id) -> bool:
@@ -392,20 +405,85 @@ class BookmarkViewMixin:
         n_logs = mine.get(bookmark_records.LOG_RECORD, 0) + mine.get(bookmark_records.SEARCH_HIT, 0)
         return bool(n_rows or n_logs)
 
+    def _bm_group_counts(self, group_id):
+        """(file bookmarks, other bookmarks) for this group."""
+        import bookmark_records
+        from db_utils import _open_results_db, load_bookmark_entries
+        try:
+            with closing(_open_results_db(self._case_dir)) as db:
+                return (len(load_bookmark_entries(db, group_id)),
+                        len(bookmark_records.load(db, group_id)))
+        except Exception:
+            return 0, 0
+
     def _bm_activate_group(self, group_id):
-        """A group click: the Bookmarks tab, every bookmark in the group."""
+        """A group click lists every bookmark in the group on the
+        Bookmarks tab. On the File Browser, a group that holds only
+        files stays there and shows those files."""
+        on_file = (hasattr(self, "center_tabs")
+                   and self.center_tabs.currentIndex() == 0)
+        n_files, n_records = self._bm_group_counts(group_id)
+        if show_files_in_browser(on_file, n_files, n_records):
+            self._bm_show_files(group_id)
+            return
         self._bm_show_summary(group_id)
 
+    def _bm_expand_group(self, group_id):
+        """Open this group in the bookmark panel, and every branch under
+        it, so the group is fully open when its folder is shown."""
+        tree = getattr(self, "_bookmark_list", None)
+        if tree is None or group_id is None:
+            return
+        self._bm_expanded_group_id = group_id
+        for i in range(tree.topLevelItemCount()):
+            item = tree.topLevelItem(i)
+            if item.data(ROLE) != group_id:
+                continue
+
+            def open_all(node):
+                node.setExpanded(True)
+                for c in range(node.childCount()):
+                    open_all(node.child(c))
+
+            open_all(item)
+            tree.scrollToItem(item)
+            tree.fit_height()
+            return
+
     def _bm_branch_menu(self, menu, key):
-        """A branch's menu lists it in the Bookmarks table. A report can
-        also open in the Artifact Viewer. Searches are not offered a jump
-        to Keyword Search."""
+        """A Files child can open in the Bookmarks tab or the Media
+        Browser. A report can open in the Artifact Viewer. Searches,
+        and the Artifacts heading, have no menu."""
         _tag, group_id, part, source = key
-        menu.addAction("Show in Bookmarks tab").triggered.connect(
-            lambda: self._bm_show_summary(group_id, part, source))
-        if part == "artifacts" and source:
-            menu.addAction("Open report").triggered.connect(
-                lambda: self._bm_open_report(group_id, source))
+        for label in branch_actions(part, source):
+            if label == "Show in Bookmarks tab":
+                menu.addAction(label).triggered.connect(
+                    lambda gid=group_id, p=part, s=source: self._bm_show_summary(gid, p, s))
+            elif label == "Open in Media Browser":
+                menu.addAction(label).triggered.connect(
+                    lambda gid=group_id: self._bm_open_group_media(gid))
+            elif label == "Open report":
+                menu.addAction(label).triggered.connect(
+                    lambda gid=group_id, s=source: self._bm_open_report(gid, s))
+
+    def _bm_open_group_media(self, group_id):
+        """The Files child's pictures and videos, in the Media Browser."""
+        from db_utils import _open_results_db, load_bookmark_entries
+        try:
+            with closing(_open_results_db(self._case_dir)) as db:
+                entries = load_bookmark_entries(db, group_id)
+        except Exception:
+            return
+        paths = paths_that_are_media(
+            (e["ui_path"] for e in entries), self._is_media_file)
+        self._arm_bookmark_media(paths)
+        self._pending_media_selection = paths[0] if paths else None
+        if not hasattr(self, "center_tabs"):
+            return
+        if self.center_tabs.currentIndex() == 1:
+            self._show_bookmarked_media(paths, select=self._pending_media_selection)
+        else:
+            self.center_tabs.setCurrentIndex(1)
 
     def _bm_add_insitu_jumps(self, menu, ui_path):
         """On a file or folder shown from a bookmark group: jump to the
@@ -567,21 +645,12 @@ class BookmarkViewMixin:
     def _bm_summary_menu(self, pos):
         index = self._bm_table.indexAt(pos)
         row = self._bm_row_at(index.row()) if index.isValid() else None
-        if not row:
+        labels = row_open_actions(row, self._is_media_file) if row else []
+        if not labels:
             return
         menu = QMenu(self._bm_table)
-        for label in row_open_actions(row, self._is_media_file):
-            if label == "Show in File Browser":
-                menu.addAction(label).triggered.connect(lambda r=row: self._bm_go_file(r))
-            else:
-                menu.addAction(label).triggered.connect(lambda r=row: self._bm_go(r))
-        if row["time"] is not None and hasattr(self, "_timeline_show_around"):
-            menu.addAction("Show activity around this time (Timeline)").triggered.connect(
-                lambda: self._timeline_show_around(round(row["time"] * 1000), f"Bookmark: {row['name']}"))
-        if row.get("record"):
-            menu.addAction("Show kept copy…").triggered.connect(lambda: self._bm_show_copy(row))
-            menu.addSeparator()
-            menu.addAction("Remove bookmark").triggered.connect(lambda: self._bm_remove(row))
+        for label in labels:
+            menu.addAction(label).triggered.connect(lambda r=row: self._bm_go_file(r))
         menu.exec(self._bm_table.viewport().mapToGlobal(pos))
 
     # ── go to ────────────────────────────────────────────────────────────────
@@ -606,6 +675,8 @@ class BookmarkViewMixin:
         if hasattr(self, "center_tabs"):
             self.center_tabs.setCurrentIndex(0)
         self.navigate_tree_to_path(row.get("path") or "")
+        if row.get("group_id") is not None:
+            self._bm_expand_group(row["group_id"])
 
     def _bm_go_media(self, path):
         """That picture or video in the Media Browser, among the bookmark

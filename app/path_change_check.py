@@ -25,7 +25,7 @@ def _wait_off_window(parent, text: str, fn, *args):
 
     thread = threading.Thread(target=work, name='wait-off-window', daemon=True)
     thread.start()
-    thread.join(0.2)                          # quick answers show no note
+    thread.join(0.05)                         # quick answers show no note
     if thread.is_alive():
         note = QProgressDialog(text, None, 0, 0, parent)
         note.setWindowTitle("Please Wait")
@@ -44,6 +44,13 @@ def _wait_off_window(parent, text: str, fn, *args):
     if 'error' in box:
         raise box['error']
     return box.get('result')
+
+
+def _fingerprints(sidecar_lookup: str, case_dir: str, zip_path: str):
+    """(the case folder's stored fingerprint, the archive's own), the
+    archive's read only when the case folder has one (worker thread)."""
+    trusted = _cd_sidecar_hash(sidecar_lookup, case_dir)
+    return trusted, (_cd_extract_hash(zip_path) if trusted else None)
 
 
 def _do_path_change_check(
@@ -66,12 +73,14 @@ def _do_path_change_check(
     or archive is unreadable).  Shows an error dialog and returns False on mismatch.
     """
     sidecar_lookup = old_zip_path if old_zip_path else zip_path
-    trusted = _cd_sidecar_hash(sidecar_lookup, case_dir)
+    # Both fingerprints read on a worker: the case folder's .zcd copy is a
+    # full read too (3.3 s on the window in Process Case > Browse on a
+    # network-share case, v0.50.152 test, 2026-12-15).
+    trusted, new_hash = _wait_off_window(
+        parent, "Checking this archive matches the case folder…",
+        _fingerprints, sidecar_lookup, case_dir, zip_path)
     if not trusted:
         return True   # no sidecar in this case folder — nothing to compare
-
-    new_hash = _wait_off_window(parent, "Checking this archive matches the case folder…",
-                                _cd_extract_hash, zip_path)
     if new_hash is None:
         return True   # archive unreadable — allow
 

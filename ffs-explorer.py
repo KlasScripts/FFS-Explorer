@@ -12,6 +12,7 @@ if __name__ == '__main__' and '--multiprocessing-fork' not in sys.argv:
 import re
 import io
 import gc
+import bisect
 import heapq
 import time
 import atexit
@@ -108,6 +109,7 @@ from zip_cd_cache import (CachedZipView, is_valid as _cd_cache_valid,
                           save as _cd_cache_save, load as _cd_cache_load,
                           compute_data_offsets as _compute_data_offsets,
                           sidecar_hash as _cd_sidecar_hash,
+                          cache_path as _cd_cache_path,
                           extract_cd_hash as _cd_extract_hash)
 from ffs_metadata import (_build_folder_tree, _find_missing_plists,
                           _UUID_RE, parse_archive_metadata, persist_result,
@@ -3422,7 +3424,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 new_case = QFileDialog.getExistingDirectory(
                     self, "Locate Case Folder", os.path.dirname(stored))
                 if new_case and os.path.isdir(new_case):
-                    has_sidecar = _cd_sidecar_hash(zip_path, new_case) is not None
+                    # whether it has the .zcd copy; its hash is read off the
+                    # window by _do_path_change_check (a full read, v0.50.152)
+                    has_sidecar = os.path.isfile(_cd_cache_path(zip_path, new_case))
                     if not has_sidecar:
                         # A moved case folder always carries its sidecar with it.
                         # No sidecar here means this is not the right folder.
@@ -7159,15 +7163,14 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         new_containers = self._embedded_media_containers - before
         # each parent folder looked up once: one lookup per container was a
         # 0.55 s window freeze after the IOS17 sweep (v0.50.150 test)
-        parent_items: dict = {}
+        by_parent: dict[str, list] = {}
         for ui_path in sorted(new_containers):
             parent_path = ui_path.rsplit('/', 1)[0] if '/' in ui_path else ''
-            if parent_path not in parent_items:
-                parent_items[parent_path] = self._find_tree_item(parent_path)
-            parent_item = parent_items[parent_path]
-            if parent_item is None:
-                continue
-            self._insert_tree_folder_item(parent_item, ui_path, Qt.CheckState.Unchecked)
+            by_parent.setdefault(parent_path, []).append((ui_path, Qt.CheckState.Unchecked))
+        for parent_path, items in by_parent.items():
+            parent_item = self._find_tree_item(parent_path)
+            if parent_item is not None:
+                self._insert_tree_folder_items(parent_item, items)
         if new_containers:
             self._rebuild_file_view_from_checked(preserve_filter=True)
         # the Views list's "Web Cache Media (N · M to review)" counts the
@@ -7299,6 +7302,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # archive it was quadratic in a folder's size (1.5 s on the window
         # thread after Process Case on IOS17, 2026-12-08).
         parents = {}
+        pending: dict[str, list] = {}
         for ui_path in sorted(new_archives):
             parent_path = ui_path.rsplit('/', 1)[0] if '/' in ui_path else ''
             if parent_path not in parents:
@@ -7325,7 +7329,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 self._checked_folders.add(ui_path)
             check_state = (Qt.CheckState.Checked if auto_tick
                            else Qt.CheckState.Unchecked)
-            self._insert_tree_folder_item(parent_item, ui_path, check_state)
+            pending.setdefault(parent_path, []).append((ui_path, check_state))
+        for parent_path, items in pending.items():
+            self._insert_tree_folder_items(parents[parent_path][0], items)
 
         if new_archives:
             self._rebuild_file_view_from_checked(preserve_filter=True)
@@ -9645,16 +9651,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             child = parent_item.child(row)
             if child.data(Qt.ItemDataRole.UserRole) == ui_path:
                 return child
-        item = QStandardItem(self._tree_label(ui_path))
-        item.setData(ui_path, Qt.ItemDataRole.UserRole)
-        item.setEditable(False)
-        item.setCheckable(True)
-        item.setCheckState(check_state)
-        self._research_tree_style(item, ui_path)
-        if self.folder_map.get(ui_path):
-            placeholder = QStandardItem()
-            placeholder.setData(_TREE_PLACEHOLDER, Qt.ItemDataRole.UserRole)
-            item.appendRow(placeholder)
+        item = self._new_tree_folder_item(ui_path, check_state)
         # In sorted position (the order _populate_tree_children_batched uses),
         # not at the end: a container found by a sweep in a folder with
         # thousands of subfolders was easy to miss at the bottom.
@@ -9669,6 +9666,61 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             parent_item.insertRow(row, [item])
         finally:
             self._tree_populating = False
+        return item
+
+    def _insert_tree_folder_items(self, parent_item, new_items) -> None:
+        """_insert_tree_folder_item for many folders under one parent:
+        *new_items* is [(ui_path, check_state)]. A parent not expanded yet
+        (only its placeholder) gets nothing: expanding it builds every child
+        from folder_map, ticks from _checked_folders. Otherwise the parent's
+        children are read once and each run of new folders that lands in
+        the same place goes in with one insertRows. One insert per folder,
+        each reading every sibling twice, froze the window 6.7 s after
+        Process Case unpacked IOS17's archives (v0.50.152 test, 2026-12-15)."""
+        if not new_items or self._item_has_placeholder(parent_item):
+            return
+        existing = [parent_item.child(r).data(Qt.ItemDataRole.UserRole)
+                    for r in range(parent_item.rowCount())]
+        keys = [p if isinstance(p, str) else '' for p in existing]
+        if any(keys[i] > keys[i + 1] for i in range(len(keys) - 1)):
+            for ui_path, state in new_items:      # not in sorted order: one by one
+                self._insert_tree_folder_item(parent_item, ui_path, state)
+            return
+        have = set(keys)
+        runs: dict[int, list] = {}
+        for ui_path, state in sorted(new_items):
+            if ui_path in have:
+                continue
+            have.add(ui_path)
+            runs.setdefault(bisect.bisect_right(keys, ui_path), []).append(
+                self._new_tree_folder_item(ui_path, state))
+        if not runs:
+            return
+        self._tree_populating = True
+        self.tree_view.setUpdatesEnabled(False)
+        try:
+            offset = 0
+            for pos in sorted(runs):
+                items = runs[pos]
+                parent_item.insertRows(pos + offset, items)
+                offset += len(items)
+        finally:
+            self.tree_view.setUpdatesEnabled(True)
+            self._tree_populating = False
+
+    def _new_tree_folder_item(self, ui_path: str, check_state):
+        """A folder item for the tree (with its placeholder when it has
+        children to load), not yet inserted."""
+        item = QStandardItem(self._tree_label(ui_path))
+        item.setData(ui_path, Qt.ItemDataRole.UserRole)
+        item.setEditable(False)
+        item.setCheckable(True)
+        item.setCheckState(check_state)
+        self._research_tree_style(item, ui_path)
+        if self.folder_map.get(ui_path):
+            placeholder = QStandardItem()
+            placeholder.setData(_TREE_PLACEHOLDER, Qt.ItemDataRole.UserRole)
+            item.appendRow(placeholder)
         return item
 
     def _tree_label(self, ui_path: str) -> str:

@@ -19,7 +19,7 @@ from media_list_dialogs import EmbeddedMediaSkipListDialog
 from path_change_check import _do_path_change_check
 from process_stage_workers import DuplicateDetectionWorker, EmbeddedMediaScanWorker, HeaderScanWorker, IntegrityCheckWorker, MediaMetadataScanWorker, NestedArchiveWorker, _extract_sidecar_hashes, _integrity_sidecar_path, _run_stage
 from process_stages import _collect_nested_archive_candidates, _copy_metadata
-from zip_cd_cache import sidecar_hash as _cd_sidecar_hash
+from zip_cd_cache import cache_path as _cd_cache_path
 from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QButtonGroup, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout
@@ -715,7 +715,10 @@ class ProcessDialog(QDialog):
                                                   self._case_edit.text())
         if not folder:
             return
-        has_sidecar = _cd_sidecar_hash(self._zip_path, folder) is not None
+        # Only whether the case folder has this archive's .zcd copy: hashing
+        # it here read the whole file on the window (3.3 s, v0.50.152 test);
+        # _do_path_change_check reads it on a worker.
+        has_sidecar = os.path.isfile(_cd_cache_path(self._zip_path, folder))
         if not has_sidecar:
             btn = QMessageBox.question(
                 self, "New Case Folder",
@@ -1653,8 +1656,10 @@ class ProcessDialog(QDialog):
         # avoids cross-thread signal chain issues.
         self._apply_gzip_type_overrides()
         if new:
-            self._unpacked_check_line = self._unpacked_header_check_summary()
-            msg += " " + self._unpacked_check_line
+            # Counted off the window (a file check per unpacked archive and a
+            # pass over every unpacked file: 1.75 s frozen on IOS17,
+            # v0.50.152 test); shown in the summary when it lands.
+            self._start_unpacked_check_summary()
             # Newly unpacked files are in nothing done before: the stages
             # after this one run again (process_stages.due_after_unpacking).
             redo = [(self._STAGE_NAMES[st], self._stage_checkbox(st))
@@ -1668,24 +1673,29 @@ class ProcessDialog(QDialog):
         self.nested_extraction_done.emit()
         self._continue_after_nested()
 
-    def _unpacked_header_check_summary(self) -> str:
-        """One line on the header check unpacked files got as they were
-        unpacked (nested_archive.classify_unpacked: extension first, then
-        the file's own bytes for an unknown extension, the same rule the
-        File Browser applies to the main archive). Unpacking IS that check;
-        this only reports it, so the examiner can see it happened."""
+    def _start_unpacked_check_summary(self) -> None:
+        """_unpacked_header_check_summary on the background pool; the line
+        goes on the progress label if that still shows the unpacking result,
+        and into the summary (_refresh_stats) either way."""
         if not self._case_dir:
-            return ""
-        try:
-            index = nested_archive.unpacked_file_index(self._case_dir)
-        except Exception:
-            return ""
-        by_content = sum(1 for _s, entry, ft in index.values()
-                         if ft != 'Other' and _get_file_type(entry.rsplit('/', 1)[-1]) == 'Other')
-        unknown = sum(1 for _s, _e, ft in index.values() if ft == 'Other')
-        by_ext = len(index) - by_content - unknown
-        return (f"Header check of all {len(index):,} unpacked files: {by_ext:,} typed by "
-                f"extension, {by_content:,} from their content, {unknown:,} unknown.")
+            return
+        fut = _BG_POOL.submit(_unpacked_header_check_summary, self._case_dir)
+
+        def _poll():
+            if not fut.done():
+                QTimer.singleShot(50, _poll)
+                return
+            try:
+                line = fut.result()
+                if not line:
+                    return
+                self._unpacked_check_line = line
+                text = self._status_label.text()
+                if text.startswith("Nested archives:"):
+                    self._status_label.setText(f"{text} {line}")
+            except Exception:          # includes the dialog having closed meanwhile
+                pass
+        QTimer.singleShot(50, _poll)
 
     def _apply_gzip_type_overrides(self):
         """Emit every single-entry gzip-extracted archive's detected content
@@ -2175,3 +2185,22 @@ class ProcessDialog(QDialog):
         if self._is_scanning():
             return
         super().reject()
+
+
+def _unpacked_header_check_summary(case_dir: str) -> str:
+    """One line on the header check unpacked files got as they were
+    unpacked (nested_archive.classify_unpacked: extension first, then
+    the file's own bytes for an unknown extension, the same rule the
+    File Browser applies to the main archive). Unpacking IS that check;
+    this only reports it, so the examiner can see it happened. Qt-free:
+    run on the background pool (ProcessDialog._start_unpacked_check_summary)."""
+    try:
+        index = nested_archive.unpacked_file_index(case_dir)
+    except Exception:
+        return ""
+    by_content = sum(1 for _s, entry, ft in index.values()
+                     if ft != 'Other' and _get_file_type(entry.rsplit('/', 1)[-1]) == 'Other')
+    unknown = sum(1 for _s, _e, ft in index.values() if ft == 'Other')
+    by_ext = len(index) - by_content - unknown
+    return (f"Header check of all {len(index):,} unpacked files: {by_ext:,} typed by "
+            f"extension, {by_content:,} from their content, {unknown:,} unknown.")

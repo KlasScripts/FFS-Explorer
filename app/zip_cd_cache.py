@@ -1085,9 +1085,14 @@ def sidecar_hash(zip_path: str, case_dir: str) -> str | None:
     """Return SHA-256 of the existing .zcd sidecar, or None if absent/unreadable."""
     zcd = cache_path(zip_path, case_dir)
     try:
+        h = hashlib.sha256()
         with open(zcd, 'rb') as f:
             f.read(4)   # skip magic
-            return hashlib.sha256(f.read()).hexdigest()
+            # in pieces: one read of the whole file held a worker in one
+            # call long enough to stall the window (v0.50.152 test)
+            for chunk in iter(lambda: f.read(1 << 20), b''):
+                h.update(chunk)
+        return h.hexdigest()
     except Exception:
         return None
 

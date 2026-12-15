@@ -117,7 +117,7 @@ def test_new_archives_in_a_ticked_folder_all_ticked_each_parent_looked_up_once()
     w._item_has_placeholder = lambda item: F._item_has_placeholder(w, item)
     w._find_tree_item = lambda path, root_item=None: (lookups.append(path),
                                                       F._find_tree_item(w, path, root_item))[1]
-    w._insert_tree_folder_item = lambda parent, path, state: inserted.append((path, state))
+    w._insert_tree_folder_items = lambda parent, items: inserted.extend(items)
     w._rebuild_file_view_from_checked = lambda **kw: None
     F._apply_nested_extraction(w)
     assert sorted(lookups) == ['Docs', 'Other']
@@ -125,3 +125,57 @@ def test_new_archives_in_a_ticked_folder_all_ticked_each_parent_looked_up_once()
     assert ticked == {'Docs/one.zip', 'Docs/two.zip', 'Docs/three.zip'}
     assert {'Docs/one.zip', 'Docs/two.zip', 'Docs/three.zip'} <= w._checked_folders
     assert ('Other/o.zip', Qt.CheckState.Unchecked) in inserted
+
+
+def test_new_folders_go_in_sorted_in_batches():
+    """_insert_tree_folder_items: new folders land in sorted place among the
+    existing ones, one insertRows per run (not one insert per folder, which
+    froze the window 6.7 s after unpacking IOS17, v0.50.152 test); a folder
+    already there is not added twice; a parent not expanded yet (only its
+    placeholder) is left for its expansion to build."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QStandardItem, QStandardItemModel
+    m, _app = _main()
+    F = m.FastZipBrowser
+    model = QStandardItemModel()
+    root = QStandardItem('/')
+    model.invisibleRootItem().appendRow(root)
+
+    def folder(parent, path):
+        it = QStandardItem(path.rsplit('/', 1)[-1])
+        it.setData(path, Qt.ItemDataRole.UserRole)
+        parent.appendRow(it)
+        return it
+    for p in ('b', 'd', 'f'):
+        folder(root, p)
+    unexpanded = folder(root, 'g')
+    ph = QStandardItem()
+    ph.setData(m._TREE_PLACEHOLDER, Qt.ItemDataRole.UserRole)
+    unexpanded.appendRow(ph)
+
+    calls = []
+    real_insert = root.insertRows
+
+    class _View:
+        def setUpdatesEnabled(self, on):
+            pass
+    w = SimpleNamespace(tree_view=_View(), _tree_populating=False)
+    w._item_has_placeholder = lambda item: F._item_has_placeholder(w, item)
+
+    def new_item(path, state):
+        it = QStandardItem(path)
+        it.setData(path, Qt.ItemDataRole.UserRole)
+        it.setCheckable(True)
+        it.setCheckState(state)
+        return it
+    w._new_tree_folder_item = new_item
+    w._insert_tree_folder_item = lambda *a: calls.append(('one', a))
+    U = Qt.CheckState.Unchecked
+    F._insert_tree_folder_items(w, root, [(p, U) for p in ('e', 'a', 'c', 'd', 'h', 'e2')])
+    kids = [root.child(r).data(Qt.ItemDataRole.UserRole) for r in range(root.rowCount())]
+    assert kids == ['a', 'b', 'c', 'd', 'e', 'e2', 'f', 'g', 'h']
+    assert not calls                                  # the batch path, not one by one
+    F._insert_tree_folder_items(w, unexpanded, [('g/x', U)])
+    assert unexpanded.rowCount() == 1                 # still only its placeholder
+    assert w._tree_populating is False
+

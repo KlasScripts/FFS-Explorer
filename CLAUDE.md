@@ -47,7 +47,8 @@ loading, the file tree/table, filtering, bookmarks, recents, and worker
 lifecycle. Heavy or specialised features live in `app/` as **mixins**
 (`HexViewerMixin`, `MediaViewerMixin`, `KeywordSearchMixin`,
 `ArtifactViewerMixin`, `TimelineViewerMixin`, `SqliteViewerMixin`, `SegbViewerMixin`,
-`LevelDbViewerMixin`, `TimestampDisplayMixin`) that `FastZipBrowser` inherits.
+`LevelDbViewerMixin`, `TimestampDisplayMixin`, `WorkerLifecycleMixin`) that
+`FastZipBrowser` inherits.
 "The hex tab" means the mixin file, not the main file. Format *detection and
 path mapping* (Cellebrite vs GrayKey, iOS vs Android) lives in
 `app/adapters/`; other code branches on `ffs_adapter.format` where behaviour
@@ -245,6 +246,7 @@ Which table belongs where and why: `ASSUMPTIONS.md` §13.
 | `file_table.py` | The case's file list (ui_metadata) and folder contents (folder_map) as one memory-mapped sidecar in the case folder (`files-<token>.ffsfiles`, named in the load snapshot, SNAPSHOT_VERSION 6): number columns + null bits, one name pool, CRC-32 hash table, each row's folder position (`folder_pos`, built at open for an older table), a USER_MEDIA bit per file under the User Media locations with the locations it was made by (`um_rule`; `user_media_paths` answers only while they match, else the caller walks the folders), same design as `zip_index.py`. `FileList`/`FolderMap` are MutableMappings with a dict on top for runtime additions; entries read from the file are fresh dicts (assign back or use setdefault); `copy()` is cheap; `add_new` sets many entries in one step with the not-stored keys found beforehand (`stored_keys_absent`, the case-open injection plans, B-93). Loops over every file use `fields_of`/`any_set` (columns), not `.items()`. `write()` refuses anything that wouldn't read back exactly, and the snapshot then keeps the dicts. zip_ui_paths is an IN_ZIP bit per file (`ZipPaths`, a read-only Set); the snapshot names the `.ffsidx` instead of storing zip_names when its name set is exactly theirs (checked at pack time, cd_sha256 checked at load). Also in the snapshot, worked out once at parse: the empty-folder list; header-scan counts for the table's files are saved in casecache.db (`_header_tier_counts_cached`). Qt-free. |
 | `version.py` | The running release (e.g. `v0.50.21`) for the window title and startup log line: `version.txt` in a frozen build (written by the spec), `git describe` in a source run. Qt-free. Tests: `tests/test_version.py`. |
 | `timestamp_display.py` | `TimestampDisplayMixin`: timestamp-mode banner, `format_ts`, Timestamp Display dialog. |
+| `worker_lifecycle.py` | `WorkerLifecycleMixin`: `_retire_worker` / `_release_worker` / `_reap_retired_worker` / `_stop_all_workers` for background QThreads (stop without blocking the GUI; keep a reference until finished so Qt does not abort). `closeEvent` stays on `FastZipBrowser` and still calls `_stop_all_workers`. Tests: `tests/test_release_worker.py`. |
 | `archive_offset.py` | The device's likely UTC offset from the zip's DOS time (local wall clock) vs its UT mtime (UTC), sampled from the cached index (`detect_from_archive`): a fixed offset, a daylight-saving pattern (two bins an hour apart: no fixed offset offered), or none; plus the IANA zones that give the zip's offset for at least 97% of the sampled files at their own dates, never one picked. Display only (Timestamp Display's "Archive offset (DOS vs UT)" mode, stored in `case_settings` `archive_offset` / `archive_zone_choice`); evidence times stay UT/UTC. Qt-free. Tests: `tests/test_archive_offset.py`. |
 | `device_timezone.py` | Best-effort handset/acquisition/system timezone detection. |
 | `keyword_search.py` | Search workers (main archive, nested archives, LevelDB index, file/folder names: `NameSearchWorker`, matched in `name_search.py`'s process for a big case; names are Names & Paths and Search All only, Keyword searches contents), `KeywordSearchMixin`, `SqlHitInterpretWorker`. Options (on by default): "Media: metadata only" (pictures/videos searched by their saved `media_metadata_text`, not their bytes; start/end 256 KB without it) and the "All User Data" scope (`user_data_skip`: leaves out the scan rules' exclude folders, the same files as the header scan). Results tree builds a file's hit rows when it is expanded (`_search_show_hits`); results-DB writes go through one writer thread (`_write_results_db`). |
@@ -339,7 +341,8 @@ File order, top to bottom:
   - `_load_file_preview`, which routes a selection to the right mixin tab;
   - the tree/table/bookmark/selection system, jump menu;
   - `start_loading` → `on_metadata_ready` → `_start_case_meta_load`;
-  - lazy tree expansion, recents, worker lifecycle, `closeEvent`.
+  - lazy tree expansion, recents, `closeEvent` (worker stop/retire lives on
+    `WorkerLifecycleMixin` in `worker_lifecycle.py`).
 - Module level again: Qt message handler, `__main__`.
 
 ## Config & resources
@@ -447,8 +450,9 @@ are then turned into GitHub issues and deleted from the inbox. Use `gh`.
 - **File types:** one source for file type, `_header_type_overrides`. One
   description of header-scan tiers, `_HEADER_SCAN_TIER_TEXT`.
 - **Workers:** create → connect → `_retire_worker` on replace;
-  `_stop_all_workers` on close. Never block the GUI thread; batch model
-  updates. A background worker owns its own archive reader.
+  `_stop_all_workers` on close (`WorkerLifecycleMixin`). Never block the
+  GUI thread; batch model updates. A background worker owns its own
+  archive reader.
 - **Read-only evidence:** viewers never write to the archive. Open an
   evidence SQLite file only via `open_db_readonly` (an `ATTACH` needs its
   own `mode=ro` URI). Carve WAL/SHM before any connect.

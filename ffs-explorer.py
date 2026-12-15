@@ -1145,6 +1145,17 @@ class _CaseLockOverlay(QLabel):
         self.show()
 
 
+def _read_attachment_links(case_dir: str) -> dict:
+    """The File Browser's "Linked Report" data from caseresults.db, for
+    off_window (FastZipBrowser._on_attachment_links_changed). {} if it
+    cannot be read, as before."""
+    try:
+        with closing(_open_results_db(case_dir)) as db:
+            return load_attachment_links(db)
+    except Exception:
+        return {}
+
+
 class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearchMixin, BookmarkViewMixin, ArtifactViewerMixin, TimelineViewerMixin, SqliteViewerMixin, SegbViewerMixin, LevelDbViewerMixin, TimestampDisplayMixin):  # type: ignore[reportIncompatibleMethodOverride]
     # The files ticked on their own, always a selection_state.FileSelection
     # (whatever is assigned): it keeps each folder's count of ticked files,
@@ -7220,15 +7231,22 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         for their own analogous cases. Opens caseresults.db (NOT
         casecache.db) since artifact_attachment_links lives alongside
         the artifact_<script> report tables it points into — see
-        db_utils.py's own _open_results_db."""
-        self._attachment_links = {}
-        if self._case_dir:
-            try:
-                with closing(_open_results_db(self._case_dir)) as db:
-                    self._attachment_links = load_attachment_links(db)
-            except Exception:
-                pass
-        self._refresh_current_file_view(preserve_filter=True)
+        db_utils.py's own _open_results_db.
+
+        Read off the window (off_window): on the iOS 16.5 case, after
+        Safari Cache Media and Pages linked 2,078 files, this read froze
+        the window 1.44 s (v0.50.154 test, 2026-12-15)."""
+        case_dir = self._case_dir
+        if not case_dir:
+            self._attachment_links = {}
+            self._refresh_current_file_view(preserve_filter=True)
+            return
+
+        def apply(links):
+            self._attachment_links = links
+            self._refresh_current_file_view(preserve_filter=True)
+        off_window.run('attachment links', _read_attachment_links, case_dir, done=apply,
+                       still_valid=lambda: self._case_dir == case_dir)
 
     def _on_duplicate_detection_done(self, results: dict) -> None:
         """Runs when ProcessDialog's duplicate_detection_done fires (see

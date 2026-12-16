@@ -111,7 +111,8 @@ Details and decisions for each are in `ASSUMPTIONS.md` (section in brackets).
   drop it at case open (`_without_hidden_captures` in `ffs-explorer.py`).
 - **Review features** (§10): Media Browser buckets and presets
   (`file_browser_presets.py`, shared with the File Browser), hover-scrub,
-  "(EXIF)" columns, "Linked Report" column.
+  "(EXIF)" columns, "Linked Report" column (right-click: Go to Chat /
+  All messages when the link is a `chat_groups` report).
 - **Format viewers** (§11): bplist, XML, SQLite, SEGB, JSON,
   LevelDB/IndexedDB, ABX, protobuf. All read-only toward the archive.
 - **Import Bookmarks** (§14): `spreadsheet_import.py` (Qt-free) +

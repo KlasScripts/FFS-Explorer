@@ -2313,6 +2313,94 @@ class ArtifactViewerMixin:
             stack.extend(it.child(i) for i in range(it.rowCount()))
         return None
 
+    def _art_is_chat_report(self, script_name: str) -> bool:
+        """True when *script_name* is a messaging report with a chat_groups
+        key (Chat Groups / per-conversation view). Used by File Browser and
+        Media Browser "Show in Artifact Report" to offer Go to Chat vs All
+        messages."""
+        from artifact_runner import list_artifacts
+        platform = 'android' if self._is_android_archive() else 'ios'
+        mod = {sn: m for sn, m in list_artifacts(platform)}.get(script_name)
+        decl = getattr(mod, 'chat_groups', None) if mod else None
+        return bool(decl and decl.get('key'))
+
+    def _art_chat_key_for_row(self, script_name: str, rowid):
+        """(chat_key, label) for *rowid* in a chat_groups report, or None
+        when the report/row is gone or has no chat key column. *chat_key*
+        is '' when the row's key is NULL/empty (same grouping as
+        _art_show_chat)."""
+        from artifact_runner import list_artifacts
+        platform = 'android' if self._is_android_archive() else 'ios'
+        mod = {sn: m for sn, m in list_artifacts(platform)}.get(script_name)
+        decl = getattr(mod, 'chat_groups', None) or {}
+        key_col = decl.get('key')
+        if not key_col or not self._case_dir:
+            return None
+        table = f'artifact_{script_name}'
+        try:
+            with closing(_open_results_db(self._case_dir)) as conn:
+                have = {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')}
+                if key_col not in have:
+                    return None
+                got = conn.execute(
+                    f'SELECT "{key_col}" FROM "{table}" WHERE rowid = ?', (rowid,)
+                ).fetchone()
+                if got is None:
+                    return None
+                key = got[0]
+                if key is None or key == '':
+                    key = ''
+                names = [c for c in ([decl['name']] if isinstance(decl.get('name'), str)
+                                     else list(decl.get('name') or ())) if c in have]
+                label = ''
+                if names:
+                    row = conn.execute(
+                        f'SELECT {", ".join(chr(34) + c + chr(34) for c in names)} '
+                        f'FROM "{table}" WHERE rowid = ?', (rowid,)
+                    ).fetchone()
+                    label = next((str(v) for v in row if v), '')
+                return key, label
+        except sqlite3.Error:
+            return None
+
+    def _art_jump_to_chat_row(self, script_name: str, report_rowid) -> None:
+        """Open the conversation that holds *report_rowid* and select that
+        message. File Browser / Media Browser "Go to Chat" for a Linked
+        Report on a messaging (chat_groups) report — the companion to
+        _art_jump_to_report_row ("All messages"), which opens the full
+        report instead."""
+        got = self._art_chat_key_for_row(script_name, report_rowid)
+        if got is None:
+            self.status_bar.showMessage(
+                "That message is no longer in the report (re-run since?)")
+            return
+        key, label = got
+        self.center_tabs.setCurrentIndex(3)
+        if not self._art_sidebar_open.isVisible():
+            self._set_art_sidebar_folded(False)
+        role = f"{_ART_CHAT}{script_name}\x1f{key}"
+        m = self._art_tree_model
+        hits = m.match(m.index(0, 0), Qt.ItemDataRole.UserRole, role, 1,
+                       Qt.MatchFlag.MatchExactly | Qt.MatchFlag.MatchRecursive)
+        # Tree titles are "Name (n)"; _art_show_chat strips the trailing
+        # " (…" for the scope banner. Invent the same shape when the Chat
+        # Groups folder is not in the tree yet.
+        tree_label = f"{label} (" if label else (f"{key} (" if key else "Chat (")
+        if hits:
+            tree_ix = hits[0]
+            parent = tree_ix.parent()
+            while parent.isValid():
+                self._art_tree_view.expand(parent)
+                parent = parent.parent()
+            self._art_tree_view.setCurrentIndex(tree_ix)
+            self._art_tree_view.scrollTo(tree_ix)
+            tree_label = tree_ix.data() or tree_label
+        self._art_show_chat(script_name, key, tree_label)
+        if self._art_filter_worker is not None and self._art_filter_worker.isRunning():
+            self._art_pending_jump = report_rowid
+            return
+        self._art_select_report_rowid(report_rowid)
+
     def _art_jump_to_report_row(self, script_name: str, report_rowid) -> None:
         """Switch to the Artifact Viewer tab, open *script_name*'s report,
         and select+scroll to the row whose implicit SQLite rowid is

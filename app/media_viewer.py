@@ -4012,8 +4012,9 @@ class MediaViewerMixin:
         menu = QMenu(self._media_view)
         # Jump to the report row(s) that mention the clicked item (2026-10-23,
         # owner request) — the same links as the File Browser's "Linked
-        # Report" column. With Hide Duplicates on, *paths* already includes
-        # the item's hidden copies, so a copy's links are offered too.
+        # Report" column (chat reports: Go to Chat / All messages). With
+        # Hide Duplicates on, *paths* already includes the item's hidden
+        # copies, so a copy's links are offered too.
         if index.isValid():
             clicked = index.data(Qt.ItemDataRole.DisplayRole)
             group = [p for p, _ in paths] if len(self._media_view.selectionModel().selectedIndexes()) == 1 \

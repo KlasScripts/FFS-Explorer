@@ -5100,16 +5100,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Jump to the message/record that references this file as an
         # attachment — added 2026-10-12, direct request: "if a[n]
         # messaging report ha[s] a[n] attachment... right[-]click to
-        # see the message." Reuses the pre-existing
-        # _art_jump_to_report_row (built for "Interpret as SQL Record"
-        # and bookmark row-citation) rather than a new navigation
-        # mechanism — see app/db_utils.py's artifact_attachment_links
-        # table and app/artifact_db.py's build_attachment_links for
-        # where these links come from. A single link jumps directly; 2+
-        # (the common real case for a group-MMS attachment shared
-        # across several message rows) opens a submenu naming each by
-        # its own row_id, since the File Browser cell itself only shows
-        # a count, not which specific rows.
+        # see the message." Reuses _art_jump_to_report_row / (for a
+        # chat_groups report) _art_jump_to_chat_row — see
+        # app/db_utils.py's artifact_attachment_links and
+        # app/artifact_db.py's build_attachment_links. A messaging
+        # report offers Go to Chat vs All messages; other reports jump
+        # straight to the row. 2+ links open a submenu naming each by
+        # row_id (group-MMS attachments often share one file).
         self._add_report_link_actions(menu, [ui_path] if ui_path else [])
 
         if ui_path and '/' in ui_path:
@@ -7143,8 +7140,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         """Add "🔗 Show in Artifact Report" to *menu* for every report row
         linked to any of *paths* (File Browser: the clicked file; Media
         Browser: the clicked item and, with Hide Duplicates on, its hidden
-        copies). One link jumps directly; several open a submenu naming
-        each. Returns True if anything was added."""
+        copies). One non-chat link jumps directly; several open a submenu
+        naming each. A messaging (chat_groups) report offers two choices
+        under that link: Go to Chat (that conversation, message selected)
+        and All messages (full report, same row). Returns True if anything
+        was added."""
         links, seen = [], set()
         for p in paths:
             for link in self._attachment_links.get(p) or ():
@@ -7154,18 +7154,40 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                     links.append(link)
         if not links:
             return False
+
+        def add_chat_options(parent, link) -> None:
+            go = parent.addAction("Go to Chat")
+            go.setToolTip(
+                "Open this file's conversation under Chat Groups and select the message")
+            go.triggered.connect(
+                partial(self._art_jump_to_chat_row, link['script_name'], link['row_id']))
+            all_msg = parent.addAction("All messages")
+            all_msg.setToolTip(
+                "Open the full report and select this message")
+            all_msg.triggered.connect(
+                partial(self._art_jump_to_report_row, link['script_name'], link['row_id']))
+
         if len(links) == 1:
             link = links[0]
-            act = QAction(f"🔗 Show in Artifact Report ({link['label']})", menu)
-            act.triggered.connect(
-                partial(self._art_jump_to_report_row, link['script_name'], link['row_id']))
-            menu.addAction(act)
+            if self._art_is_chat_report(link['script_name']):
+                sub = menu.addMenu(f"🔗 Show in Artifact Report ({link['label']})")
+                add_chat_options(sub, link)
+            else:
+                act = QAction(f"🔗 Show in Artifact Report ({link['label']})", menu)
+                act.triggered.connect(
+                    partial(self._art_jump_to_report_row, link['script_name'], link['row_id']))
+                menu.addAction(act)
         else:
             sub = menu.addMenu("🔗 Show in Artifact Report")
             for link in links:
-                act = sub.addAction(f"{link['label']} — row {link['row_id']}")
-                act.triggered.connect(
-                    partial(self._art_jump_to_report_row, link['script_name'], link['row_id']))
+                if self._art_is_chat_report(link['script_name']):
+                    chat_sub = sub.addMenu(f"{link['label']} — row {link['row_id']}")
+                    add_chat_options(chat_sub, link)
+                else:
+                    act = sub.addAction(f"{link['label']} — row {link['row_id']}")
+                    act.triggered.connect(
+                        partial(self._art_jump_to_report_row,
+                                link['script_name'], link['row_id']))
         return True
 
     def _migrate_embedded_media_names(self, renamed: list, moves: dict) -> None:

@@ -610,7 +610,7 @@ class BookmarkViewMixin:
         case_dir = getattr(self, "_case_dir", None)
         if not case_dir:
             return
-        self._bm_summary_key = ("all", None, None)
+        self._bm_set_list(("all", None, None))
 
         def show(rows, key=("all", None, None)):
             if self._bm_summary_key != key or getattr(self, "_case_dir", None) != case_dir:
@@ -628,7 +628,7 @@ class BookmarkViewMixin:
         case_dir = getattr(self, "_case_dir", None)
         if not case_dir:
             return
-        self._bm_summary_key = (group_id, part, source)
+        self._bm_set_list((group_id, part, source))
 
         def show(result, key=(group_id, part, source)):
             if self._bm_summary_key != key or getattr(self, "_case_dir", None) != case_dir:
@@ -652,6 +652,31 @@ class BookmarkViewMixin:
                        done=show, failed=lambda message: self.status_bar.showMessage(
                            f"Could not read the bookmarks: {message}", 6000))
         self._bm_open_tab()
+
+    def _bm_set_list(self, key):
+        """Another list on the Bookmarks tab (all, a group, or one part of
+        it): the row previewed from the last list is forgotten and the
+        preview emptied, so an artifact's preview does not stay up over a
+        Files list. The same list again (after a remove) keeps both."""
+        if key != self._bm_summary_key:
+            self._bm_last_row = None
+            for clear in ("_clear_hex_preview", "_clear_sqlite_preview", "_clear_segb_preview"):
+                if hasattr(self, clear):
+                    getattr(self, clear)()
+        self._bm_summary_key = key
+
+    def _bm_clear_for_case(self):
+        """Another case is opening: none of this case's bookmarks stay on
+        the Bookmarks tab (its list, title, chosen group or last previewed
+        row). The tab lists the new case's bookmarks when next shown."""
+        self._bm_summary_key = None
+        self._bm_last_row = None
+        table = getattr(self, "_bm_table", None)
+        if table is not None:
+            table.setRowCount(0)
+        title = getattr(self, "_bm_title", None)
+        if title is not None:
+            title.setText("")
 
     def _bm_fill(self, rows):
         table = self._bm_table

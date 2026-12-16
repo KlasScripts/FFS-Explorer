@@ -350,3 +350,83 @@ def test_load_all_tags_every_group(tmp_path):
     rows = load_all(str(tmp_path))
     assert {(r["group"], r["path"]) for r in rows} == {
         ("Evidence", "Library/SMS/sms.db"), ("Interesting", "Media/DCIM/1.jpg")}
+
+
+def test_bookmarks_tab_keeps_nothing_across_cases_or_lists(tmp_path):
+    """Codex review of the Bookmarks tab (2026-12-15): after opening another
+    case the previous case's bookmark rows stayed on the tab, and changing
+    from an artifact bookmark to a Files list kept the artifact's preview."""
+    from types import SimpleNamespace
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+    import bookmark_records as br
+    import zipfile
+    from artifact_db import write_artifact_results
+    from db_utils import _open_results_db, get_or_create_bookmark_group, save_bookmark_entries
+
+    app = QApplication.instance() or QApplication([])
+
+    def make_case(name, group_name, with_report):
+        zp = str(tmp_path / f"{name}.zip")
+        with zipfile.ZipFile(zp, "w") as z:
+            z.writestr("Dump/data/a.txt", b"a")
+            z.writestr("Dump/data/b.txt", b"b")
+        case = str(tmp_path / f"{name}_case")
+        os.makedirs(case)
+        with closing(_open_results_db(case)) as db:
+            group = get_or_create_bookmark_group(db, group_name)
+            save_bookmark_entries(db, group, [("Dump/data/a.txt", "a.txt")])
+            if with_report:
+                write_artifact_results(db, "sms", [{"time": "1764708837", "sender": "Bob", "text": "hi"}])
+                mod = SimpleNamespace(name="SMS Messages", core_fields=["sender", "text"],
+                                      timestamp_fields={"time": "s"})
+                br.add(db, group, [br.report_row_record(
+                    "sms", mod, {"time": "1764708837", "sender": "Bob", "text": "hi"}, 1)])
+        return zp, case, group
+
+    zp_a, case_a, group_a = make_case("a", "Case A group", True)
+    zp_b, case_b, _ = make_case("b", "Case B group", False)
+    cases = {zp_a: case_a, zp_b: case_b}
+
+    m = _main_module()
+    w = m.FastZipBrowser()
+    w._get_or_ask_case_dir = lambda zp: cases[zp]
+    w._open_process_dialog_for_new_case = lambda *a, **k: None
+    closer = QTimer()
+    closer.timeout.connect(lambda: QApplication.activeModalWidget() and QApplication.activeModalWidget().reject())
+    closer.start(200)
+
+    def open_case(zp):
+        w.start_loading(zp)
+        assert _settle(app, lambda: w._case_dir == cases[zp] and w.full_metadata is not None
+                       and not getattr(w, "_case_locked", True), 60)
+
+    open_case(zp_a)
+    w.center_tabs.setCurrentIndex(w._BOOKMARKS_TAB_INDEX)
+    assert _settle(app, lambda: w._bm_table.rowCount() == 2)
+
+    # an artifact bookmark previewed, then the group's Files list
+    w._bm_show_summary(group_a, "artifacts")
+    assert _settle(app, lambda: w._bm_title.text().endswith("Artifacts: 1"))
+    w._bm_preview(w._bm_row_at(0))
+    assert w._bm_last_row["part"] == "artifacts"
+    cleared = []
+    real_clear = w._clear_hex_preview
+    w._clear_hex_preview = lambda *a, **k: (cleared.append(1), real_clear(*a, **k))
+    w._bm_show_summary(group_a, "files")
+    assert _settle(app, lambda: w._bm_title.text().endswith("Files: 1"))
+    assert w._bm_last_row is None and cleared          # forgotten, and the preview emptied
+    w._clear_hex_preview = real_clear
+
+    # another case: nothing of case A's list or previewed row is kept, and
+    # the tab lists case B's bookmarks when it is shown again
+    w._bm_preview(w._bm_row_at(0))
+    open_case(zp_b)
+    assert w._bm_last_row is None and w._bm_summary_key is None
+    assert w._bm_table.rowCount() == 0 and w._bm_title.text() == ""
+    w.center_tabs.setCurrentIndex(0)
+    w.center_tabs.setCurrentIndex(w._BOOKMARKS_TAB_INDEX)
+    assert _settle(app, lambda: w._bm_title.text() == "All bookmarks: 1", 30)
+    assert [w._bm_table.item(r, 0).text() for r in range(w._bm_table.rowCount())] == ["Case B group"]
+    closer.stop()
+    w.close()

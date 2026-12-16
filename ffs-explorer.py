@@ -5999,6 +5999,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # request 2026-11-28): its file's bytes, text, database or SEGB
         # stream, with their background readers stopped
         self._clear_all_previews()
+        self._bm_clear_for_case()     # the Bookmarks tab's list and last row too
         self._media_context = None
         self._media_showing_embedded = False
         self._media_showing_user_only = False

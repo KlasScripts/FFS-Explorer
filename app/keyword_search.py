@@ -1399,13 +1399,31 @@ class SqlHitInterpretWorker(QThread):
 
 # ── DbSearchLoader ────────────────────────────────────────────────────────────
 
+def _extra_db_row(hit):
+    """A nested-archive or LevelDB hit as saved: (filename, offset, context,
+    extra JSON) with what opening it needs (the live tuple's last five)."""
+    import json
+    filename, offset, context, stored, entry, folder, record, label = hit
+    return (filename, offset, context, json.dumps(
+        {"stored": stored, "entry": entry, "folder": folder, "record": record, "label": label}))
+
+
+def _hit_from_db_row(row):
+    """A saved hit back as the live tuple the tree adds (_flush_live_hits)."""
+    import json
+    filename, offset, context = row[:3]
+    extra = json.loads(row[3]) if len(row) > 3 and row[3] else {}
+    return (filename, offset, context, extra.get("stored"), extra.get("entry"),
+            extra.get("folder"), extra.get("record"), extra.get("label"))
+
+
 class DbSearchLoader(QThread):
     """Fetch cached search results from the DB on a background thread.
 
     Emits rows_ready in batches of BATCH_SIZE so the UI can insert them
     incrementally without blocking the main thread."""
 
-    rows_ready = Signal(list)   # list of (filename, offset, context)
+    rows_ready = Signal(list)   # list of (filename, offset, context, extra JSON or None)
     finished   = Signal(int)    # total rows fetched
 
     BATCH_SIZE = 200
@@ -1420,7 +1438,7 @@ class DbSearchLoader(QThread):
             _wait_results_db_writes()   # a search's hits may still be saving
             with closing(_open_results_db(self._case_dir)) as db:
                 rows = db.execute(
-                    'SELECT r.filename, r.offset, r.context '
+                    'SELECT r.filename, r.offset, r.context, r.extra '
                     'FROM search_results r '
                     'JOIN search_index i ON r.term_id = i.id '
                     'WHERE i.keyword=? '
@@ -1608,6 +1626,9 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
         self._recent_loader: DbRecentLoader | None = None
         self._search_progress_dlg: SearchProgressDialog | None = None
         self._pending_db_hits: list[tuple] = []
+        # hits from unpacked archives and LevelDB records, saved with what
+        # opening them needs: (filename, offset, context, extra JSON)
+        self._pending_db_extra_hits: list[tuple] = []
         self._live_hit_buffer: list[tuple] = []
         self._live_hit_flush_scheduled = False
         self._search_incomplete:  bool = False
@@ -1732,22 +1753,18 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
         self.search_results_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.search_results_view.customContextMenuRequested.connect(
             self._on_search_results_context_menu)
-        # The results: the Search All parts tree on the left (Search All
-        # mode only), every mode's table on the right.
-        from PySide6.QtWidgets import QSplitter, QVBoxLayout as _VBox
-        results_split = QSplitter(Qt.Orientation.Horizontal)
+        # The results: every mode's table, one shown at a time; in Search
+        # All mode a row of tabs over them, one per part (search_all.py).
+        from PySide6.QtWidgets import QVBoxLayout as _VBox
         results_box = QWidget()
         results_layout = _VBox(results_box)
         results_layout.setContentsMargins(0, 0, 0, 0)
+        results_layout.setSpacing(0)
         results_layout.addWidget(self.search_results_view, stretch=1)
         self._ul_build_widgets(search_ctrl, results_layout)
         self._rs_build_widgets(results_layout)
         self._sa_build_widgets(results_layout)
-        results_split.addWidget(self._sa_tree)
-        results_split.addWidget(results_box)
-        results_split.setStretchFactor(1, 1)
-        results_split.setSizes([260, 1000])
-        search_tab_layout.addWidget(results_split, stretch=1)
+        search_tab_layout.addWidget(results_box, stretch=1)
 
         self._refresh_search_recent_combo()
         self.search_recent_combo.activated.connect(self._on_search_recent_selected)
@@ -2224,6 +2241,9 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
     )
 
     def _on_search_layout_changed(self, _index):
+        if self._sa_active() and self._sa_shown_part() != "content":
+            self._sa_layout_changed()       # a names or reports tab (search_all.py)
+            return
         flat = bool(self.search_layout_combo.currentData())
         if flat == self._search_flat_results:
             return
@@ -3417,9 +3437,7 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
         """Queued for the sliced adder (_flush_live_hits), not added here:
         the loader sends every saved hit at once, and adding them as they
         arrived kept the window busy until the last one was in."""
-        self._live_hit_buffer.extend(
-            (filename, offset, context, None, None, None, None, None)
-            for filename, offset, context in rows)
+        self._live_hit_buffer.extend(_hit_from_db_row(row) for row in rows)
         if not self._live_hit_flush_scheduled:
             self._live_hit_flush_scheduled = True
             QTimer.singleShot(0, self._flush_live_hits)
@@ -3677,6 +3695,7 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
         self._search_file_items.clear()
         self._search_reset_hit_store()
         self._pending_db_hits.clear()
+        self._pending_db_extra_hits.clear()
         self._live_hit_buffer.clear()
         self._search_hit_count = 0
         self._search_pending_workers = set()
@@ -3893,8 +3912,9 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
     def _on_nested_search_result(self, virtual_ui_path: str, offset: int,
                                   context: str, stored_path: str, entry_path: str):
         self._search_hit_count += 1
-        self._live_hit_buffer.append(
-            (virtual_ui_path, offset, context, stored_path, entry_path, None, None, None))
+        hit = (virtual_ui_path, offset, context, stored_path, entry_path, None, None, None)
+        self._pending_db_extra_hits.append(_extra_db_row(hit))
+        self._live_hit_buffer.append(hit)
         self._schedule_live_hit_flush()
 
     def _on_leveldb_search_result(self, folder_ui_path: str, record_index: int,
@@ -3922,8 +3942,9 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
         filename  = f"{folder_ui_path}/{safe_name}"
         offset_label = f"{offset:,} (in decoded text)"
         self._search_hit_count += 1
-        self._live_hit_buffer.append(
-            (filename, offset, context, None, None, folder_ui_path, record_index, offset_label))
+        hit = (filename, offset, context, None, None, folder_ui_path, record_index, offset_label)
+        self._pending_db_extra_hits.append(_extra_db_row(hit))
+        self._live_hit_buffer.append(hit)
         self._schedule_live_hit_flush()
 
     def _on_search_hits_updated(self, *_args):
@@ -4088,6 +4109,7 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
         # Saved on the writer thread; these lists are handed over, not
         # cleared, so the next search can't change them mid-write.
         pending, self._pending_db_hits = self._pending_db_hits, []
+        pending_extra, self._pending_db_extra_hits = self._pending_db_extra_hits, []
         scope_paths = self._current_scope_ui_paths
 
         def save(db):
@@ -4106,6 +4128,12 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
                         'INSERT INTO search_results (term_id, filename, offset, context) '
                         'VALUES (?,?,?,?)',
                         ((term_id, f, o, c) for f, hits in pending for o, c in hits)
+                    )
+                if pending_extra:
+                    db.executemany(
+                        'INSERT INTO search_results (term_id, filename, offset, context, extra) '
+                        'VALUES (?,?,?,?,?)',
+                        ((term_id, *row) for row in pending_extra)
                     )
                 if scope_paths is not None:
                     save_search_scope_files(db, term_id, scope_paths)

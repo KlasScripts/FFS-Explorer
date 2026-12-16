@@ -7140,8 +7140,9 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._migrate_embedded_media_names(renamed, moves)
 
     def _add_report_link_actions(self, menu, paths: list) -> bool:
-        """Add "🔗 Show in Artifact Report" to *menu* for every report row
-        linked to any of *paths* (File Browser: the clicked file; Media
+        """Add "🔗 Show in Artifact Report" (and, for a messaging report,
+        "💬 Show in its Chat") to *menu* for every report row linked to any
+        of *paths* (File Browser: the clicked file; Media
         Browser: the clicked item and, with Hide Duplicates on, its hidden
         copies). One link jumps directly; several open a submenu naming
         each. Returns True if anything was added."""
@@ -7154,18 +7155,32 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                     links.append(link)
         if not links:
             return False
+        # a messaging report's row can also be opened in its own chat
+        # (Chat Groups), as from Keyword Search; any report that declares
+        # chats has it (_art_chat_key_column), none needs code of its own
+        chats = {link['script_name'] for link in links
+                 if self._art_chat_key_column(link['script_name'])}
         if len(links) == 1:
             link = links[0]
             act = QAction(f"🔗 Show in Artifact Report ({link['label']})", menu)
             act.triggered.connect(
                 partial(self._art_jump_to_report_row, link['script_name'], link['row_id']))
             menu.addAction(act)
+            if link['script_name'] in chats:
+                act = QAction(f"💬 Show in its Chat ({link['label']})", menu)
+                act.triggered.connect(
+                    partial(self._art_jump_to_chat_row, link['script_name'], link['row_id']))
+                menu.addAction(act)
         else:
             sub = menu.addMenu("🔗 Show in Artifact Report")
             for link in links:
                 act = sub.addAction(f"{link['label']} — row {link['row_id']}")
                 act.triggered.connect(
                     partial(self._art_jump_to_report_row, link['script_name'], link['row_id']))
+                if link['script_name'] in chats:
+                    act = sub.addAction(f"{link['label']} — row {link['row_id']}, in its chat")
+                    act.triggered.connect(
+                        partial(self._art_jump_to_chat_row, link['script_name'], link['row_id']))
         return True
 
     def _migrate_embedded_media_names(self, renamed: list, moves: dict) -> None:

@@ -204,6 +204,7 @@ class ReportSearchMixin:
         layout.addWidget(self._rs_view, stretch=1)
         self._rs_worker = None
         self._rs_term = ""
+        self._rs_hits = []          # what the table shows, kept for Recent (search_all.py)
 
     def _rs_mode_changed(self, active):
         self._rs_view.setVisible(active)
@@ -228,6 +229,7 @@ class ReportSearchMixin:
         self._rs_stop(wait=True)
         self._rs_model.removeRows(0, self._rs_model.rowCount())
         self._rs_term = term
+        self._rs_hits = []
         worker = ReportSearchWorker(case_dir, self._rs_platform(), term, parent=self)
         self._rs_worker = worker
         worker.rows_found.connect(lambda rows, w=worker: self._rs_add_rows(rows) if w is self._rs_worker else None)
@@ -250,9 +252,11 @@ class ReportSearchMixin:
         self._rs_stop(wait=True)
         self._rs_model.removeRows(0, self._rs_model.rowCount())
         self._rs_term = ""
+        self._rs_hits = []
 
     def _rs_add_rows(self, hits):
         self._rs_view.setSortingEnabled(False)
+        self._rs_hits.extend(hits)
         for hit in hits:
             values = (
                 (hit["report"], hit["report"].casefold()),
@@ -312,6 +316,9 @@ class ReportSearchMixin:
             return
         menu = QMenu(self._rs_view)
         menu.addAction("Open row in report").triggered.connect(lambda: self._rs_open_row(index))
+        if hasattr(self, "_art_chat_key_column") and self._art_chat_key_column(hit["script"]):
+            menu.addAction("Open row in its chat").triggered.connect(
+                lambda: self._art_jump_to_chat_row(hit["script"], hit["rowid"]))
         if hit["time"] is not None and hasattr(self, "_timeline_show_around"):
             menu.addAction("Show activity around this time (Timeline)").triggered.connect(
                 lambda: self._timeline_show_around(round(hit["time"] * 1000),

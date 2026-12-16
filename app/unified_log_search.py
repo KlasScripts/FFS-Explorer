@@ -226,6 +226,7 @@ class UnifiedLogSearchMixin:
             "Name, GUID, bundle id or words in a log message…" if active else "Enter keyword…")
 
     def _ul_start(self, term):
+        self._ul_found = 0          # records the search found; the table holds up to SHOW_LIMIT
         case_dir = getattr(self, "_case_dir", None)
         if not case_dir:
             self.search_status.setText("Open an FFS case to search the Unified Log.")
@@ -265,6 +266,7 @@ class UnifiedLogSearchMixin:
             worker.stop()
 
     def _ul_reset_request(self):
+        self._ul_found = 0          # records the search found; the table holds up to SHOW_LIMIT
         if not hasattr(self, "_ul_request"):
             return
         self._ul_request += 1
@@ -313,6 +315,7 @@ class UnifiedLogSearchMixin:
         self.search_status.setText(f"Unified Log: {self._ul_model.rowCount():,} records so far…")
 
     def _ul_done(self, count, error, summaries, stopped, seconds, save_note=""):
+        self._ul_found = count
         self._ul_worker = None
         self._ul_view.setSortingEnabled(True)
         self.search_btn.setEnabled(True)
@@ -361,6 +364,7 @@ class UnifiedLogSearchMixin:
 
     def _ul_clear(self):
         """A new case: no rows or kept search of the previous one stay on screen."""
+        self._ul_found = 0          # records the search found; the table holds up to SHOW_LIMIT
         if not hasattr(self, "_ul_model"):
             return
         self._ul_reset_request()
@@ -409,6 +413,7 @@ class UnifiedLogSearchMixin:
             self._ul_saved_shown(False)
             return
         meta, records = result
+        self._ul_found = meta["record_count"]
         self._ul_term = meta["term"]
         self.search_field.setText(meta["term"])
         self.search_ul_exact.setChecked(bool(meta["exact"]))

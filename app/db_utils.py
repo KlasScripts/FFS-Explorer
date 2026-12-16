@@ -495,6 +495,15 @@ def _open_results_db(cache_dir: str) -> sqlite3.Connection:
         CREATE INDEX IF NOT EXISTS idx_search_results_term
         ON search_results (term_id)
     ''')
+    # Migration 2026-12-16: a hit inside an unpacked archive or a LevelDB
+    # record needs more than (filename, offset, context) to open; they were
+    # not saved at all, so a kept Keyword search came back without them
+    # (18,190 of 51,812 hits for "whatsapp" on IOS17). JSON, NULL for a hit
+    # in an archive file.
+    try:
+        conn.execute("ALTER TABLE search_results ADD COLUMN extra TEXT")
+    except sqlite3.OperationalError:
+        pass  # column already exists
 
     # Keyword Search ▸ Unified Log (F-185): each search kept so it can be
     # reviewed again without decoding the log again. One row per term and
@@ -658,6 +667,23 @@ def _open_results_db(cache_dir: str) -> sqlite3.Connection:
         conn.execute("ALTER TABLE bookmark_groups ADD COLUMN color TEXT")
     except sqlite3.OperationalError:
         pass  # column already exists
+
+    # The rows a Reports or Search All search showed, kept so Recent shows
+    # them again as they were instead of searching again (owner request
+    # 2026-12-16): report hits, and Search All's file and folder names.
+    # One row per mode, term, scope and part; zlib-compressed JSON.
+    conn.execute('''
+        CREATE TABLE IF NOT EXISTS kept_search_parts (
+            mode    TEXT NOT NULL,
+            term    TEXT NOT NULL,
+            scope   TEXT NOT NULL DEFAULT '',
+            part    TEXT NOT NULL,
+            run_at  REAL NOT NULL,
+            count   INTEGER NOT NULL,
+            rows    BLOB NOT NULL,
+            PRIMARY KEY (mode, term, scope, part)
+        )
+    ''')
 
     conn.execute('''
         CREATE TABLE IF NOT EXISTS search_scope_files (

@@ -2328,6 +2328,7 @@ class ArtifactViewerMixin:
         interpreted and the underlying data changed -- rather than
         selecting the wrong row or raising."""
         self.center_tabs.setCurrentIndex(3)
+        worker_before = self._art_filter_worker
         scan_detail = False
         if script_name == "airdrop_files":
             with closing(_open_results_db(self._case_dir)) as db:
@@ -2350,15 +2351,70 @@ class ArtifactViewerMixin:
             self._art_tree_view.setCurrentIndex(
                 self._art_tree_model.indexFromItem(group_item))
 
-        # Opening the report starts its default filter in a background
-        # ArtifactFilterWorker; when that finishes it resets the table's rows,
-        # which wiped a selection made here first (found 2026-10-23: the row
-        # was selected, then cleared one event-loop pass later). Select once
-        # the filter is done instead.
-        if self._art_filter_worker is not None and self._art_filter_worker.isRunning():
+        self._art_select_once_shown(report_rowid, worker_before)
+
+    def _art_select_once_shown(self, report_rowid, worker_before) -> None:
+        """Select *report_rowid* once the view just opened has its rows.
+        Opening a report or a chat starts its default filter in a background
+        ArtifactFilterWorker; when that finishes it resets the table's rows,
+        which wiped a selection made here first (found 2026-10-23: the row
+        was selected, then cleared one event-loop pass later). A filter
+        started by this opening (*worker_before* is the one there was) may
+        already have finished with its result still on its way, so "is one
+        running" is not the test (a chat's filter is that quick: the row
+        was selected among the report's 60 rows, then the chat's 22 came
+        and cleared it, 2026-12-16)."""
+        if self._art_filter_worker is not None and self._art_filter_worker is not worker_before:
             self._art_pending_jump = report_rowid
             return
         self._art_select_report_rowid(report_rowid)
+
+    def _art_chat_key_column(self, script_name: str):
+        """The column a messaging report names its chats by (its
+        `chat_groups` declaration's "key"), or None for a report without
+        chats. Read from the report itself, so every messaging report gets
+        "Open row in its chat" without code of its own."""
+        from artifact_runner import list_artifacts
+        platform = 'android' if self._is_android_archive() else 'ios'
+        mod = {sn: m for sn, m in list_artifacts(platform)}.get(script_name)
+        return (getattr(mod, 'chat_groups', None) or {}).get('key')
+
+    def _art_jump_to_chat_row(self, script_name: str, report_rowid) -> None:
+        """Like _art_jump_to_report_row, into the row's own chat: the chat
+        (from the row's value in the declared key column) is selected under
+        the report's Chat Groups and shown, then the row is selected in it.
+        A report without chats opens whole."""
+        col = self._art_chat_key_column(script_name)
+        if not col:
+            self._art_jump_to_report_row(script_name, report_rowid)
+            return
+        with closing(_open_results_db(self._case_dir)) as db:
+            got = db.execute(f'SELECT "{col}" FROM "artifact_{script_name}" WHERE rowid = ?',
+                             (report_rowid,)).fetchone()
+        if got is None:
+            self.status_bar.showMessage(
+                "That row is no longer in the report (it was run again since); open the report "
+                "and search it again.", 8000)
+            return
+        key = "" if got[0] is None else str(got[0])
+        self.center_tabs.setCurrentIndex(3)
+        worker_before = self._art_filter_worker
+        role = f"{_ART_CHAT}{script_name}\x1f{key}"
+        m = self._art_tree_model
+        hits = m.match(m.index(0, 0), Qt.ItemDataRole.UserRole, role, 1,
+                       Qt.MatchFlag.MatchExactly | Qt.MatchFlag.MatchRecursive)
+        label = key or "(no chat)"
+        if hits:
+            tree_ix = hits[0]
+            parent = tree_ix.parent()
+            while parent.isValid():
+                self._art_tree_view.expand(parent)
+                parent = parent.parent()
+            self._art_tree_view.setCurrentIndex(tree_ix)
+            self._art_tree_view.scrollTo(tree_ix)
+            label = tree_ix.data()
+        self._art_show_chat(script_name, key, label)
+        self._art_select_once_shown(report_rowid, worker_before)
 
     def _art_select_report_rowid(self, report_rowid) -> None:
         """Select and scroll to the open report's row *report_rowid*; see

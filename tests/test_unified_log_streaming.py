@@ -177,6 +177,16 @@ def test_airdrop_interprets_only_scoped_milestones():
     assert summarize("AirDrop server transaction end (0)\0failure") is None
     assert summarize("Transfer with id 123 changed") is None
     assert summarize("Sending UPLOAD request 123", subsystem="com.example.unrelated") is None
+    assert summarize("Finished sending UPLOAD request") == (
+        "AirDrop logged that the upload finished", "Upload finished",
+    )
+    assert summarize("Send StateMachine END <private>") == (
+        "AirDrop send state machine ended", "Send ended",
+    )
+    assert summarize("Send StateMachine START <private>")[1] == "Send started"
+    assert summarize("Send StateMachine ENDPOINT extra") is None
+    assert summarize("Finished sending UPLOAD\0tail")[1] == "Upload finished"
+    assert summarize("notifying clients that transfer 1 was declined")[1] == "Transfer declined"
 
 
 def test_airdrop_scanning_mode_preserves_recorded_value():

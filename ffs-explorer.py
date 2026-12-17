@@ -91,7 +91,7 @@ import spreadsheet_import
 from hex_viewer import HexViewerMixin
 from media_viewer import MediaViewerMixin
 from keyword_search import KeywordSearchMixin, format_byte_size
-from bookmark_tree import BookmarkItem, BookmarkTree, BookmarkViewMixin
+from bookmark_tree import ALL_BOOKMARKS, BookmarkItem, BookmarkTree, BookmarkViewMixin
 from artifact_viewer import ArtifactViewerMixin
 from timeline_viewer import TimelineViewerMixin, TIMELINE_TAB_INDEX
 from sqlite_viewer import SqliteViewerMixin, _SQLITE_MAGIC
@@ -8494,6 +8494,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Views dropdown now (_refresh_view_counts); a panel refresh is when
         # they can change (case open, a bookmark, "Not Relevant").
         self._refresh_view_counts()
+        # All bookmarks is the parent of every group. A click lists every
+        # bookmark; the groups stay visible underneath it.
+        all_item = BookmarkItem("All bookmarks")
+        all_item.setData(Qt.ItemDataRole.UserRole, ALL_BOOKMARKS)
+        all_item.setToolTip("Every bookmark, in every group.")
+        self._bookmark_list.addItem(all_item)
+        total = 0
         for g in groups:
             item = BookmarkItem(f"{g['name']}  ({g['count']:,})")
             item.setData(Qt.ItemDataRole.UserRole, g['id'])
@@ -8507,8 +8514,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             item.setIcon(QIcon(self._bookmark_color_swatch(g.get('color'))))
             if g.get('description'):
                 item.setToolTip(g['description'])
-            self._bookmark_list.addItem(item)
-            self._bm_add_children(item, g, record_counts or {})
+            all_item.addChild(item)
+            total += self._bm_add_children(item, g, record_counts or {})
+        all_item.setText(f"All bookmarks  ({total:,})")
+        all_item.setExpanded(True)
         # Fix the list height to exactly fit its rows (up to a cap), then
         # scroll.
         self._bookmark_list.fit_height()        # grows as branches open (BookmarkTree)
@@ -8605,6 +8614,12 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if isinstance(group_id, tuple):          # a branch: Searches / Artifacts / a report / Files
             self._bm_clicked(group_id)
             return
+        if group_id == ALL_BOOKMARKS:
+            # The parent of the groups: every bookmark, and the groups
+            # themselves stay open under it.
+            item.setExpanded(True)
+            self._bm_show_all()
+            return
         if group_id == _SELECTED_FILES_SENTINEL:
             # Just show the aggregate — it's already whatever's ticked,
             # so there's nothing to replace/warn about (unlike clicking
@@ -8637,10 +8652,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         menu.addAction(new_act)
         if item is not None:
             group_id = item.data(Qt.ItemDataRole.UserRole)
-            # Neither synthetic row ("Selected Files", "User Media")
+            # Neither synthetic row ("Selected Files", "All bookmarks")
             # has a color/deletion concept of its own — only real,
             # saved groups get these.
-            if group_id != _SELECTED_FILES_SENTINEL:
+            if isinstance(group_id, int):
                 menu.addSeparator()
                 tab_act = QAction("Show all bookmarks", self)
                 tab_act.triggered.connect(partial(self._bm_show_summary, group_id))

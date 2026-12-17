@@ -24,7 +24,15 @@ def test_list_takes_the_room_and_title_alone_is_allowed(tmp_path):
     w.show()
     w._case_dir = str(tmp_path)
     w._refresh_bookmark_panel()
-    _settle(app, lambda: w._bookmark_list.topLevelItemCount() >= 3)
+
+    def groups_under_parent():
+        tree = w._bookmark_list
+        for i in range(tree.topLevelItemCount()):
+            item = tree.topLevelItem(i)
+            if item.text().startswith("All bookmarks") and item.childCount() >= 3:
+                return True
+        return False
+    _settle(app, groups_under_parent)
     _settle(app, lambda: False, 0.3)
     sp, panel, lst = w.left_splitter, w._bookmark_panel, w._bookmark_list
     title = next(c for c in panel.findChildren(QLabel) if c.text() == "Bookmarks")

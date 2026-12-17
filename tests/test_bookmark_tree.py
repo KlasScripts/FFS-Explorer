@@ -31,6 +31,19 @@ def _settle(app, until, seconds=5):
     return False
 
 
+def _walk_items(tree):
+    def walk(item):
+        yield item
+        for i in range(item.childCount()):
+            yield from walk(item.child(i))
+    for i in range(tree.topLevelItemCount()):
+        yield from walk(tree.topLevelItem(i))
+
+
+def _find_item(tree, pred):
+    return next((item for item in _walk_items(tree) if pred(item)), None)
+
+
 def test_bookmark_tree_branches_summary_and_files(tmp_path):
     from types import SimpleNamespace
     from PySide6.QtWidgets import QApplication
@@ -57,11 +70,12 @@ def test_bookmark_tree_branches_summary_and_files(tmp_path):
     tree = w._bookmark_list
 
     def group_item():
-        for i in range(tree.topLevelItemCount()):
-            item = tree.topLevelItem(i)
-            if item.data(m.Qt.ItemDataRole.UserRole) == group:
-                return item
+        return _find_item(tree, lambda item: item.data(m.Qt.ItemDataRole.UserRole) == group)
     assert _settle(app, lambda: group_item() is not None and group_item().childCount() == 3)
+    parent = _find_item(tree, lambda item: item.text().startswith("All bookmarks"))
+    assert parent is not None and parent.isExpanded()
+    assert parent.text().startswith("All bookmarks  (3)")
+    assert group_item().parent() is parent
     item = group_item()
     assert item.text().startswith("Evidence  (3)")                # 1 file + 1 row + 1 record
     assert [item.child(i).text() for i in range(3)] == ["Searches  (1)", "Artifacts  (1)", "Files  (1)"]
@@ -135,21 +149,87 @@ def test_bookmark_tree_branches_summary_and_files(tmp_path):
     assert w._selected_media_path != "DCIM/unrelated.jpg"
     assert w._media_context == ()
 
-    # a media bookmark opens in the Media Browser
+    # a picture's right-click can open it in the Media Browser
     w._bookmark_media_paths = ["cam/a.jpg"]
     w._bookmark_media_hold = True
-    w._bm_go({"part": "files", "path": "cam/a.jpg", "name": "a.jpg"})
+    from bookmark_tree import OPEN_MEDIA
+    w._bm_open_label({"part": "files", "path": "cam/a.jpg", "name": "a.jpg"}, OPEN_MEDIA)
     assert w.center_tabs.currentIndex() == 1
     assert shown[-1] == ["cam/a.jpg"]
 
+    # a double-click does not leave the Bookmarks tab
+    w._bm_show_summary(group, "artifacts")
+    assert _settle(app, lambda: w._bm_table.rowCount() == 1)
+    jumps.clear()
+    w.center_tabs.setCurrentIndex(w._BOOKMARKS_TAB_INDEX)
+    w._bm_table.doubleClicked.emit(w._bm_table.model().index(0, 0))
+    app.processEvents()
+    assert jumps == []
+    assert w.center_tabs.currentIndex() == w._BOOKMARKS_TAB_INDEX
+
+    # the parent lists every group again
+    w._on_bookmark_item_clicked(tree.indexFromItem(parent))
+    assert parent.isExpanded()
+    assert _settle(app, lambda: w._bm_title.text() == "All bookmarks: 3")
+    assert w.center_tabs.currentIndex() == w._BOOKMARKS_TAB_INDEX
+
     # a group with another type opens fully; every other group collapses
-    other = next(tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
-                 if tree.topLevelItem(i).text().startswith("Interesting"))
+    other = _find_item(tree, lambda item: item.text().startswith("Interesting"))
     other.setExpanded(True)
     w._bm_expand_group(group)
     assert group_item().isExpanded()
     assert group_item().child(1).isExpanded()          # Artifacts, and its report
     assert not other.isExpanded()
+
+    # one file: nothing ticked, that file shown in its folder
+    from bookmark_tree import OPEN_CHAT, SHOW_REPORT_ROW
+    cleared = []
+    w._deselect_all_files = lambda: cleared.append("cleared")
+    w._checked_files.add("keep/me.txt")
+    navigated = []
+    w.navigate_tree_to_path = lambda p: navigated.append(p)
+    picked = []
+    w._select_file_in_table = lambda p: picked.append(p)
+    w._bm_go_file({"part": "files", "path": "Library/SMS/sms.db", "group_id": group})
+    assert cleared == ["cleared"]
+    assert "keep/me.txt" not in w._checked_files
+    assert "Library/SMS/sms.db" not in w._checked_files
+    assert navigated == ["Library/SMS"]
+    assert w.center_tabs.currentIndex() == 0
+    assert _settle(app, lambda: bool(picked) and picked[-1] == "Library/SMS/sms.db")
+
+    # a search hit: the File Browser with that file selected, ticks left as they are
+    w._checked_files.add("keep/me.txt")
+    opened = []
+    w._open_parent_folder_from_search = lambda path, shown="": opened.append((path, shown))
+    w._bm_show_search_in_browser({
+        "part": "searches",
+        "record": {"kind": "search_hit", "source": "keyword", "data": {"path": "a/b.model"}},
+    })
+    assert opened == [("a/b.model", "a/b.model")]
+    assert cleared == ["cleared"]
+    assert "keep/me.txt" in w._checked_files
+
+    # a LevelDB hit selects the record in its folder
+    w._leveldb_folder_map = {"db/folder": {"record_vpaths": ["db/folder/rec-1"]}}
+    w._bm_show_search_in_browser({
+        "part": "searches",
+        "record": {"kind": "search_hit", "data": {
+            "leveldb_folder": "db/folder", "leveldb_record_index": 0}},
+    })
+    assert opened == [("a/b.model", "a/b.model")]
+    assert navigated[-1] == "db/folder"
+    assert _settle(app, lambda: picked[-1] == "db/folder/rec-1")
+
+    # an artifact goes to the row in the report; a chat also offers the thread
+    w._art_chat_key_column = lambda script: "raw_chat_id" if script == "sms" else None
+    chats = []
+    w._art_jump_to_chat_row = lambda script, rowid: chats.append((script, rowid))
+    w._bm_open_label(row, OPEN_CHAT)
+    assert chats == [("sms", 1)]
+    jumps.clear()
+    w._bm_open_label(row, SHOW_REPORT_ROW)
+    assert jumps == [("sms", 1)]
 
     # files only, and the File Browser is showing: stay there
     calls = []
@@ -199,30 +279,33 @@ def test_preview_go_and_media_hold_are_pure():
     """Filter and navigation without a window: which preview, which tab,
     and that a previous media selection is not treated as a bookmark."""
     from bookmark_tree import (
-        bookmark_media_selection, branch_actions, go_tab, group_expands_fully,
+        OPEN_CHAT, OPEN_MEDIA, SHOW_FILE, SHOW_REPORT_ROW,
+        bookmark_media_selection, branch_actions, group_expands_fully,
         insitu_jumps, media_paths, preview_kind, row_open_actions, show_files_in_browser,
     )
     is_media = lambda path: str(path).endswith(".jpg")
+    is_chat = lambda script: script == "sms"
     file_row = {"part": "files", "path": "notes/a.txt"}
     media_row = {"part": "files", "path": "cam/a.jpg"}
-    report = {"part": "artifacts", "record": {"kind": "report_row"}}
-    log = {"part": "searches", "record": {"kind": "log_record"}}
-    hit = {"part": "searches", "record": {"kind": "search_hit"}}
+    report = {"part": "artifacts", "record": {"kind": "report_row", "source": "photos"}}
+    chat = {"part": "artifacts", "record": {"kind": "report_row", "source": "sms"}}
+    log = {"part": "searches", "record": {"kind": "log_record", "data": {}}}
+    log_file = {"part": "searches", "record": {"kind": "log_record",
+                                               "data": {"source_path": "logs/a.tracev3"}}}
+    hit = {"part": "searches", "record": {"kind": "search_hit", "data": {"path": "a/b.model"}}}
     assert preview_kind(file_row, is_media) == "file"
     assert preview_kind(media_row, is_media) == "media"
     assert preview_kind(report, is_media) == "report"
     assert preview_kind(log, is_media) == "log"
     assert preview_kind(hit, is_media) == "hit"
-    assert go_tab(file_row, is_media) == "file"
-    assert go_tab(media_row, is_media) == "media"
-    assert go_tab(report, is_media) == "artifact"
-    assert go_tab(log, is_media) is None
-    assert go_tab(hit, is_media) is None
-    assert row_open_actions(file_row, is_media) == ["Show in File Browser"]
-    assert row_open_actions(media_row, is_media) == ["Show in File Browser"]
-    assert row_open_actions(report, is_media) == []
+    assert row_open_actions(file_row, is_media) == [SHOW_FILE]
+    assert row_open_actions(media_row, is_media) == [SHOW_FILE, OPEN_MEDIA]
+    assert row_open_actions(report, is_media, is_chat) == [SHOW_REPORT_ROW]
+    assert row_open_actions(chat, is_media, is_chat) == [SHOW_REPORT_ROW, OPEN_CHAT]
     assert row_open_actions(log, is_media) == []
-    assert row_open_actions(hit, is_media) == []
+    assert row_open_actions(log_file, is_media) == [SHOW_FILE]
+    assert row_open_actions(hit, is_media) == [SHOW_FILE]
+    assert row_open_actions({"part": "searches", "record": {"kind": "search_hit", "data": {}}}, is_media) == []
     assert branch_actions("files") == ["Open in File Browser", "Open in Media Browser"]
     assert branch_actions("searches") == []
     assert branch_actions("artifacts") == []
@@ -317,11 +400,7 @@ def test_files_only_group_stays_collapsed(tmp_path):
     tree = w._bookmark_list
 
     def named(prefix):
-        for i in range(tree.topLevelItemCount()):
-            item = tree.topLevelItem(i)
-            if item.text().startswith(prefix):
-                return item
-        return None
+        return _find_item(tree, lambda item: item.text().startswith(prefix))
 
     assert _settle(app, lambda: named("Photos") is not None and named("Evidence") is not None
                    and named("Evidence").childCount() == 3)

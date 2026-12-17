@@ -1,22 +1,30 @@
 """The bookmark panel as a tree, and the Bookmarks tab (2026-12-10, the
-tab 2026-12-15, owner design):
+tab 2026-12-15, navigation 2026-12-17, owner design):
 
-    ▼ Evidence (16)                 click: every bookmark in the group
-        Searches (3)                click: only those records, in the table
-      ▼ Artifacts (5)               click: only those rows, in the table
-          SMS Messages (2)          click: only that report's rows
-        Files (8)                   click: only those files, in the table
+    ▼ All bookmarks (16)            click: every bookmark, every group
+      ▼ Evidence (16)               click: every bookmark in the group
+          Searches (3)              click: only those records, in the table
+        ▼ Artifacts (5)             click: only those rows, in the table
+            SMS Messages (2)        click: only that report's rows
+          Files (8)                 click: only those files, in the table
 
 The panel sits in the window's left column, so the same tree serves every
-tab. The Bookmarks tab lists bookmarks in one table. A click on a group
+tab. The Bookmarks tab lists bookmarks in one table. All bookmarks is the
+parent of the groups; a click lists every bookmark. A click on a group
 opens that tab with every bookmark in the group. That click collapses every
 other group. The clicked group stays collapsed when it holds only files; any
 other type opens it fully, reports included. A click on a child shows
 only that type. A click on a row previews it with the viewer its type
-already uses. A file bookmark's right-click opens it in the File Browser.
-The Files child opens those files in the File Browser or the Media Browser.
-Open report switches to the Artifact Viewer and shows that report's rows.
-A search or artifact bookmark has no menu. No item offers Show in Bookmarks tab.
+already uses. There is no double-click. A right-click is how a row goes
+back to where it came from.
+
+A file goes to the File Browser: nothing ticked, that file shown in its
+folder with the other files there. A picture or video also offers the
+Media Browser. An artifact goes to its row in the report; a chat report
+also offers the chat thread. A search goes to the File Browser with that
+file selected. The Files child still opens those files in the File Browser
+or the Media Browser. Open report switches to the Artifact Viewer and
+shows that report's rows. No item offers Show in Bookmarks tab.
 
 While a bookmark view is current, the Media Browser shows that view's
 media files. It does not keep the previous folder's selection and present
@@ -29,7 +37,7 @@ Report rows and log records are bookmark_records
 from contextlib import closing
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMenu,
     QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QTreeWidget,
@@ -39,6 +47,12 @@ from PySide6.QtWidgets import (
 ROLE = Qt.ItemDataRole.UserRole
 ROW_ROLE = Qt.ItemDataRole.UserRole + 1
 PART_LABELS = {"searches": "Searches", "artifacts": "Artifacts", "files": "Files"}
+# The tree parent of every bookmark group. A click lists every group.
+ALL_BOOKMARKS = "__bm_all__"
+SHOW_FILE = "Show in File Browser"
+OPEN_MEDIA = "Open in Media Browser"
+SHOW_REPORT_ROW = "Show row in report"
+OPEN_CHAT = "Open chat thread"
 
 
 class BookmarkItem(QTreeWidgetItem):
@@ -185,21 +199,45 @@ def preview_kind(row, is_media) -> str:
     return "log"
 
 
-def go_tab(row, is_media):
-    """Where a double-click opens this bookmark. A right-click menu is
-    narrower: see row_open_actions. Search and artifact rows have no menu."""
-    if row.get("part") == "files":
-        return "media" if is_media(row.get("path") or "") else "file"
-    if row.get("part") == "artifacts":
-        return "artifact"
-    return None
+def _search_browser_path(row) -> str:
+    """The File Browser path of a search bookmark, or "" when it has none.
+    A keyword hit uses its file (a LevelDB hit, the folder the record is
+    in). A log record uses its trace file."""
+    record = row.get("record") or {}
+    data = record.get("data") or {}
+    kind = record.get("kind")
+    if kind == "search_hit":
+        return data.get("path") or data.get("leveldb_folder") or row.get("path") or ""
+    if kind == "log_record":
+        return (data.get("source_path")
+                or (record.get("locator") or {}).get("source_path") or "")
+    return ""
 
 
-def row_open_actions(row, _is_media) -> list:
-    """Right-click labels for one bookmark row. A file can open in the
-    File Browser. A search or an artifact bookmark has no menu."""
-    if row.get("part") == "files":
-        return ["Show in File Browser"]
+def row_open_actions(row, is_media, is_chat=None) -> list:
+    """Right-click labels for one bookmark row. This is how a row goes
+    back to where it came from. A click previews; nothing is on double-click.
+
+    A file opens in the File Browser, and in the Media Browser when it is
+    media. An artifact opens on its row in the report; *is_chat(script)*
+    true also offers the chat thread. A search with a file opens in the
+    File Browser."""
+    if not row:
+        return []
+    part = row.get("part")
+    if part == "files":
+        actions = [SHOW_FILE]
+        if is_media(row.get("path") or ""):
+            actions.append(OPEN_MEDIA)
+        return actions
+    if part == "artifacts":
+        actions = [SHOW_REPORT_ROW]
+        script = (row.get("record") or {}).get("source")
+        if script and is_chat and is_chat(script):
+            actions.append(OPEN_CHAT)
+        return actions
+    if part == "searches" and _search_browser_path(row):
+        return [SHOW_FILE]
     return []
 
 
@@ -319,7 +357,8 @@ class BookmarkViewMixin:
         n_logs = mine.get(bookmark_records.LOG_RECORD, 0) + mine.get(bookmark_records.SEARCH_HIT, 0)
         n_rows = sum(n for _label, n in reports.values())
         n_files = group.get("count", 0)
-        group_item.setText(f"{group['name']}  ({n_files + n_rows + n_logs:,})")
+        total = n_files + n_rows + n_logs
+        group_item.setText(f"{group['name']}  ({total:,})")
         for part, n in (("searches", n_logs), ("artifacts", n_rows), ("files", n_files)):
             child = BookmarkItem(f"{PART_LABELS[part]}  ({n:,})")
             child.setData(ROLE, ("bm", group_id, part, None))
@@ -329,6 +368,7 @@ class BookmarkViewMixin:
                     report = BookmarkItem(f"{label}  ({count:,})")
                     report.setData(ROLE, ("bm", group_id, "artifacts", script))
                     child.addChild(report)
+        return total
 
     def _bm_clicked(self, key):
         """A child: only that type (or that one report) in the Bookmarks table."""
@@ -453,17 +493,32 @@ class BookmarkViewMixin:
             n += 1
         return n
 
+    def _bm_group_items(self):
+        """The bookmark groups, which sit under All bookmarks. That parent
+        stays open so the groups stay on screen."""
+        tree = getattr(self, "_bookmark_list", None)
+        if tree is None:
+            return
+        for i in range(tree.topLevelItemCount()):
+            item = tree.topLevelItem(i)
+            if item.data(ROLE) == ALL_BOOKMARKS:
+                item.setExpanded(True)
+                for c in range(item.childCount()):
+                    yield item.child(c)
+            elif isinstance(item.data(ROLE), int):
+                yield item
+
     def _bm_expand_group(self, group_id):
         """One group is current. Every other group collapses. This group
         stays collapsed when it holds only files. Any other bookmark type
-        opens it fully, so the reports under Artifacts are visible."""
+        opens it fully, so the reports under Artifacts are visible.
+        All bookmarks stays open."""
         tree = getattr(self, "_bookmark_list", None)
         if tree is None or group_id is None:
             return
         self._bm_expanded_group_id = group_id
         chosen = None
-        for i in range(tree.topLevelItemCount()):
-            item = tree.topLevelItem(i)
+        for item in self._bm_group_items():
             if item.data(ROLE) != group_id:
                 item.setExpanded(False)
                 continue
@@ -563,7 +618,6 @@ class BookmarkViewMixin:
         table.horizontalHeader().setStretchLastSection(True)
         table.setSortingEnabled(True)
         table.clicked.connect(lambda index: self._bm_preview(self._bm_row_at(index.row())))
-        table.doubleClicked.connect(lambda index: self._bm_go(self._bm_row_at(index.row())))
         table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         table.customContextMenuRequested.connect(self._bm_summary_menu)
         layout.addWidget(table, 1)
@@ -705,39 +759,154 @@ class BookmarkViewMixin:
     def _bm_summary_menu(self, pos):
         index = self._bm_table.indexAt(pos)
         row = self._bm_row_at(index.row()) if index.isValid() else None
-        labels = row_open_actions(row, self._is_media_file) if row else []
+        labels = row_open_actions(row, self._is_media_file, self._bm_script_is_chat) if row else []
         if not labels:
             return
         menu = QMenu(self._bm_table)
         for label in labels:
             menu.addAction(label).triggered.connect(
-                lambda _checked=False, r=row: self._bm_go_file(r))
+                lambda _checked=False, r=row, lab=label: self._bm_open_label(r, lab))
         menu.exec(self._bm_table.viewport().mapToGlobal(pos))
+
+    def _bm_script_is_chat(self, script) -> bool:
+        """True when this report is a chat (it declares chat_groups)."""
+        if not script or not hasattr(self, "_art_chat_key_column"):
+            return False
+        try:
+            return bool(self._art_chat_key_column(script))
+        except Exception:
+            return False
+
+    def _bm_open_label(self, row, label):
+        """One right-click action. The first one for each kind is also
+        what _bm_go does."""
+        if label == SHOW_FILE:
+            if row.get("part") == "files":
+                self._bm_go_file(row)
+            else:
+                self._bm_show_search_in_browser(row)
+        elif label == OPEN_MEDIA:
+            self._bm_go_media(row.get("path") or "")
+            if row.get("group_id") is not None:
+                self._bm_expand_group(row["group_id"])
+        elif label == SHOW_REPORT_ROW:
+            self._bm_open_report_row(row["record"])
+        elif label == OPEN_CHAT:
+            self._bm_open_chat_thread(row["record"])
 
     # ── go to ────────────────────────────────────────────────────────────────
 
     def _bm_go(self, row):
-        """Open this row in the tab it came from. A search record or a
-        keyword hit stays on the Bookmarks tab: there is no jump to
-        Keyword Search."""
-        if not row or row.get("part") == "searches":
+        """The row's main way back. A click only previews, so this runs
+        from the right-click menu, not from a double-click. A file goes
+        to its folder. An artifact goes to its row in the report. A
+        search goes to the File Browser with that file selected."""
+        if not row:
             return
-        if row["part"] == "files":
-            if self._is_media_file(row.get("path") or ""):
-                self._bm_go_media(row["path"])
-            else:
-                self._bm_go_file(row)
-        elif row["part"] == "artifacts":
-            self._bm_open_report_row(row["record"])
+        actions = row_open_actions(row, self._is_media_file, self._bm_script_is_chat)
+        if actions:
+            self._bm_open_label(row, actions[0])
 
     def _bm_go_file(self, row):
-        """The file in the File Browser, in its own folder."""
+        """One file in the File Browser: nothing ticked, that file shown
+        in its folder with the other files there."""
+        self._bm_show_file_in_folder(row.get("path") or "", row.get("group_id"))
+
+    def _bm_show_file_in_folder(self, path, group_id=None):
+        """Nothing ticked. The file's own folder is open on the full tree,
+        so the other files in that folder are listed, and this file is
+        the one on screen."""
+        if not path:
+            return
+        if self._selection_at_risk():
+            choice = self._warn_before_losing_selection()
+            if choice == "cancel":
+                return
+            if choice == "save" and not self._save_current_selection_as_new_group():
+                return
         self._bookmark_media_hold = False
+        self._bookmark_media_paths = []
+        self._checked_folders.clear()
+        self._checked_files.clear()
+        self._deselect_all_files()
+        if getattr(self, "_selected_only_mode", False):
+            self._apply_selected_only(False)
         if hasattr(self, "center_tabs"):
             self.center_tabs.setCurrentIndex(0)
-        self.navigate_tree_to_path(row.get("path") or "")
-        if row.get("group_id") is not None:
-            self._bm_expand_group(row["group_id"])
+        folder_map = getattr(self, "folder_map", None) or {}
+        if path in folder_map:
+            self.navigate_tree_to_path(path)
+            shown = path
+        else:
+            folder = path.rsplit("/", 1)[0] if "/" in path else ""
+            self.navigate_tree_to_path(folder)
+            shown = folder
+            self._bm_select_file_later(path)
+        if group_id is not None:
+            self._bm_expand_group(group_id)
+        name = path.rsplit("/", 1)[-1]
+        where = self._display_path(shown) if hasattr(self, "_display_path") else (shown or "/")
+        self.status_bar.showMessage(
+            f"{name} — in {where or '/'}, with the other files there. Nothing is ticked.", 6000)
+
+    def _bm_show_search_in_browser(self, row):
+        """The search bookmark's file in the File Browser, that file
+        selected. Ticks already made are left as they are. A LevelDB hit
+        selects the record in its folder."""
+        record = row.get("record") or {}
+        data = record.get("data") or {}
+        path = _search_browser_path(row)
+        if not path and not data.get("leveldb_folder"):
+            return
+        self._bookmark_media_hold = False
+        folder = data.get("leveldb_folder")
+        index = data.get("leveldb_record_index")
+        if folder and index is not None and hasattr(self, "navigate_tree_to_path"):
+            vpath = self._bm_leveldb_record_path(folder, index) or (
+                path if path and path != folder else None)
+            if hasattr(self, "center_tabs"):
+                self.center_tabs.setCurrentIndex(0)
+            self.navigate_tree_to_path(folder)
+            if vpath:
+                self._bm_select_file_later(vpath)
+            return
+        if not path:
+            return
+        if hasattr(self, "_open_parent_folder_from_search"):
+            self._open_parent_folder_from_search(path, path)
+            return
+        if hasattr(self, "center_tabs"):
+            self.center_tabs.setCurrentIndex(0)
+        folder = path.rsplit("/", 1)[0] if "/" in path else ""
+        self.navigate_tree_to_path(folder)
+        self._bm_select_file_later(path)
+
+    def _bm_select_file_later(self, path):
+        """Select *path* in the file table once the folder it was opened
+        in has its rows. The callable is kept: a bare timer callback can
+        be collected before it runs."""
+        def select(p=path):
+            if hasattr(self, "_select_file_in_table"):
+                self._select_file_in_table(p)
+        self._bm_pending_file_select = select
+        QTimer.singleShot(0, select)
+
+    def _bm_leveldb_record_path(self, folder, index):
+        """The virtual path of LevelDB record *index*, once the folder is
+        decoded. None when it cannot be resolved; the folder is still opened."""
+        decoded = getattr(self, "_leveldb_folder_map", None) or {}
+        if folder not in decoded and hasattr(self, "_decode_leveldb_folder"):
+            try:
+                if not self._decode_leveldb_folder(folder):
+                    return None
+            except Exception:
+                return None
+            decoded = getattr(self, "_leveldb_folder_map", None) or {}
+        entry = decoded.get(folder) or {}
+        vpaths = entry.get("record_vpaths") or []
+        if isinstance(index, int) and 0 <= index < len(vpaths):
+            return vpaths[index]
+        return None
 
     def _bm_go_media(self, path):
         """That picture or video in the Media Browser, among the bookmark
@@ -885,18 +1054,35 @@ class BookmarkViewMixin:
         else:
             self._open_parent_folder_from_search(path, path)
 
-    def _bm_open_report_row(self, record):
+    def _bm_locate_report_row(self, record):
+        """The current report's rowid for this bookmark, or None when the
+        report no longer has that row."""
         import bookmark_records
         from db_utils import _open_results_db
         with closing(_open_results_db(self._case_dir)) as db:
-            rowid = bookmark_records.find_report_row(db, record["source"], record["data"])
+            return bookmark_records.find_report_row(db, record["source"], record["data"])
+
+    def _bm_missing_report_row(self, record):
+        self.status_bar.showMessage(
+            f"That row is no longer in “{record['source_label']}” (the report was run again "
+            "or not at all); showing the bookmark's kept copy.", 8000)
+        self._bm_show_copy({"name": record["source_label"], "record": record, "time": record["record_time"]})
+
+    def _bm_open_report_row(self, record):
+        """The row in the report (the parent of a chat), not the thread."""
+        rowid = self._bm_locate_report_row(record)
         if rowid is None:
-            self.status_bar.showMessage(
-                f"That row is no longer in “{record['source_label']}” (the report was run again "
-                "or not at all); showing the bookmark's kept copy.", 8000)
-            self._bm_show_copy({"name": record["source_label"], "record": record, "time": record["record_time"]})
+            self._bm_missing_report_row(record)
             return
         self._art_jump_to_report_row(record["source"], rowid)
+
+    def _bm_open_chat_thread(self, record):
+        """That row inside its chat thread."""
+        rowid = self._bm_locate_report_row(record)
+        if rowid is None:
+            self._bm_missing_report_row(record)
+            return
+        self._art_jump_to_chat_row(record["source"], rowid)
 
     def _bm_open_report(self, group_id, script):
         """That report in the Artifact Viewer, with its rows. A bookmarked

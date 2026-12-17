@@ -73,6 +73,8 @@ _HEADER_TOOLTIPS: dict[str, str] = {
     'Taken':         'Photos.sqlite — when the photo was taken (ZDATECREATED; from EXIF, not a filesystem date)',
     'Added':         'Photos.sqlite — when the photo was added to this device\'s library (ZADDEDDATE); a large gap from Taken means it was received/imported, not captured here',
     'Original Name': 'Photos.sqlite — filename before any rename by the Photos library',
+    'ZUUID':         'Photos.sqlite ZASSET.ZUUID — the asset\'s own unique id in the Photos library, '
+                     'as other records name it (e.g. Biome photo activity). Not the app-container UUID',
     'Album':         'Photos.sqlite — album(s) containing this asset',
     'Flags':         'Triage categories derived from Labels (Weapon, Document, Vehicle…) plus Minor (face) from the face-age estimate. A review aid for prioritising images — NOT detection; Apple does not classify drugs or abuse material. Edit photo_flags.json (next to the app) to customise.',
     'Labels':        'psi.sqlite — Apple\'s scene/object classification (e.g. Dog, Beach, Receipt)',

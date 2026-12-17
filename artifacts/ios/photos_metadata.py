@@ -411,6 +411,7 @@ def run(paths):
                    {sel('a', 'ZHIDDEN', a_cols)},
                    {sel('a', 'ZTRASHEDSTATE', a_cols)},
                    {sel('a', 'ZFAVORITE', a_cols)},
+                   {sel('a', 'ZKINDSUBTYPE', a_cols)},
                    {sel('aa', 'ZORIGINALFILENAME', aa_cols)},
                    {sel('aa', 'ZIMPORTEDBYDISPLAYNAME', aa_cols)},
                    {sel('aa', 'ZIMPORTEDBY', aa_cols)},
@@ -441,7 +442,7 @@ def run(paths):
 
         out = []
         for (pk, asset_uuid, directory, filename, taken, added, lat, lon,
-                hidden, trashed, favorite, orig_name, imported_by,
+                hidden, trashed, favorite, kind_subtype, orig_name, imported_by,
                 importedby, imp_bundle, revloc, face_count,
                 cam_make, cam_model, aa_pk, ma_pk, ext_pk) in db.execute(query):
             if not directory or not filename:
@@ -469,6 +470,11 @@ def run(paths):
                 # Already selected above for the psi.sqlite label lookup.
                 # Shown as stored; scene labels still match it case-insensitively.
                 "ZUUID":         asset_uuid or '',
+                # ZKINDSUBTYPE 2: a Live Photo. Its short video is a
+                # same-named .MOV beside the photo with no ZASSET row of its
+                # own (IOS17: IMG_0001.HEIC / IMG_0001.MOV); the File
+                # Browser shows this row's ZUUID on that .MOV, labelled.
+                "Live Photo":    'Live Photo' if kind_subtype == 2 else '',
                 "Original Name": orig_name or '',
                 "Album":         albums.get(pk, ''),
                 "Origin":        _origin(importedby, imported_by, imp_bundle),

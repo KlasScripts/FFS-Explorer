@@ -672,9 +672,9 @@
     },
     "ios:photos_metadata": {
       "changelog": {
-        "10": "Shows each asset's Photos ZUUID (ZASSET.ZUUID). The parser already read it to match scene labels; it is now a column. Re-run Photos Metadata to fill it."
+        "10": "Shows each asset's Photos ZUUID (ZASSET.ZUUID) and marks Live Photos (ZKINDSUBTYPE 2); the File Browser shows a Live Photo's ZUUID on its same-named .MOV, labelled. Re-run Photos Metadata to fill them."
       },
-      "hash": "37ce13b438238fb2",
+      "hash": "2c3ba6de16da5cee",
       "version": 10
     },
     "ios:safari_bookmarks": {

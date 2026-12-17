@@ -556,11 +556,26 @@ def _build_photo_index(case_dir: str, rules: dict) -> dict:
                                        get(r, 'Trashed')) if x)
         flags = _compute_photo_flags(rules, get(r, 'Labels'), get(r, 'Face Ages'))
         index[key] = [
-            flags, get(r, 'Taken'), get(r, 'Added'), get(r, 'Original Name'),
+            flags, get(r, 'Taken'), get(r, 'Added'), get(r, 'Original Name'), get(r, 'ZUUID'),
             get(r, 'Album'), get(r, 'Labels'), get(r, 'Origin'),
             get(r, 'Camera'), get(r, 'Place'), get(r, 'GPS'),
             get(r, 'Faces'), get(r, 'Face Ages'), status,
         ]
+    # A Live Photo's short video is a same-named .MOV beside the photo with
+    # no Photos.sqlite asset of its own (ZKINDSUBTYPE 2; IOS17 IMG_0001.HEIC
+    # and IMG_0001.MOV): it gets the photo's ZUUID, labelled as the tool's
+    # pairing, never in place of a .MOV the library lists itself.
+    zi = _PHOTO_HEADERS.index('ZUUID')
+    for r in rows:
+        key, zuuid = get(r, 'asset_path'), get(r, 'ZUUID')
+        if not key or not zuuid or get(r, 'Live Photo') != 'Live Photo' or '.' not in key:
+            continue
+        stem, name = key.rsplit('.', 1)[0], key.rsplit('/', 1)[-1]
+        for ext in ('.MOV', '.mov'):
+            if stem + ext not in index:
+                vals = [''] * len(_PHOTO_HEADERS)
+                vals[zi] = f"{zuuid} (Live Photo video of {name})"
+                index[stem + ext] = vals
     return index
 
 
@@ -594,7 +609,7 @@ from zip_metadata_worker import _PARSE_TAILS, wait_for_parse_tail, _recover_nest
 # File-browser columns appended for images matched in the Photos Metadata
 # artifact results (Hidden and Trashed are merged into 'Status' to keep the
 # browser compact).
-_PHOTO_HEADERS = ['Flags', 'Taken', 'Added', 'Original Name', 'Album', 'Labels',
+_PHOTO_HEADERS = ['Flags', 'Taken', 'Added', 'Original Name', 'ZUUID', 'Album', 'Labels',
                   'Origin', 'Camera', 'Place', 'GPS', 'Faces',
                   'Face Ages', 'Status']
 

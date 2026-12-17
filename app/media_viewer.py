@@ -243,6 +243,33 @@ def _video_thumbnail(where, size: int, stopped=lambda: False) -> QImage | None:
 # viewport tracking.
 
 
+def path_in_folder(folder, path) -> bool:
+    """True when *path* is *folder* or a file inside it.
+    An empty folder is the filesystem root, which holds every path."""
+    if not path:
+        return False
+    folder = (folder or "").strip("/")
+    path = path.strip("/")
+    if not folder:
+        return True
+    return path == folder or path.startswith(folder + "/")
+
+
+def media_carry_after_folder_jump(folder, selected_media, selected_file, pending, context):
+    """What the Media Browser may still remember after *folder* was opened.
+    A path from another folder is dropped. A context that is not this
+    folder's files is dropped, so the next visit loads this folder
+    instead of keeping the previous folder's selection."""
+    def keep(path):
+        return path if path_in_folder(folder, path) else None
+
+    if context and all(path_in_folder(folder, p) for p in context):
+        kept = context
+    else:
+        kept = None
+    return keep(selected_media), keep(selected_file), keep(pending), kept
+
+
 class MediaFileListModel(QAbstractListModel):
     """Backs the Media Browser's virtualized thumbnail grid — a plain list
     of ui_path strings, nothing per-item beyond that. Populating this (a

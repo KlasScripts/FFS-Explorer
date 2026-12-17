@@ -3089,9 +3089,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Keyword Search/Artifact Viewer (2/3) are untouched — the tree
         # is hidden on those tabs anyway (see the splitter-collapse logic
         # right below).
+        # A folder just opened (Timeline, Jump to, a bookmark file) is
+        # what the Media Browser shows. It does not switch to Selected
+        # Only and put the previous selection back on screen.
+        opened_folder = getattr(self, "_media_opened_folder", None)
         if index == 0:
             self._apply_selected_only(False)
-        elif index == 1 and self._selected_only_scope:
+        elif index == 1 and self._selected_only_scope and opened_folder is None:
             self._apply_selected_only(True)
         if index in (2, 3, TIMELINE_TAB_INDEX):
             # Save current tree width and collapse it for full-width tabs
@@ -3132,6 +3136,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # column puts them back.
         self._bm_file_browser_chrome(index != getattr(self, "_BOOKMARKS_TAB_INDEX", -1))
         if index == 1:
+            # The folder jump has been honoured: a later visit may use
+            # Selected Only again.
+            if getattr(self, "_media_opened_folder", None) is not None:
+                self._media_opened_folder = None
             # A bookmark view was just opened: show its media (or none),
             # never the folder that happened to be open before.
             if self._bm_take_media_tab():
@@ -4152,6 +4160,26 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.on_folder_selected(index)
         QTimer.singleShot(0, lambda hpos=hpos: self.tree_view.horizontalScrollBar().setValue(hpos))
 
+    def _note_folder_for_media(self, folder_path):
+        """This folder was just opened. The Media Browser shows it next,
+        not the selection from the folder that was open before, and not
+        the Selected Only list that selection left behind."""
+        from media_viewer import media_carry_after_folder_jump
+        media, file_path, pending, context = media_carry_after_folder_jump(
+            folder_path,
+            getattr(self, "_selected_media_path", None),
+            getattr(self, "_selected_file_path", None),
+            getattr(self, "_pending_media_selection", None),
+            getattr(self, "_media_context", None),
+        )
+        self._selected_media_path = media
+        self._selected_file_path = file_path
+        self._pending_media_selection = pending
+        self._media_context = context
+        self._media_showing_embedded = False
+        self._media_showing_user_only = False
+        self._media_opened_folder = folder_path if folder_path is not None else ""
+
     def on_folder_selected(self, index):
         item = self.tree_model.itemFromIndex(index)
         if not item: return
@@ -4180,6 +4208,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._maybe_decode_leveldb_on_navigate(folder_path)
 
         self._view_path = folder_path
+        self._note_folder_for_media(folder_path)
         self._update_nested_time_note()
         # A view's folders are its Selected Only tree; a folder of the full
         # filesystem is outside it, so the view is left, and says so
@@ -4213,6 +4242,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._refresh_folder_view()
             if self.center_tabs.currentIndex() == 1:
                 self._load_media_from_file_model()
+                self._media_opened_folder = None
 
         # Offer to process Photos.sqlite the first time a Media folder is opened
         QTimer.singleShot(
@@ -7966,6 +7996,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # so it leaves the Embedded Media / User Media views.
         if self.center_tabs.currentIndex() == 1:
             self._media_showing_embedded = self._media_showing_user_only = False
+            self._media_opened_folder = None
             if self._file_browser_settling():
                 self._media_show_waiting()
             else:

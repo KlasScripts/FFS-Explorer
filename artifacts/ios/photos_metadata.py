@@ -1,8 +1,9 @@
 """Photos.sqlite metadata parser.
 
-Maps every asset in the local photo library to its album(s), original
-filename, creating app, capture date, GPS, reverse-geocoded place and
-computer-vision results (face count / age categories).
+Maps every asset in the local photo library to its Photos ZUUID
+(ZASSET.ZUUID), album(s), original filename, creating app, capture date,
+GPS, reverse-geocoded place and computer-vision results (face count / age
+categories).
 
 The Photos.sqlite schema changes every iOS release (the asset table was
 ZGENERICASSET before iOS 14, the album join table is Z_26ASSETS /
@@ -465,6 +466,9 @@ def run(paths):
             out.append({
                 "asset_path":       f"{directory}/{filename}",
                 "attachment_path":  f"{media_root}/{directory}/{filename}",
+                # Already selected above for the psi.sqlite label lookup.
+                # Shown as stored; scene labels still match it case-insensitively.
+                "ZUUID":         asset_uuid or '',
                 "Original Name": orig_name or '',
                 "Album":         albums.get(pk, ''),
                 "Origin":        _origin(importedby, imported_by, imp_bundle),

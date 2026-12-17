@@ -671,9 +671,11 @@
       "version": 5
     },
     "ios:photos_metadata": {
-      "changelog": {},
-      "hash": "c83a8dbbcfc18424",
-      "version": 9
+      "changelog": {
+        "10": "Shows each asset's Photos ZUUID (ZASSET.ZUUID). The parser already read it to match scene labels; it is now a column. Re-run Photos Metadata to fill it."
+      },
+      "hash": "37ce13b438238fb2",
+      "version": 10
     },
     "ios:safari_bookmarks": {
       "changelog": {},

@@ -40,6 +40,7 @@ Qt-free. Tests: tests/test_stage_host.py, tests/test_pool_budget.py.
 """
 from __future__ import annotations
 
+import parent_watch
 import atexit
 import itertools
 # Imported before this module's atexit handler is registered, so its own
@@ -263,7 +264,7 @@ class StageHost:
             import multiprocessing as mp
             ctx = mp.get_context('spawn')
             here, there = ctx.Pipe(duplex=True)
-            proc = ctx.Process(target=_child_main, args=(there, dict(settings or {})),
+            proc = parent_watch.spawn_process(_child_main, args=(there, dict(settings or {})),
                                name='ffs-process-case', daemon=False)
             proc.start()
             there.close()

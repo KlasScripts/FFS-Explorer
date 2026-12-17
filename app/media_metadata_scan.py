@@ -40,6 +40,7 @@ signal below that; the open+header-parse already IS the cheapest real
 check.
 """
 
+import parent_watch
 import io
 import os
 import re
@@ -860,9 +861,7 @@ def scan_all(zip_path: str, zip_candidates: list, local_candidates: list,
     workers = _cpu_pool_size(METADATA_PROCESSES)
     if workers > 1 and total >= PROCESS_MIN_FILES:
         try:
-            import multiprocessing as mp
-            from concurrent.futures import ProcessPoolExecutor
-            pool = ProcessPoolExecutor(workers, mp_context=mp.get_context('spawn'))
+            pool = parent_watch.spawn_pool(workers)
         except Exception as exc:
             _log_warning(f'media metadata: no process pool ({exc}); using threads')
             pool = None

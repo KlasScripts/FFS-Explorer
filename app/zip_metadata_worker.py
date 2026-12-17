@@ -1,4 +1,5 @@
 """A case's first open and every later load (ZipMetadataWorker): the archive parse in a child process, nested and embedded items added to the tree, and the parse-tail wait. Moved from ffs-explorer.py."""
+import parent_watch
 import app_prefs
 import file_table
 import gc
@@ -301,13 +302,12 @@ class ZipMetadataWorker(QThread):
         self.status_update.emit("Indexing the archive's file list (once per case; "
                                 "on a big extraction this takes a minute)…")
         try:
-            import multiprocessing as mp
             # Not a daemon: the child reads the directory on worker
             # processes of its own (zip_index.parse_directory), which a
             # daemon process may not start. It is stopped on cancel below
             # and ends by itself within seconds otherwise.
-            proc = mp.get_context('spawn').Process(
-                target=zip_cd_cache.build_index_child,
+            proc = parent_watch.spawn_process(
+                zip_cd_cache.build_index_child,
                 args=(self.zip_path, self.case_dir, app_prefs._EMBEDDED_MEDIA_PROCESSES), daemon=False)
             proc.start()
             while proc.is_alive():
@@ -384,9 +384,8 @@ class ZipMetadataWorker(QThread):
             # In a child process (ios_system_check.run_for_case), which saves
             # the result; this thread only waits for it.
             try:
-                import multiprocessing as mp
-                proc = mp.get_context('spawn').Process(
-                    target=ios_system_check.run_for_case,
+                proc = parent_watch.spawn_process(
+                    ios_system_check.run_for_case,
                     args=(self.zip_path, self.case_dir), daemon=True)
                 proc.start()
                 while proc.is_alive():
@@ -611,8 +610,8 @@ class ZipMetadataWorker(QThread):
             ready_recv = ready_send = None
             if early:
                 ready_recv, ready_send = ctx.Pipe(duplex=False)
-            proc = ctx.Process(
-                target=_ffs_parse_child,
+            proc = parent_watch.spawn_process(
+                _ffs_parse_child,
                 args=(send_conn, self.zip_path, self.case_dir, ready_recv),
                 daemon=True,
             )

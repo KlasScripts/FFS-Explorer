@@ -376,9 +376,8 @@ def _pool():
     global _POOL
     if _POOL is None:
         import atexit
-        import multiprocessing as mp
-        from concurrent.futures import ProcessPoolExecutor
-        _POOL = ProcessPoolExecutor(1, mp_context=mp.get_context('spawn'))
+        import parent_watch
+        _POOL = parent_watch.spawn_pool(1)
         atexit.register(lambda: _POOL.shutdown(wait=False, cancel_futures=True))
     return _POOL
 

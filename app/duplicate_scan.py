@@ -33,6 +33,7 @@ store the SHA-256 hex (64 chars) in the same 'md5' field — the table's
 schema is unchanged, so casecache.db isn't rebuilt — and the File
 Browser's own "MD5" column shows only real 32-char MD5 values."""
 
+import parent_watch
 import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -374,9 +375,7 @@ def _hash_in_processes(zip_path, grouped_units, units, processes, record, cancel
     if processes <= 1:
         return units
     try:
-        import multiprocessing as mp
-        from concurrent.futures import ProcessPoolExecutor
-        pool = ProcessPoolExecutor(processes, mp_context=mp.get_context('spawn'))
+        pool = parent_watch.spawn_pool(processes)
     except Exception:
         return units
     _note_pool_capped(processes, asked)

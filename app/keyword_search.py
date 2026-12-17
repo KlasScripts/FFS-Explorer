@@ -1,5 +1,6 @@
 """keyword_search.py — keyword search worker, dialogs, and FastZipBrowser mixin."""
 
+import parent_watch
 import os
 import re
 import sqlite3
@@ -448,9 +449,7 @@ class KeywordSearchWorker(QThread):
         pool = None
         if SEARCH_PROCESSES > 1 and len(jobs) > 1:
             try:
-                import multiprocessing as mp
-                from concurrent.futures import ProcessPoolExecutor
-                pool = ProcessPoolExecutor(SEARCH_PROCESSES, mp_context=mp.get_context('spawn'))
+                pool = parent_watch.spawn_pool(SEARCH_PROCESSES)
             except Exception as exc:
                 _log_warning(f'keyword search: no process pool ({exc}); searching on threads')
                 pool = None

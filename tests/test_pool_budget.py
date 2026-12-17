@@ -94,7 +94,7 @@ def test_apply_settings_installs_the_childs_budget():
 class _RecordingPool:
     sizes = []
 
-    def __init__(self, n, mp_context=None):
+    def __init__(self, n, mp_context=None, **kw):
         _RecordingPool.sizes.append(n)
         self._processes = {}
 
@@ -129,7 +129,7 @@ def test_duplicate_pool_uses_the_disk_share(budget, monkeypatch):
     sizes = []
 
     class Boom:
-        def __init__(self, n, mp_context=None):
+        def __init__(self, n, mp_context=None, **kw):
             sizes.append(n)
             raise RuntimeError('stop before any worker starts')
 

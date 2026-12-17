@@ -43,6 +43,7 @@ of the sidecar sees the same names and fields as before.
 
 from __future__ import annotations
 
+import parent_watch
 import json
 import mmap
 import os
@@ -266,9 +267,7 @@ def _records_in_processes(cd, zcd_path: str, cd_file_off: int, processes: int) -
     if not bounds or len(bounds) < 2:
         return None
     try:
-        import multiprocessing as mp
-        from concurrent.futures import ProcessPoolExecutor
-        pool = ProcessPoolExecutor(min(processes, len(bounds)), mp_context=mp.get_context("spawn"))
+        pool = parent_watch.spawn_pool(min(processes, len(bounds)))
     except Exception:
         return None
     try:

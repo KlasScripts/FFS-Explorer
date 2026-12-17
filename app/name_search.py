@@ -21,6 +21,7 @@ Tests: tests/test_name_search.py.
 """
 from __future__ import annotations
 
+import parent_watch
 from functools import lru_cache
 
 PROCESS_MIN_NAMES = 50_000   # fewer: a thread is quicker than starting a process
@@ -162,7 +163,7 @@ def find_in_process(keyword: str, full_path: bool, sources, guid_to_bundle=None,
         import multiprocessing as mp
         ctx = mp.get_context('spawn')
         here, there = ctx.Pipe(duplex=True)
-        proc = ctx.Process(target=_job, args=(there,), name='ffs-name-search', daemon=True)
+        proc = parent_watch.spawn_process(_job, args=(there,), name='ffs-name-search', daemon=True)
         proc.start()
         there.close()
     except Exception as exc:

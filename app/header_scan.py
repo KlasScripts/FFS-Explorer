@@ -9,6 +9,7 @@ candidates passed to scan_entries are (ui_path, data_offset, file_size) triples.
 file_size is the uncompressed byte count; it gates the full-text check.
 """
 
+import parent_watch
 import struct
 
 from zip_reader import ZipReader
@@ -314,9 +315,8 @@ def _scan_in_processes(zip_path, candidates, processes, progress_cb, cancel_chec
     cannot be started (the caller then uses threads). Entries a dead worker
     held are scanned on this process's threads, never dropped."""
     try:
-        import multiprocessing as mp
-        from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
-        pool = ProcessPoolExecutor(processes, mp_context=mp.get_context('spawn'))
+        from concurrent.futures import FIRST_COMPLETED, wait
+        pool = parent_watch.spawn_pool(processes)
     except Exception:
         return None
     items = sorted(candidates, key=lambda c: c[1])     # each job reads forward

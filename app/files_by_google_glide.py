@@ -21,6 +21,7 @@ Lab run files-app-usage-001: 163/163. Older phones: source key and scan size
 differ; requested sizes follow the screen.
 """
 
+import parent_watch
 import hashlib
 import io
 import os
@@ -300,11 +301,8 @@ def _run_split(job, make_args, items: list, tries_each: int) -> list:
     parts = min(n, workers * 4)
     step = -(-n // parts)
     slices = [(items[i:i + step], i) for i in range(0, n, step)]
-    import multiprocessing as mp
-    from concurrent.futures import ProcessPoolExecutor
     out = []
-    with ProcessPoolExecutor(min(workers, len(slices)),
-                             mp_context=mp.get_context("spawn")) as pool:
+    with parent_watch.spawn_pool(min(workers, len(slices))) as pool:
         for hits in pool.map(job, [make_args(s, i) for s, i in slices]):
             out.extend(hits)
     return out

@@ -76,6 +76,7 @@ older version are not reused and a report records which version made it.
 """
 from __future__ import annotations
 
+import parent_watch
 import hashlib
 import sqlite3
 import struct
@@ -1562,9 +1563,7 @@ def _pool():
     global _POOL
     if _POOL is None:
         import atexit
-        import multiprocessing as mp
-        from concurrent.futures import ProcessPoolExecutor
-        _POOL = ProcessPoolExecutor(1, mp_context=mp.get_context('spawn'))
+        _POOL = parent_watch.spawn_pool(1)
         atexit.register(lambda: _POOL.shutdown(wait=False, cancel_futures=True))
     return _POOL
 

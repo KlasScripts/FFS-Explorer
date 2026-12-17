@@ -23,6 +23,7 @@ ffs-explorer.py imports the helpers under the same names.
 """
 from __future__ import annotations
 
+import parent_watch
 import hashlib
 import os
 import time
@@ -1029,9 +1030,7 @@ def run_sweep_jobs(jobs: list, cancel_check=None):
     workers = _cpu_pool_size(CPU_PROCESSES)
     if workers > 1 and len(jobs) > 1:
         try:
-            import multiprocessing as mp
-            from concurrent.futures import ProcessPoolExecutor
-            pool = ProcessPoolExecutor(workers, mp_context=mp.get_context('spawn'))
+            pool = parent_watch.spawn_pool(workers)
         except Exception as exc:
             startup_log.message('WARNING', f'embedded media: no process pool ({exc}); '
                                 'scanning on one thread')
@@ -1554,9 +1553,7 @@ def start_leveldb_pool(n_jobs: int):
     if CPU_PROCESSES <= 1 or n_jobs < LEVELDB_POOL_MIN_JOBS:
         return None
     try:
-        import multiprocessing as mp
-        from concurrent.futures import ProcessPoolExecutor
-        return ProcessPoolExecutor(CPU_PROCESSES, mp_context=mp.get_context('spawn'))
+        return parent_watch.spawn_pool(CPU_PROCESSES)
     except Exception as exc:
         startup_log.message('WARNING', f'LevelDB index: no process pool ({exc}); '
                                        'decoding on this thread')

@@ -138,7 +138,7 @@ from PySide6.QtGui import (QStandardItemModel, QStandardItem, QAction, QFont,
                            QBrush, QDesktopServices)
 from PySide6.QtCore import (Qt, QThread, Signal, QSortFilterProxyModel, QIdentityProxyModel, QTimer, QDate, QUrl,
                              QModelIndex, QPersistentModelIndex, QAbstractTableModel,
-                             qInstallMessageHandler, QtMsgType, QEvent, QObject)
+                             qInstallMessageHandler, QtMsgType, QEvent, QObject, QItemSelectionModel)
 from PySide6.QtCore import QSettings as _QSettings
 from file_table import fields_of as _ft_fields_of, any_set as _ft_any_set, ZipPaths as _ft_ZipPaths
 from file_table import count_flag as _ft_count_flag
@@ -1741,6 +1741,12 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
         self.file_view = QTableView()
         self.file_view.setModel(self.proxy_model)
+        # B-85: a filter rebuilds the rows (Qt drops the selection) and a
+        # sort moves them: the file that was current is noted before, and
+        # selected and scrolled to after
+        self._file_keep_path = None
+        self.proxy_model.modelAboutToBeReset.connect(self._note_current_file)
+        self.proxy_model.layoutChanged.connect(self._scroll_to_current_file)
         self.file_view.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.file_view.setSortingEnabled(True)
         # Forced to Fusion, not the native macOS style — the SAME real
@@ -2098,6 +2104,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         model.check_toggled.connect(self._on_file_row_check_toggled)
         model.filter_progress.connect(self._on_filter_progress)
         model.filter_done.connect(self._on_filter_done)
+        self._file_keep_path = None     # B-85: a new list, a new place
         # a new model ends any listing of the one before (B-80); the
         # recursive view sets it again itself
         if getattr(self, '_file_listing', False):
@@ -2452,7 +2459,45 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
     def _on_filter_progress(self, visible, total):
         self.table_status_label.setText(f"{visible:,} of {total:,} items (filtering…)")
 
+    def _note_current_file(self) -> None:
+        """The rows are about to be rebuilt: note the current file (B-85).
+        A rebuild with no current row (the filter's second, final one)
+        keeps what the first noted."""
+        view = getattr(self, 'file_view', None)
+        idx = view.currentIndex() if view is not None else None
+        if idx is not None and idx.isValid():
+            src = self.proxy_model.mapToSource(idx)
+            path = self.file_model.index(src.row(), 0).data(Qt.ItemDataRole.UserRole)
+            if path:
+                self._file_keep_path = path
+
+    def _scroll_to_current_file(self) -> None:
+        """After a sort the current file is at its new row (B-85): show it."""
+        idx = self.file_view.currentIndex()
+        if idx.isValid():
+            QTimer.singleShot(0, lambda: self.file_view.currentIndex().isValid() and self.file_view.scrollTo(
+                self.file_view.currentIndex(), QAbstractItemView.ScrollHint.PositionAtCenter))
+
+    def _reselect_file_after_filter(self) -> None:
+        """B-85: a filter rebuilds the rows and Qt drops the selection;
+        the file that was current is selected again, and scrolled to, when
+        it is still listed. Nothing is done if a row is selected already."""
+        path = self._file_keep_path or getattr(self, '_selected_file_path', None)
+        if not path or self.file_view.selectionModel().hasSelection():
+            return
+        row = self.file_model.row_of_path(path)
+        if row < 0:
+            return
+        idx = self.proxy_model.mapFromSource(self.file_model.index(row, 0))
+        if idx.isValid():
+            # current + selected without a click: the preview already shows it
+            self.file_view.selectionModel().setCurrentIndex(
+                idx, QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows)
+            self.file_view.scrollTo(idx, QAbstractItemView.ScrollHint.PositionAtCenter)
+
     def _on_filter_done(self, visible, total):
+        self._reselect_file_after_filter()
         if visible == total:
             self.table_status_label.setText(f"{total:,} items")
         else:

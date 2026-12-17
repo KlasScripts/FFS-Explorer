@@ -220,6 +220,9 @@ class LazySelectionModel(FileTableModel):
         self._path_flag = None
         self._flag_gen = 0
 
+    def _row_path(self, row: int):
+        return self._paths[self._vis[row]]
+
     def _row(self, i):
         r = self._built[i]
         if r is None:
@@ -411,11 +414,10 @@ class LazySelectionModel(FileTableModel):
             out, vis = res
             self.working = False
             if steps:
-                self.layoutAboutToBeChanged.emit()
+                self._begin_reorder()
                 self._install(out, vis)
                 self._sorted_by = steps
-                self._sorted_applied()
-                self._path_list = _PathsOf(vis, self._paths)
+                self._sorted_applied(_PathsOf(vis, self._paths))
                 self.sort_busy.emit(False)
             else:
                 self._show(out, vis)

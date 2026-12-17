@@ -507,3 +507,44 @@ def test_recursive_folder_view_is_one_list_not_batches(monkeypatch):
         assert list(window.file_model._path_list) == [files[3], files[9]]
     finally:
         window.close()
+
+
+def _selected_after_sort(model, view_rows, app, wait):
+    """Select a row of *model* in a view, sort it, return (path before,
+    path the selection is on after)."""
+    from PySide6.QtCore import QItemSelectionModel, Qt
+    sel = QItemSelectionModel(model)
+    row = view_rows // 3
+    before = model.index(row, 0).data(Qt.ItemDataRole.UserRole)
+    sel.setCurrentIndex(model.index(row, 1), QItemSelectionModel.SelectionFlag.ClearAndSelect
+                        | QItemSelectionModel.SelectionFlag.Rows)
+    model.sort(1, Qt.SortOrder.DescendingOrder)
+    wait()
+    rows = {i.row() for i in sel.selectedRows()}
+    after = [model.index(r, 0).data(Qt.ItemDataRole.UserRole) for r in rows]
+    current = model.index(sel.currentIndex().row(), 0).data(Qt.ItemDataRole.UserRole)
+    return before, after, current, model.index(0, 0).data(Qt.ItemDataRole.UserRole) != before
+
+
+def test_a_sort_keeps_the_selection_on_the_same_file():
+    """B-85: after a sort the selection stayed on the old row number, now a
+    different file; it follows the file, in both File Browser models."""
+    from PySide6.QtWidgets import QApplication
+    m = _main()
+    app = QApplication.instance()
+    for n in (500, 30000):          # sorted at once / on a background thread
+        rows = _rows(n)
+        ref = m.FileTableModel(HEADERS)
+        ref.append_rows_batch(list(rows.values()))
+        busy = []
+        ref.sort_busy.connect(busy.append)
+        before, after, current, moved = _selected_after_sort(
+            ref, n, app, lambda: _drain(app, lambda: n < ref._BACKGROUND_SORT_MIN or busy[-1:] == [False]))
+        assert moved and (n < ref._BACKGROUND_SORT_MIN or busy == [True, False])
+        assert after == [before] and current == before
+    rows = _rows(30000)
+    lazy = m.LazySelectionModel(HEADERS, rows.__getitem__, lambda p: False)
+    lazy.set_paths(list(rows), complete=True)
+    before, after, current, _ = _selected_after_sort(
+        lazy, 30000, app, lambda: _drain(app, lambda: not lazy.working))
+    assert after == [before] and current == before

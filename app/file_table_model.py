@@ -686,7 +686,7 @@ class FileTableModel(QAbstractTableModel):
         self._sort_gen += 1
         gen = self._sort_gen
         if len(self._all_rows) < self._BACKGROUND_SORT_MIN:
-            self.layoutAboutToBeChanged.emit()
+            self._begin_reorder()
             for key, rev in steps:
                 self._all_rows.sort(key=key, reverse=rev)
                 self._rows.sort(key=key, reverse=rev)
@@ -712,21 +712,52 @@ class FileTableModel(QAbstractTableModel):
             except Exception:
                 self.sort_busy.emit(False)
                 return
-            self.layoutAboutToBeChanged.emit()
+            self._begin_reorder()
             self._all_rows, self._rows = new_all, new_rows
-            self._sorted_applied()
             # the media flags and the path list in the new order, made with
             # the sort: worked out again on the window thread, the first
             # Media Browser switch after sorting 1.56 million rows held it
             # 2.18 s (2026-11-21). Kept only if the flags are unchanged.
+            self._sorted_applied(path_list)
             if self._row_flags is flags:
                 self._flag_state = flag_state
-            self._path_list = path_list
             self.sort_busy.emit(False)
         QTimer.singleShot(30, poll)
 
-    def _sorted_applied(self) -> None:
+    # More persistent indexes than this (a selection of many separate
+    # rows) are left where they were rather than looked up one by one.
+    _KEEP_PERSISTENT_MAX = 1000
+
+    def _row_path(self, row: int):
+        return self._rows[row][1]
+
+    def _begin_reorder(self) -> None:
+        """Rows are about to be reordered (B-85): note the file each
+        persistent index (the selection, the current row) is on, so it
+        follows that file and not its old row number."""
+        self.layoutAboutToBeChanged.emit()
+        saved = []
+        idxs = self.persistentIndexList()
+        if len(idxs) <= self._KEEP_PERSISTENT_MAX:
+            n = len(self._rows)
+            for idx in idxs:
+                row = idx.row()
+                path = self._row_path(row) if 0 <= row < n else None
+                saved.append((idx, path, idx.column()))
+        self._reorder_saved = saved
+
+    def _sorted_applied(self, path_list=None) -> None:
+        """The rows are in their new order. *path_list*: the visible
+        paths in that order, if the caller has them."""
         self._rows_version += 1
         self._flag_state = None
-        self._path_list = None
+        self._path_list = path_list
+        saved, self._reorder_saved = getattr(self, '_reorder_saved', None), None
+        if saved:
+            old, new = [], []
+            for idx, path, col in saved:
+                row = self.row_of_path(path) if path is not None else -1
+                old.append(idx)
+                new.append(self.index(row, col) if row >= 0 else QModelIndex())
+            self.changePersistentIndexList(old, new)
         self.layoutChanged.emit()

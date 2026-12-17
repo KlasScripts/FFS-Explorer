@@ -231,18 +231,17 @@ def test_bookmark_tree_branches_summary_and_files(tmp_path):
     w._bm_open_label(row, SHOW_REPORT_ROW)
     assert jumps == [("sms", 1)]
 
-    # files only, and the File Browser is showing: stay there
+    # files only: the File Browser, from any tab, same as Files ▸ Open in File Browser
     calls = []
     w._bm_show_files = lambda gid: calls.append(("files", gid)) or True
     w._bm_show_summary = lambda *args: calls.append(("summary", args))
-    w.center_tabs.setCurrentIndex(0)
+    w.center_tabs.setCurrentIndex(w._BOOKMARKS_TAB_INDEX)
     w._bm_group_counts = lambda gid: (3, 0)
     w._bm_activate_group(7)
     assert calls == [("files", 7)]
-    w.center_tabs.setCurrentIndex(w._BOOKMARKS_TAB_INDEX)
+    w.center_tabs.setCurrentIndex(1)
     w._bm_activate_group(7)
-    assert calls[-1] == ("summary", (7,))
-    w.center_tabs.setCurrentIndex(0)
+    assert calls[-1] == ("files", 7)
     w._bm_group_counts = lambda gid: (3, 1)
     w._bm_activate_group(8)
     assert calls[-1] == ("summary", (8,))
@@ -312,10 +311,9 @@ def test_preview_go_and_media_hold_are_pure():
     assert branch_actions("artifacts", "sms") == ["Open report"]
     assert group_expands_fully(0) is False
     assert group_expands_fully(2) is True
-    assert show_files_in_browser(True, 2, 0) is True
-    assert show_files_in_browser(False, 2, 0) is False
-    assert show_files_in_browser(True, 2, 1) is False
-    assert show_files_in_browser(True, 0, 0) is False
+    assert show_files_in_browser(2, 0) is True
+    assert show_files_in_browser(2, 1) is False
+    assert show_files_in_browser(0, 0) is False
     assert media_paths([file_row, media_row, report], is_media) == ["cam/a.jpg"]
     assert bookmark_media_selection(["cam/a.jpg"], "DCIM/unrelated.jpg") is None
     assert bookmark_media_selection(["cam/a.jpg"], "cam/a.jpg") == "cam/a.jpg"

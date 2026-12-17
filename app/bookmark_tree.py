@@ -11,8 +11,11 @@ tab 2026-12-15, navigation 2026-12-17, owner design):
 The panel sits in the window's left column, so the same tree serves every
 tab. The Bookmarks tab lists bookmarks in one table. All bookmarks is the
 parent of the groups; a click lists every bookmark. A click on a group
-opens that tab with every bookmark in the group. That click collapses every
-other group. The clicked group stays collapsed when it holds only files; any
+that holds anything besides files opens that tab with every bookmark in
+the group. A click on a group that holds only files opens those files in
+the File Browser, the same as Open in File Browser on its Files branch,
+whichever tab is showing. That click collapses every other
+group. The clicked group stays collapsed when it holds only files; any
 other type opens it fully, reports included. A click on a child shows
 only that type. A click on a row previews it with the viewer its type
 already uses. There is no double-click. A right-click is how a row goes
@@ -253,10 +256,11 @@ def branch_actions(part, source=None) -> list:
     return []
 
 
-def show_files_in_browser(on_file_tab, n_files, n_records) -> bool:
-    """A group header clicked on the File Browser shows its files there
-    when the group holds files and nothing else."""
-    return bool(on_file_tab and n_files and not n_records)
+def show_files_in_browser(n_files, n_records) -> bool:
+    """A group click opens the File Browser, the same as Open in File
+    Browser on Files, when the group holds files and nothing else.
+    Any other bookmark in the group keeps the Bookmarks tab."""
+    return bool(n_files and not n_records)
 
 
 def group_expands_fully(n_other) -> bool:
@@ -468,13 +472,12 @@ class BookmarkViewMixin:
 
     def _bm_activate_group(self, group_id):
         """A group click lists every bookmark in the group on the
-        Bookmarks tab. On the File Browser, a group that holds only
-        files stays there and shows those files."""
-        on_file = (hasattr(self, "center_tabs")
-                   and self.center_tabs.currentIndex() == 0)
+        Bookmarks tab. A group that holds only files opens them in the
+        File Browser, the same as Open in File Browser on Files, from
+        whichever tab is showing."""
         n_files, n_records = self._bm_group_counts(group_id)
         self._bm_expand_group(group_id)
-        if show_files_in_browser(on_file, n_files, n_records):
+        if show_files_in_browser(n_files, n_records):
             self._bm_show_files(group_id)
             return
         self._bm_show_summary(group_id)

@@ -151,6 +151,62 @@ class _ReportSortWorker(QThread):
         self.done.emit(self._gen, ids, True)
 
 
+# Bookmarks in a report (owner request 2026-12-16): a row bookmarked itself,
+# or whose attachment is, is tinted with its group's colour and named in a
+# "Bookmarks" column (not stored in the report). LANDED_ROLE: the row a jump
+# landed on, outlined until another report or chat is opened or another jump
+# is made (never saved).
+BOOKMARKS_HEADER = "Bookmarks"
+from highlight_delegate import BOOKMARK_COLORS_ROLE, LANDED_ROLE  # noqa: E402  (painted there)
+_ROW_TINT_ALPHA = 70          # of 255: the row's tint; the Bookmarks cell is full colour
+
+
+def load_report_bookmarks(conn: sqlite3.Connection, script: str) -> dict:
+    """{rowid: [(group id, group name, colour, "row" | "attachment")]} for
+    the report *script*: rows bookmarked themselves (found by their kept
+    values, as the Bookmarks tab finds them, so a report run again still
+    matches) and rows with a bookmarked attachment
+    (artifact_attachment_links). Group order: lowest id first."""
+    import json
+    import bookmark_records
+    from db_utils import BOOKMARK_COLOR_PALETTE
+    try:
+        groups = {gid: (name, color or BOOKMARK_COLOR_PALETTE[0])
+                  for gid, name, color in conn.execute("SELECT id, name, color FROM bookmark_groups")}
+    except sqlite3.Error:
+        return {}
+    out: dict = {}
+
+    def add(rowid, gid, kind):
+        if gid in groups and rowid is not None:
+            entry = (gid, groups[gid][0], groups[gid][1], kind)
+            if entry not in out.setdefault(rowid, []):
+                out[rowid].append(entry)
+    try:
+        for gid, data in conn.execute(
+                "SELECT group_id, data FROM bookmark_records WHERE kind = ? AND source = ?",
+                (bookmark_records.REPORT_ROW, script)).fetchall():
+            add(bookmark_records.find_report_row(conn, script, json.loads(data)), gid, "row")
+        for row_id, gid in conn.execute(
+                "SELECT DISTINCT l.row_id, e.group_id FROM artifact_attachment_links l "
+                "JOIN bookmark_entries e ON e.ui_path = l.ui_path WHERE l.script_name = ?",
+                (script,)).fetchall():
+            add(row_id, gid, "attachment")
+    except sqlite3.Error:
+        pass
+    for entries in out.values():
+        entries.sort(key=lambda e: (e[0], e[3]))
+    return out
+
+
+def bookmarks_text(entries) -> str:
+    """'Evidence (row), Interesting (attachment)'; a group with both kinds once."""
+    kinds: dict = {}
+    for _gid, name, _color, kind in entries:
+        kinds.setdefault(name, []).append(kind)
+    return ", ".join(f"{name} ({' + '.join(k)})" for name, k in kinds.items())
+
+
 class ArtifactTableModel(QAbstractTableModel):
     """Virtual model backed by SQLite — only visible rows are fetched.
 
@@ -221,6 +277,9 @@ class ArtifactTableModel(QAbstractTableModel):
         # still running, kept alive until they end.
         self._sort_gen = 0
         self._sort_workers: set = set()
+        self._bm: dict = {}          # rowid -> bookmark entries (load_report_bookmarks)
+        self._bm_only = False        # "Bookmarked only": the shown rows are the bookmarked ones
+        self._landed = None          # rowid a jump landed on (LANDED_ROLE)
 
     # ── Connection ────────────────────────────────────────────────────────
 
@@ -255,6 +314,7 @@ class ArtifactTableModel(QAbstractTableModel):
         self._byte_cols = set()
         self._media_cols = set()
         self._visible_idx = list(range(len(self._columns)))
+        self._bm, self._landed = {}, None
         self.endResetModel()
 
     def load_rows(self, columns: list, rows: list) -> None:
@@ -276,6 +336,7 @@ class ArtifactTableModel(QAbstractTableModel):
         self._byte_cols = set()
         self._media_cols = set()
         self._visible_idx = list(range(len(self._columns)))
+        self._bm, self._landed = {}, None
         self.endResetModel()
 
     def clear(self) -> None:
@@ -296,6 +357,7 @@ class ArtifactTableModel(QAbstractTableModel):
         self._byte_cols = set()
         self._media_cols = set()
         self._visible_idx = []
+        self._bm, self._landed = {}, None
         self.endResetModel()
 
     def set_header_labels(self, labels: dict) -> None:
@@ -379,7 +441,7 @@ class ArtifactTableModel(QAbstractTableModel):
         """Update the visible row set (result of filtering or sorting)."""
         self._drop_pending_sort()
         self.beginResetModel()
-        self._rowids = list(rowids)
+        self._rowids = self._bm_rows(rowids)
         self._where  = where
         self._wargs  = wargs or []
         self._cache.clear()
@@ -388,6 +450,41 @@ class ArtifactTableModel(QAbstractTableModel):
 
     def clear_filter(self) -> None:
         self.apply_rowids(self._all_ids)
+
+    # ── Bookmarks and the landed row ──────────────────────────────────────
+
+    def _bm_rows(self, rowids) -> list:
+        return [r for r in rowids if r in self._bm] if self._bm_only else list(rowids)
+
+    def _bm_column(self) -> int:
+        """The Bookmarks column's index (the last), or -1 when no row of
+        this report is bookmarked (no column then)."""
+        return len(self._visible_idx) if self._bm else -1
+
+    def set_bookmarks(self, bm: dict) -> None:
+        """*bm* from load_report_bookmarks. The column comes or goes with
+        whether any row is bookmarked; the rows shown stay."""
+        had = bool(self._bm)
+        if had != bool(bm):
+            self.layoutAboutToBeChanged.emit()
+            self._bm = dict(bm)
+            self.layoutChanged.emit()
+            self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, max(0, self.columnCount() - 1))
+        else:
+            self._bm = dict(bm)
+            if self.rowCount() and self.columnCount():
+                self.dataChanged.emit(self.index(0, 0),
+                                      self.index(self.rowCount() - 1, self.columnCount() - 1))
+
+    def set_bookmarked_only(self, on: bool) -> None:
+        self._bm_only = bool(on)
+
+    def set_landed(self, rowid) -> None:
+        self._landed = rowid
+        if self.rowCount() and self.columnCount():
+            self.dataChanged.emit(self.index(0, 0),
+                                  self.index(self.rowCount() - 1, self.columnCount() - 1),
+                                  [LANDED_ROLE])
 
     def filter_rows_inmem(self, term: str, col_idx: int) -> int:
         """List-mode synchronous filter. Returns visible count."""
@@ -451,7 +548,7 @@ class ArtifactTableModel(QAbstractTableModel):
         return 0 if parent.isValid() else len(self._rowids)
 
     def columnCount(self, parent=QModelIndex()) -> int:
-        return 0 if parent.isValid() else len(self._visible_idx)
+        return 0 if parent.isValid() else len(self._visible_idx) + (1 if self._bm else 0)
 
     def column_name(self, visible_col: int) -> str | None:
         """The raw column (field) name at *visible_col* — never the
@@ -467,8 +564,13 @@ class ArtifactTableModel(QAbstractTableModel):
                 if 0 <= visible_col < len(self._visible_idx) else None)
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        if not index.isValid() or role != Qt.ItemDataRole.DisplayRole:
+        if not index.isValid():
             return None
+        if role != Qt.ItemDataRole.DisplayRole:
+            return self._extra_data(index, role)
+        if index.column() == self._bm_column():
+            entries = self._bm.get(self._rowids[index.row()]) if index.row() < len(self._rowids) else None
+            return bookmarks_text(entries) if entries else ''
         row = self._get_row(index.row())
         if row is None:
             return ''
@@ -489,9 +591,42 @@ class ArtifactTableModel(QAbstractTableModel):
                 return str(val)
         return str(val)
 
+    def _extra_data(self, index, role):
+        """Bookmark colours and the landed row, by rowid."""
+        if index.row() >= len(self._rowids):
+            return None
+        rowid = self._rowids[index.row()]
+        if role == LANDED_ROLE:
+            return self._landed is not None and rowid == self._landed
+        entries = self._bm.get(rowid)
+        if not entries:
+            return None
+        if role == BOOKMARK_COLORS_ROLE and index.column() == self._bm_column():
+            colors = []
+            for e in entries:
+                if e[2] not in colors:
+                    colors.append(e[2])
+            return colors
+        if role == Qt.ItemDataRole.BackgroundRole:
+            if index.column() == self._bm_column() and len({e[2] for e in entries}) > 1:
+                return None             # painted as bands (highlight_delegate.paint_bookmark_bands)
+            color = QColor(entries[0][2])
+            if index.column() != self._bm_column():
+                color.setAlpha(_ROW_TINT_ALPHA)
+            return color
+        if role == Qt.ItemDataRole.ToolTipRole and index.column() == self._bm_column():
+            return bookmarks_text(entries)
+        if role == Qt.ItemDataRole.ForegroundRole and index.column() == self._bm_column():
+            # the names readable on a dark group colour or band
+            dark = any(QColor(e[2]).lightnessF() < 0.45 for e in entries)
+            return QColor("white") if dark else None
+        return None
+
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if role != Qt.ItemDataRole.DisplayRole:
             return None
+        if orientation == Qt.Orientation.Horizontal and section == self._bm_column():
+            return BOOKMARKS_HEADER
         if orientation == Qt.Orientation.Horizontal:
             real_col = self._real_col(section)
             if real_col is None:
@@ -524,6 +659,16 @@ class ArtifactTableModel(QAbstractTableModel):
         Report). *col* arrives from the QTableView header in visible-space,
         same as every other QAbstractTableModel method here — see
         _real_col()."""
+        if col == self._bm_column():
+            # not in the table: sorted here, bookmarked rows first (A-Z)
+            reverse = order == Qt.SortOrder.DescendingOrder
+            marked = [r for r in self._rowids if r in self._bm]
+            marked.sort(key=lambda r: bookmarks_text(self._bm[r]).casefold(), reverse=reverse)
+            rest = [r for r in self._rowids if r not in self._bm]
+            self._sort_gen += 1
+            self.sort_busy.emit(True)
+            self._on_sort_done(self._sort_gen, marked + rest if not reverse else rest + marked, True)
+            return
         real_col = self._real_col(col)
         if real_col is None:
             return
@@ -589,6 +734,7 @@ class ArtifactTableModel(QAbstractTableModel):
         self.sort_busy.emit(False)
         if not ok:
             return
+        new_ids = self._bm_rows(new_ids)     # an SQL sort knows nothing of "Bookmarked only"
         # A layout change, not a reset: the selected and current rows move
         # with their records (a jump to a row made while the sort ran stays
         # on that row), as with Qt's own sorting.
@@ -1786,6 +1932,14 @@ class ArtifactViewerMixin:
         self._art_hide_lowconf_checkbox.toggled.connect(self._apply_art_filter)
         self._art_hide_lowconf_checkbox.setVisible(False)
         report_filter_row.addWidget(self._art_hide_lowconf_checkbox)
+        # only the rows bookmarked themselves or by an attachment; shown
+        # when this report has any (_art_load_bookmarks)
+        self._art_bookmarked_only = QCheckBox("Bookmarked only")
+        self._art_bookmarked_only.setToolTip(
+            "Only rows that are bookmarked, or whose attachment is (see the Bookmarks column)")
+        self._art_bookmarked_only.toggled.connect(self._on_art_bookmarked_only)
+        self._art_bookmarked_only.setVisible(False)
+        report_filter_row.addWidget(self._art_bookmarked_only)
 
         report_layout.addLayout(report_filter_row)
 
@@ -2416,6 +2570,42 @@ class ArtifactViewerMixin:
         self._art_show_chat(script_name, key, label)
         self._art_select_once_shown(report_rowid, worker_before)
 
+    def _art_load_bookmarks(self, script_name: str) -> None:
+        """The open report's bookmarked rows: their tint, the Bookmarks
+        column and the "Bookmarked only" box (shown when there are any).
+        A few small queries, on the window thread."""
+        model = self._art_table_model
+        bm = {}
+        if model._conn is not None and getattr(self, '_case_dir', None):
+            try:
+                with closing(_open_results_db(self._case_dir)) as db:
+                    bm = load_report_bookmarks(db, script_name)
+            except Exception:
+                bm = {}
+        model.set_bookmarks(bm)
+        box = self._art_bookmarked_only
+        box.setVisible(bool(bm))
+        if not bm and box.isChecked():
+            box.blockSignals(True)
+            box.setChecked(False)
+            box.blockSignals(False)
+        model.set_bookmarked_only(box.isChecked() and bool(bm))
+
+    def _art_refresh_bookmarks(self) -> None:
+        """A bookmark was added, removed or recoloured: the open report
+        shows it at once (rows stay as they are unless "Bookmarked only")."""
+        model = getattr(self, '_art_table_model', None)
+        table = getattr(model, '_table', '') if model is not None else ''
+        if not table.startswith('artifact_'):
+            return
+        self._art_load_bookmarks(table[len('artifact_'):])
+        if self._art_bookmarked_only.isChecked():
+            self._apply_art_filter()
+
+    def _on_art_bookmarked_only(self, on: bool) -> None:
+        self._art_table_model.set_bookmarked_only(on)
+        self._apply_art_filter()
+
     def _art_select_report_rowid(self, report_rowid) -> None:
         """Select and scroll to the open report's row *report_rowid*; see
         _art_jump_to_report_row."""
@@ -2463,6 +2653,7 @@ class ArtifactViewerMixin:
             return
         self._art_report_view.selectRow(row)
         self._art_report_view.scrollTo(self._art_table_model.index(row, 0))
+        self._art_table_model.set_landed(report_rowid)     # outlined until you move on
 
     def _clear_art_hex(self) -> None:
         """Wipe the shared bottom Hex panel and mark it as no longer showing
@@ -4033,6 +4224,7 @@ class ArtifactViewerMixin:
         # reusing it here (rather than a parallel one-off query) keeps
         # there being exactly one implementation of "what's currently
         # filtered" instead of two that could drift apart.
+        self._art_load_bookmarks(script_name)
         self._apply_art_filter()
 
     # ── Media columns (thumbnails + full view) ──────────────────────────────

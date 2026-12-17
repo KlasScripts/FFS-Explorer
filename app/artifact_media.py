@@ -249,11 +249,19 @@ class MediaThumbnailDelegate(QStyledItemDelegate):
         return QSize(THUMB_CELL_SIZE + _PAD * 2, THUMB_CELL_SIZE + _PAD * 2)
 
     def paint(self, painter, option, index):
+        self._paint_thumbnail(painter, option, index)
+        from highlight_delegate import paint_landed_outline
+        paint_landed_outline(painter, option, index)
+
+    def _paint_thumbnail(self, painter, option, index):
         ui_path = index.data(Qt.ItemDataRole.DisplayRole) or ''
         painter.save()
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         bg = option.palette.highlight() if selected else option.palette.base()
         painter.fillRect(option.rect, bg)
+        tint = None if selected else index.data(Qt.ItemDataRole.BackgroundRole)
+        if tint is not None:                 # a bookmarked row's tint, as its other cells
+            painter.fillRect(option.rect, tint)
         fg = (option.palette.highlightedText().color() if selected
               else option.palette.text().color())
 

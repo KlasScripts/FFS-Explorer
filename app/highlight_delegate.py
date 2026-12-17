@@ -5,8 +5,47 @@ import re
 from collections import OrderedDict
 
 from PySide6.QtWidgets import QApplication, QStyle, QStyledItemDelegate
-from PySide6.QtGui import QColor, QFontMetricsF, QTextDocument, QTextOption
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QFontMetricsF, QPen, QTextDocument, QTextOption
+from PySide6.QtCore import QRect, QRectF, Qt
+
+# Roles an Artifact Viewer report sets (artifact_viewer.ArtifactTableModel):
+# the row a jump landed on, and a bookmarked row's group colours in its
+# Bookmarks cell. Any table without them paints as before.
+LANDED_ROLE = Qt.ItemDataRole.UserRole + 60
+BOOKMARK_COLORS_ROLE = Qt.ItemDataRole.UserRole + 61
+LANDED_COLOR = QColor("#d35400")      # an outline, never a fill: fills are bookmark colours
+
+
+def paint_bookmark_bands(painter, option, index) -> None:
+    """A cell in 2+ bookmark groups: equal hard-edged bands, one per group
+    colour, as the File Browser's Name column (BookmarkSplitColorDelegate)."""
+    colors = index.data(BOOKMARK_COLORS_ROLE)
+    if not colors or len(colors) < 2 or option.state & QStyle.StateFlag.State_Selected:
+        return
+    r = option.rect
+    for i, color in enumerate(colors):
+        left = r.left() + r.width() * i // len(colors)
+        right = r.left() + r.width() * (i + 1) // len(colors)
+        painter.fillRect(QRect(left, r.top(), right - left, r.height()), QColor(color))
+
+
+def paint_landed_outline(painter, option, index) -> None:
+    """The landed row's outline, drawn a cell at a time: top and bottom
+    edges on every cell, the left edge on the first column, the right on
+    the last."""
+    if not index.data(LANDED_ROLE):
+        return
+    r = option.rect.adjusted(0, 1, -1, -1)
+    painter.save()
+    painter.setPen(QPen(LANDED_COLOR, 2))
+    painter.drawLine(r.topLeft(), r.topRight())
+    painter.drawLine(r.bottomLeft(), r.bottomRight())
+    if index.column() == 0:
+        painter.drawLine(r.topLeft(), r.bottomLeft())
+    model = index.model()
+    if model is not None and index.column() == model.columnCount() - 1:
+        painter.drawLine(r.topRight(), r.bottomRight())
+    painter.restore()
 
 
 class HighlightDelegate(QStyledItemDelegate):
@@ -62,6 +101,11 @@ class HighlightDelegate(QStyledItemDelegate):
         return ''.join(parts)
 
     def paint(self, painter, option, index):
+        paint_bookmark_bands(painter, option, index)
+        self._paint_cell(painter, option, index)
+        paint_landed_outline(painter, option, index)
+
+    def _paint_cell(self, painter, option, index):
         if self._column is not None and index.column() != self._column:
             super().paint(painter, option, index)
             return

@@ -2113,6 +2113,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         Browser reflects it immediately without needing to leave and
         re-enter the folder (which would also needlessly reset scroll
         position / any active filter)."""
+        if hasattr(self, '_art_refresh_bookmarks'):
+            self._art_refresh_bookmarks()       # the open report's tint and Bookmarks column
         if not hasattr(self, 'file_model'):
             return
         self.file_model._bookmark_colors = self._load_file_bookmark_colors()
@@ -8312,6 +8314,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if not getattr(self, '_case_dir', None):
             return
         case_dir = self._case_dir
+        if hasattr(self, '_art_refresh_bookmarks'):
+            self._art_refresh_bookmarks()       # a row or file bookmark changed: the open report too
         self._bookmark_refresh_seq = getattr(self, '_bookmark_refresh_seq', 0) + 1
         my_seq = self._bookmark_refresh_seq
 

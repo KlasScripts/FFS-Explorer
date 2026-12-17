@@ -311,6 +311,11 @@ def test_preview_go_and_media_hold_are_pure():
     assert branch_actions("artifacts", "sms") == ["Open report"]
     assert group_expands_fully(0) is False
     assert group_expands_fully(2) is True
+    from bookmark_tree import open_bookmarks_tab
+    assert open_bookmarks_tab(0, False) is False
+    assert open_bookmarks_tab(0, True) is True
+    assert open_bookmarks_tab(4, False) is True
+    assert open_bookmarks_tab(None, False) is True
     assert show_files_in_browser(2, 0) is True
     assert show_files_in_browser(2, 1) is False
     assert show_files_in_browser(0, 0) is False
@@ -413,6 +418,47 @@ def test_files_only_group_stays_collapsed(tmp_path):
     assert artifacts.isExpanded()
     assert artifacts.childCount() == 1
     assert not photos.isExpanded()
+    w.close()
+
+
+def test_no_bookmarks_keeps_the_current_view(tmp_path):
+    """A case with groups but nothing bookmarked stays on the open view.
+    Choosing the Bookmarks tab still shows the empty list."""
+    from PySide6.QtWidgets import QApplication
+    from db_utils import _open_results_db, get_or_create_bookmark_group
+
+    app = QApplication.instance() or QApplication([])
+    case = str(tmp_path)
+    with closing(_open_results_db(case)) as db:
+        group = get_or_create_bookmark_group(db, "Evidence")
+    m = _main_module()
+    w = m.FastZipBrowser()
+    w._case_dir = case
+    w.center_tabs.setCurrentIndex(0)
+    w._refresh_bookmark_panel()
+    tree = w._bookmark_list
+    assert _settle(app, lambda: _find_item(
+        tree, lambda item: item.text().startswith("All bookmarks  (0)")) is not None)
+    parent = _find_item(tree, lambda item: item.text().startswith("All bookmarks"))
+    group_item = _find_item(tree, lambda item: item.data(m.Qt.ItemDataRole.UserRole) == group)
+
+    w._on_bookmark_item_clicked(tree.indexFromItem(parent))
+    app.processEvents()
+    assert w.center_tabs.currentIndex() == 0
+    assert w.status_bar.currentMessage() == "No bookmarks."
+
+    w._on_bookmark_item_clicked(tree.indexFromItem(group_item))
+    app.processEvents()
+    assert w.center_tabs.currentIndex() == 0
+
+    w.center_tabs.setCurrentIndex(1)
+    w._on_bookmark_item_clicked(tree.indexFromItem(parent))
+    app.processEvents()
+    assert w.center_tabs.currentIndex() == 1
+
+    w.center_tabs.setCurrentIndex(w._BOOKMARKS_TAB_INDEX)
+    assert _settle(app, lambda: w._bm_title.text() == "All bookmarks: 0")
+    assert w.center_tabs.currentIndex() == w._BOOKMARKS_TAB_INDEX
     w.close()
 
 

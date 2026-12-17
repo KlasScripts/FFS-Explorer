@@ -14,8 +14,9 @@ parent of the groups; a click lists every bookmark. A click on a group
 that holds anything besides files opens that tab with every bookmark in
 the group. A click on a group that holds only files opens those files in
 the File Browser, the same as Open in File Browser on its Files branch,
-whichever tab is showing. That click collapses every other
-group. The clicked group stays collapsed when it holds only files; any
+whichever tab is showing. A case with no bookmarks does not
+switch to the Bookmarks tab; the view that is open stays. That click
+collapses every other group. The clicked group stays collapsed when it holds only files; any
 other type opens it fully, reports included. A click on a child shows
 only that type. A click on a row previews it with the viewer its type
 already uses. There is no double-click. A right-click is how a row goes
@@ -254,6 +255,16 @@ def branch_actions(part, source=None) -> list:
     if part == "artifacts" and source:
         return ["Open report"]
     return []
+
+
+def open_bookmarks_tab(total, on_tab) -> bool:
+    """Whether a bookmark click may switch to the Bookmarks tab.
+    A case whose bookmark count is zero stays on the current view.
+    Choosing the Bookmarks tab itself still shows the empty list.
+    An unknown count (None, before the panel has loaded) still switches."""
+    if on_tab:
+        return True
+    return total != 0
 
 
 def show_files_in_browser(n_files, n_records) -> bool:
@@ -656,16 +667,31 @@ class BookmarkViewMixin:
             listing.fit_height()
         self._bm_panel_user_sized = sized
 
+    def _bm_on_tab(self) -> bool:
+        index = getattr(self, "_BOOKMARKS_TAB_INDEX", None)
+        tabs = getattr(self, "center_tabs", None)
+        return index is not None and tabs is not None and tabs.currentIndex() == index
+
+    def _bm_refuse_empty(self) -> bool:
+        """True when this click must leave the open view as it is: the
+        case has no bookmarks, and the Bookmarks tab is not already showing."""
+        if open_bookmarks_tab(getattr(self, "_bm_bookmark_total", None), self._bm_on_tab()):
+            return False
+        if hasattr(self, "status_bar"):
+            self.status_bar.showMessage("No bookmarks.", 4000)
+        return True
+
     def _bm_open_tab(self):
         index = getattr(self, "_BOOKMARKS_TAB_INDEX", None)
         if index is not None and hasattr(self, "center_tabs"):
             self.center_tabs.setCurrentIndex(index)
 
     def _bm_show_all(self):
-        """Every bookmark, every group, on the Bookmarks tab."""
+        """Every bookmark, every group, on the Bookmarks tab. No
+        bookmarks at all: stay on the current view."""
         import off_window
         case_dir = getattr(self, "_case_dir", None)
-        if not case_dir:
+        if not case_dir or self._bm_refuse_empty():
             return
         self._bm_set_list(("all", None, None))
 
@@ -683,7 +709,7 @@ class BookmarkViewMixin:
     def _bm_show_summary(self, group_id, part=None, source=None):
         import off_window
         case_dir = getattr(self, "_case_dir", None)
-        if not case_dir:
+        if not case_dir or self._bm_refuse_empty():
             return
         self._bm_set_list((group_id, part, source))
 

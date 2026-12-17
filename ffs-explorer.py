@@ -8518,6 +8518,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             total += self._bm_add_children(item, g, record_counts or {})
         all_item.setText(f"All bookmarks  ({total:,})")
         all_item.setExpanded(True)
+        self._bm_bookmark_total = total
         # Fix the list height to exactly fit its rows (up to a cap), then
         # scroll.
         self._bookmark_list.fit_height()        # grows as branches open (BookmarkTree)

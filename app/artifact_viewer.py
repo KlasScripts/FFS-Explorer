@@ -845,6 +845,22 @@ _ART_SCRIPT = "__art_script__:"
 _ART_SOURCE = "__art_source__:"
 _ART_FILES  = "__art_files__:"
 _ART_VALIDATION = "__art_validation__:"
+# Pages that used to be a child of every report. They open from the
+# report's right-click menu; the tree keeps the report and its chat groups.
+_REPORT_MENU_PAGES = (
+    ("Report Notes/Warning", _ART_NOTES),
+    ("Script", _ART_SCRIPT),
+    ("Source in ZIP", _ART_SOURCE),
+    ("Exported Files", _ART_FILES),
+    ("Validation", _ART_VALIDATION),
+)
+
+
+def report_menu_entries(script_name: str) -> list[tuple[str, str]]:
+    """(label, role) for one report's right-click menu."""
+    return [(label, prefix + script_name) for label, prefix in _REPORT_MENU_PAGES]
+
+
 def _art_chat_folder(script_name: str, decl: dict, index: list) -> QStandardItem:
     """The report tree's "Chat Groups (N)" folder from the saved chat index
     [(key, name, messages)] (report_extras)."""
@@ -861,6 +877,18 @@ def _art_chat_folder(script_name: str, decl: dict, index: list) -> QStandardItem
             title = f"{key}  {title}"
         folder.appendRow(_item(title, f"{_ART_CHAT}{script_name}\x1f{key}"))
     return folder
+
+
+def report_tree_item(label: str, script_name: str, decl, chat_index) -> QStandardItem:
+    """One report in the artifact tree. Chat groups are its only children."""
+    it = QStandardItem(label)
+    it.setEditable(False)
+    it.setCheckable(False)
+    it.setData(_ART_GROUP + script_name, Qt.ItemDataRole.UserRole)
+    it.setFont(QFont("Arial", weight=QFont.Weight.Bold))
+    if decl and chat_index:
+        it.insertRow(0, [_art_chat_folder(script_name, decl, chat_index)])
+    return it
 
 
 def _notes_markdown_path(platform: str, script_name: str) -> str | None:
@@ -1835,6 +1863,8 @@ class ArtifactViewerMixin:
         # _build_art_sidebar), so the tree's own header is hidden.
         self._art_tree_view.setHeaderHidden(True)
         self._art_tree_view.clicked.connect(self._on_art_tree_clicked)
+        self._art_tree_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._art_tree_view.customContextMenuRequested.connect(self._on_art_tree_context_menu)
 
         # ── Right side: stacked widget ────────────────────────────────────────
         self._art_placeholder = QLabel("Select a Report or Script from the tree.")
@@ -2032,7 +2062,8 @@ class ArtifactViewerMixin:
         # Notes/Warning page — a script's own `description` (where this data
         # comes from, and any known reliability caveats), moved out of the
         # report view (it was pushing the table down, sometimes off-screen,
-        # for scripts with long descriptions) into its own tree entry.
+        # for scripts with long descriptions). Opened from the report's
+        # right-click menu.
         # `warning` (optional, module-level, separate from `description`) is
         # styled red when a module sets one — reserved for something the
         # examiner must read before trusting the report, not routine notes.
@@ -2285,29 +2316,18 @@ class ArtifactViewerMixin:
         def _build_report_item(script_name, with_icon=True):
             mod   = modules.get(script_name)
             label = getattr(mod, 'name', script_name) if mod else script_name
-            group = _item(label, _ART_GROUP + script_name)
-            group.setFont(QFont("Arial", weight=QFont.Weight.Bold))
+            decl = getattr(mod, 'chat_groups', None) if mod else None
+            # From the index saved with the report (report_extras), never
+            # the summary itself: building it here froze case open 17 s
+            # for 500,000 messages (2026-11-21). A report made before the
+            # index was saved gets its folder when the background build
+            # ends (_art_extras_done). Clicking the report opens it;
+            # notes, script, the zip source, exported files and validation
+            # are its right-click menu (report_menu_entries).
+            index = self._art_extra(script_name, 'chat_index', mod) if decl else None
+            group = report_tree_item(label, script_name, decl, index)
             if with_icon:
                 self._art_icon_roles[_ART_GROUP + script_name] = mod
-            # No separate "Report" child — clicking the app-name group item
-            # itself shows the report now (see _on_art_tree_clicked). The
-            # rest stay as children, collapsed by default (see expand()
-            # call below) rather than always sprawled open.
-            group.appendRow(_item("Report Notes/Warning", _ART_NOTES + script_name))
-            group.appendRow(_item("Script",         _ART_SCRIPT + script_name))
-            group.appendRow(_item("Source in ZIP",  _ART_SOURCE + script_name))
-            group.appendRow(_item("Exported Files", _ART_FILES  + script_name))
-            group.appendRow(_item("Validation",     _ART_VALIDATION + script_name))
-            decl = getattr(mod, 'chat_groups', None) if mod else None
-            if decl:
-                # From the index saved with the report (report_extras), never
-                # the summary itself: building it here froze case open 17 s
-                # for 500,000 messages (2026-11-21). A report made before the
-                # index was saved gets its folder when the background build
-                # ends (_art_extras_done).
-                index = self._art_extra(script_name, 'chat_index', mod)
-                if index:
-                    group.insertRow(0, [_art_chat_folder(script_name, decl, index)])
             return group
 
         # A parser opts into a shared parent tree node (instead of sitting
@@ -3484,11 +3504,33 @@ class ArtifactViewerMixin:
         self._art_show_chat_summary_text(script_name, key)
 
     def _on_art_tree_clicked(self, index):
-        self._clear_art_hex()
-        self._art_chat_summary = None
         role_val = index.data(Qt.ItemDataRole.UserRole)
         if not role_val:
             return
+        self._art_open_role(role_val, index.data())
+
+    def _on_art_tree_context_menu(self, pos) -> None:
+        """Right-click a report: its notes, script, zip source, exported
+        files and validation. A click still opens the report. Chat groups
+        and other rows have no menu here."""
+        index = self._art_tree_view.indexAt(pos)
+        if not index.isValid():
+            return
+        role_val = index.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(role_val, str) or not role_val.startswith(_ART_GROUP):
+            return
+        script_name = role_val[len(_ART_GROUP):]
+        self._art_tree_view.setCurrentIndex(index)
+        menu = QMenu(self._art_tree_view)
+        for label, role in report_menu_entries(script_name):
+            menu.addAction(label).triggered.connect(
+                lambda _checked=False, r=role: self._art_open_role(r))
+        menu.exec(self._art_tree_view.viewport().mapToGlobal(pos))
+
+    def _art_open_role(self, role_val, label=None):
+        """Open the report, chat or page a tree role names."""
+        self._clear_art_hex()
+        self._art_chat_summary = None
         if role_val.startswith(_ART_GROUP):
             self._art_show_report(role_val[len(_ART_GROUP):])
         elif role_val.startswith(_ART_APP_GROUP):
@@ -3507,7 +3549,7 @@ class ArtifactViewerMixin:
             self._art_show_chat_summary(role_val[len(_ART_CHATS):])
         elif role_val.startswith(_ART_CHAT):
             script_name, key = role_val[len(_ART_CHAT):].split('\x1f', 1)
-            self._art_show_chat(script_name, key, index.data())
+            self._art_show_chat(script_name, key, "" if label is None else label)
 
     # ── Report display ────────────────────────────────────────────────────────
 

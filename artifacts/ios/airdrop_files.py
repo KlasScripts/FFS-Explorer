@@ -26,7 +26,9 @@ description = (
     "and AirDrop Unified Log events. Each row records evidence from its own source. "
     "A share record, an OutgoingTemp copy, or a server transaction status alone cannot "
     "establish per-file delivery. On an iPhone 12 running iOS 18.4, checked 8 Dec 2026, "
-    "the log did not use the words accepted or declined. That limit is not claimed for every iOS."
+    "no log line said a transfer was accepted or declined. Its lines with the word accepted "
+    "were validation records and an open/move prompt logged after the item was already in "
+    "Photos; neither is shown as acceptance. Checked for that phone and version only."
 )
 app_path = "mobile/Media/PhotoData"
 files = {}

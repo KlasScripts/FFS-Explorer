@@ -140,6 +140,13 @@ def summarize_airdrop(process, subsystem, category, message, labels):
             return "AirDrop logged that the upload finished", "Upload finished"
         if _starts_phrase(visible, "send statemachine end"):
             return "AirDrop send state machine ended", "Send ended"
+        # iPhone 12, iOS 18.4: "Ask open/move END - accepted" closed a prompt
+        # about where a received item goes. Each START was logged after that
+        # item's Photos import, and five ENDs came within 15 ms of each
+        # other, so it is not the decision to accept the transfer.
+        if _starts_phrase(visible, "ask open/move end"):
+            return ("AirDrop open/move prompt for a received item ended "
+                    "(as logged; not the transfer decision)", "Open/move prompt ended")
         for prefixes, summary, label in _PREFIX_EVENTS:
             if text.startswith(prefixes):
                 if text.startswith("transfer with id ") and " failed with reason " not in text:

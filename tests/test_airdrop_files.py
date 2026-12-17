@@ -50,7 +50,7 @@ def test_kind_keeps_discoverability_apart_from_files_and_transfers():
 
 def test_outgoing_temp_lists_a_file_and_skips_the_empty_hickman_folder():
     mod = _mod()
-    # Joshua Hickman iOS 17.3: PhotoData/OutgoingTemp is an empty directory.
+    # Joshua Hickman image (acquired on iOS 17.3): PhotoData/OutgoingTemp is an empty directory.
     empty = ["filesystem1/private/var/mobile/Media/PhotoData/OutgoingTemp/"]
     assert mod._outgoing_temp_rows(empty, _Adapter()) == []
     names = [
@@ -86,3 +86,44 @@ def test_josh_hickman_sharingd_import_is_the_one_received_picture():
     screenshot = assets["DC5D9E94-A2AF-4B10-B73D-7057D6800249"]
     assert screenshot[1] == "IMG_0124.PNG"
     assert screenshot[4] == "com.apple.springboard"
+
+
+def test_accepted_lines_on_the_iphone_12_are_not_transfer_acceptance():
+    """iPhone 12, iOS 18.4: the word accepted appears in validation records
+    and in an open/move prompt logged after the item was in Photos. Neither
+    is a transfer decision; the open/move END is Context, not Transfer."""
+    from airdrop_log_summary import summarize_airdrop
+    mod = _mod()
+
+    def summarize(message, category="AirDrop.5918CE51"):
+        return summarize_airdrop("/usr/libexec/sharingd", "com.apple.sharing", category, message, [])
+
+    assert summarize("Validation record data is accepted for <private>", "AirDrop") is None
+    summary, label = summarize("Ask open/move END - accepted {destination: <private>}")
+    assert label == "Open/move prompt ended" and "not the transfer decision" in summary
+    assert mod._observation_kind("Unified Log", label) == "Context"
+    assert summarize("Ask open/move START. {alreadyViewed: <private>, destination: <private>}") is None
+
+
+def test_upload_then_end_and_end_alone_are_each_their_own_transfer_marker():
+    """iPhone 12, iOS 18.4: 12:31:55.779 Finished sending UPLOAD, then
+    12:31:55.820 Send StateMachine END; other sends logged END alone. Each
+    line keeps its own label; END alone is not a decline."""
+    from airdrop_log_summary import summarize_airdrop
+    mod = _mod()
+
+    def label(message, category):
+        return summarize_airdrop("/usr/libexec/sharingd", "com.apple.sharing", category, message, [])[1]
+
+    sent = [label("Finished sending UPLOAD", "AirDropNW"),
+            label("Send StateMachine END <private>", "AirDrop.99C12F01")]
+    alone = [label("Send StateMachine END <private>", "AirDrop.92C0967C")]
+    assert sent == ["Upload finished", "Send ended"] and alone == ["Send ended"]
+    assert {mod._observation_kind("Unified Log", x) for x in sent + alone} == {"Transfer"}
+    assert "Transfer declined" not in sent + alone
+
+
+def test_scan_and_discoverability_rows_never_count_as_files_or_transfers():
+    mod = _mod()
+    for lbl in ("Discoverability changed", "Everyone mode expired", "Scanning mode", "Scan started"):
+        assert mod._observation_kind("Unified Log", lbl) == "Discoverability"

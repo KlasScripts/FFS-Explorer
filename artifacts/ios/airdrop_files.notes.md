@@ -10,14 +10,29 @@ Right-click a timestamped row to see **selected Unified Log records** within one
 
 ## iPhone 12, iOS 18.4 (8 Dec 2026)
 
-Checked that day on an iPhone 12 running iOS 18.4 (build 22E240). The points below are that phone on that version. They are not stated for every iOS. Joshua Hickman's iOS 17.3 image is a separate check, in [Physical iPhone ground truth](#physical-iphone-ground-truth).
+Checked that day on an iPhone 12 running iOS 18.4 (build 22E240), extracted 8 Dec 2026. The points below are that phone on that version. They are not stated for every iOS, or for every iOS 18.4 device. The report matches these lines by their wording, with no OS version check, so a different version that logs the same words gets the same label. Joshua Hickman's image is a separate check, in [Physical iPhone ground truth](#physical-iphone-ground-truth).
 
-- The log did not contain the words accepted or declined, or the phrases "was accepted" and "was declined". No row was **Transfer accepted** or **Transfer declined**. Those labels stay in the report for wording this image did not use.
-- **Upload finished** is the line `Finished sending UPLOAD`. **Send ended** is the line `Send StateMachine END`. On this image a finished upload had the first line, and an ask that sent no bytes had the second line without it. Leaving both lines out made those two outcomes look alike. **Send ended** is not the word declined. On its own it does not prove that nothing was sent: a Mac send on 6 Dec 2026 logged `Send StateMachine END` after the upload had finished. Read the two lines together.
+- No log line said a transfer was accepted or declined: the phrases "was accepted" and "was declined" are absent, and no row is **Transfer accepted** or **Transfer declined**. Those labels stay for wording this image did not use. The word accepted does appear, in two other lines, and neither is shown as acceptance:
+  - `Validation record data is accepted for <private>`: 65 lines, 12:44 to 13:13 UTC, while this phone was receiving. A validation record being accepted is not the user accepting a transfer. The report does not list these lines.
+  - `Ask open/move END - accepted {destination: <private>}`: 6 lines, labelled **Open/move prompt ended**, Kind **Context**. Each matching `Ask open/move START` was logged 0.5 to 1.5 s after that item's Photos import (for example the import at 12:48:25.4 UTC, START at 12:48:26.9), so the item was already saved when the prompt began. One END came 7 s after its START (12:52:45). The other five came within 15 ms of each other at 13:07:30, for asks started between 12:48 and 13:04. Seven other asks have a START and no END. This line describes where a received item goes, not whether the transfer was accepted or delivered.
+- **Upload finished** is the line `Finished sending UPLOAD`. **Send ended** is the line `Send StateMachine END`. This phone logged both for one send: `Finished sending UPLOAD` at 12:31:55.779 UTC, then `Send StateMachine END` at 12:31:55.820. Other sends logged END with no upload line before it. So:
+  - **Upload finished** shows the sender logged that its upload completed. It does not show that the recipient saved a particular file.
+  - **Send ended** shows the send state machine stopped. On its own it does not show a decline, a cancellation, a failure, or that nothing was sent; a Mac send on 6 Dec 2026 also logged END after its upload had finished. Read the two lines together.
+- 22,704 of the 72,548 selected log lines are dated 1970-01-01, logged before the phone's clock was set; they include sends, uploads and ENDs. Their times are not real times and cannot be ordered against the dated lines.
 - Peer names and file names in the log were `<private>`. Peer Device Name stayed empty, and the log did not name the file.
 - Discoverability changes, Everyone-mode expiry, and scan-started rows stay. Their Kind is **Discoverability**, not File and not Transfer. On this phone a transfer between people who already knew each other still completed after Everyone mode had expired, with no change at that moment to who could see the phone. A discoverability or scan row is not the file and not the transfer.
 - Photos imports stay. A modern `Photos.Share` record with AirDrop type 5 stays, and its message says it is the same share record **Photos — Biome Activity** can list, not a second event. This phone's outbound names were in the older `_DKEvent.Photos.Share.Airdrop` stream. Its modern `Photos.Share` segments held type 1 only, so the type-5 filter kept nothing from them.
 - `PhotoData/OutgoingTemp` held copies prepared to send: IMG_7862.JPG and IMG_7863.JPG twice each, IMG_7864.MOV twice, and IMG_7866.MOV once. The report lists a file in that folder when one is present. The zip time on these copies was the empty DOS date, so the row has no time. The row is the file on disk, not proof it was delivered.
+- A separate review parse on 17 Dec 2026 reproduced the 28 Photos imports from `com.apple.sharingd`, the 3 Biome share records and the 7 OutgoingTemp copies.
+- A file, a share record, a transfer marker, and a discoverability or scan row are separate rows. The report never ties a file to a transfer, or a transfer to a peer, by nearness in time alone.
+
+### The test spreadsheet
+
+The actions were written down by hand during the test, so its times are approximate and some entries are wrong. Kept as found, and the report is not changed to match it:
+
+- IMG_4746 is recorded as "Decline on device" at 12:47, but Photos imported it at 12:47:04 UTC as IMG_7868.HEIC (original name IMG_4746.HEIC).
+- The 12:31:50 send of IMG_7863 logged `Finished sending UPLOAD` at 12:31:55. The ground-truth write-up puts the decline written at 12:33:55 with a separate interaction.
+- The device and iOS columns are inconsistent: rows for the iPhone 12 give 27.2.1, and rows for the other phone give 18.4.
 
 ## Sources
 
@@ -58,6 +73,8 @@ Joshua Hickman's iOS 17 procedure records four photos sent and one received on J
 
 The included August 2 sysdiagnose's AirDrop-category `sharingd` results span July 28 through August 2. They do not cover the January photo transfers. Discovery and settings events should remain outside the file list. Their Kind is **Discoverability** or **Context**, not File.
 
-Checked again with the iOS 18.4 notes. The sharingd import is still only `IMG_2577.JPG` saved as `IMG_0126.JPG`. `PhotoData/OutgoingTemp` is an empty folder on this image, so the report adds no file from it, and the documented January sends are not recovered from that folder. The legacy share message is unchanged, and it does not claim to be the Photos — Biome Activity record: this image has no modern `Photos.Share` stream. The iOS 18.4 log labels are not applied to this iOS 17.3 image as if the wording were the same.
+Checked again with the iOS 18.4 notes. The sharingd import is still only `IMG_2577.JPG` saved as `IMG_0126.JPG`, added `2024-01-23 14:34:10.103340 UTC`. `PhotoData/OutgoingTemp` is an empty folder on this image, so the report adds no file from it, and the documented January sends are not recovered from that folder. The legacy share message is unchanged (offset 88, `2024-01-24 13:50:45.117035 UTC`, `IMG_0124.PNG`), and it does not claim the share was delivered or that it is the Photos — Biome Activity record: this image has no modern `Photos.Share` stream.
+
+**OS version:** the image was acquired on iOS 17.3, but the January activity happened before that. Hickman's procedure (iOS17-ImageCreation.pdf, pp. 119–120) lists the 23 and 24 January AirDrops, then "Started upgrade to iOS 17.3" on 25 January. The acquisition version is not the version that was running when these records were made. The iOS 18.4 log labels are not applied to this image as if the wording were the same, and the August sysdiagnose decoding was not re-run in this check.
 
 A current iPhone-to-Mac test in both directions with freshly collected logs is needed to validate current transfer identifiers, item names, terminal states and any private fields. A Mac-to-Mac test can validate the macOS side. [Apple AirDrop device requirements](https://support.apple.com/en-ie/guide/mac-help/mh35868/27/mac/27)

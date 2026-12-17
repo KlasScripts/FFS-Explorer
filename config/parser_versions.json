@@ -573,10 +573,11 @@
       "changelog": {
         "3": "Combined Photos imports, Biome shares and AirDrop events from the case\u2019s shared Unified Log database. Rows retain their original evidence source.",
         "5": "Shows one chronological set of plain-language AirDrop observations with fewer default columns, raw evidence available through All columns, and a right-click Unified Log context view.",
-        "8": "iPhone 12, iOS 18.4 (8 Dec 2026): shows Finished sending UPLOAD and Send StateMachine END, lists a file left in PhotoData/OutgoingTemp, and keeps discoverability apart from file and transfer rows. Those log limits are not claimed for every iOS."
+        "8": "iPhone 12, iOS 18.4 (8 Dec 2026): shows Finished sending UPLOAD and Send StateMachine END, lists a file left in PhotoData/OutgoingTemp, and keeps discoverability apart from file and transfer rows. Those log limits are not claimed for every iOS.",
+        "9": "Corrects the iPhone 12, iOS 18.4 wording: the word accepted does appear, in validation records and in Ask open/move END lines logged after the item was already in Photos. The open/move END is now shown as Open/move prompt ended (Kind Context), not as acceptance; validation records are not listed."
       },
-      "hash": "ba1e3d81df6a1bd8",
-      "version": 8
+      "hash": "e75e7fe3b8ab6b16",
+      "version": 9
     },
     "ios:airdrop_unified_logs": {
       "changelog": {},

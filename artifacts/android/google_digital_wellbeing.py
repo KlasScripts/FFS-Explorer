@@ -200,6 +200,11 @@ deleted_tables = [{'script': 'google_digital_wellbeing_deleted',
                             'then': 'older than every live event (fits the app removing old '
                                     'events itself)',
                             'else': 'inside the live window: not removed for age'}},
+  # events._id is INTEGER PRIMARY KEY without AUTOINCREMENT, so SQLite can
+  # give a deleted event's id to a new one; an event is never edited, so a
+  # record that differs from the live row under its id is another event
+  # (2026-12-18).
+  'stable_id': ['timestamp', 'type', 'package_id'],
   'version_fields': ['timestamp', 'type', 'package_id'],
   'links': [{'name': 'linked_package',
              'what': 'package',

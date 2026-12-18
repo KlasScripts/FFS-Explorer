@@ -241,7 +241,9 @@
       "category": "Chats & Messaging"
     },
     "photos_metadata": {
-      "category": "Media & Files"
+      "category": "Media & Files",
+      "app": "Photos",
+      "group_overview": true
     },
     "sms_messages": {
       "category": "Chats & Messaging",
@@ -265,7 +267,7 @@
       "category": "Chats & Messaging",
       "app_group_label": "LINE"
     },
-    "life360_deleted_messages": {
+    "life360_messages": {
       "category": "Chats & Messaging"
     },
     "whatsapp_deleted": {

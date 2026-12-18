@@ -623,8 +623,9 @@ the main report doesn't read), `category`; the rest is the table's spec. A
 deleted report takes the main report's app location and database files
 (`file_key` names the main report's `files` / `optional_files` keys) and
 its category. A report of its own file with `deleted_of = "<main script>"`
-still works the same way (`artifacts/ios/life360_deleted_messages.py` has
-no main report and stands alone).
+still works the same way. In the Artifact Viewer tree a deleted report sits
+under its main report, as "Deleted & changed" (several: a folder of short
+names).
 
 Identical copies of a record (the same shown values under any row id, as
 an app that rewrites a row by delete + insert leaves) are one row: its
@@ -728,7 +729,7 @@ What each row is, and the rules:
   the deciding ids differ per phone, from a lookup (`"in": {"table":
   "ZCHATMEMBER", "column": "Z_PK", "where": "ZISLOGGEDINUSER = 1"}, "then":
   "Outgoing", "else": "Incoming"`; no field of that table is added). See
-  `artifacts/ios/life360_deleted_messages.py`. **Only declare a label or derived value you checked against
+  `artifacts/ios/life360_messages.py` (its `deleted_tables`). **Only declare a label or derived value you checked against
   ground truth, and say in a comment what you checked.**
 - `not_found_in` (optional): list a record only when a column's value is
   not the value of another table's column in any live or recovered row,

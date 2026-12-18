@@ -12,22 +12,27 @@
     "android:burner": {
       "changelog": {
         "12": "Message is DbMessage.text exactly as stored. Calls (Call, and the stored state) and media are named in a new Event column, and the media URL is its own column. Chat Groups counts calls from Event and media from the media columns, not from text. Re-run: the message column changes on those rows.",
+        "15": "No change to this report's rows: its file changed for its deleted-records report (Burner MessageEntity and DbMessage now compare the message id).",
         "2": "Added record_source: single-table Record-mode hex jump into DbMessage (the parser's live-query table) \u2014 the first non-WhatsApp parser wired for this feature.",
         "3": "Use shared missing_ref_label() instead of inline f-string for the no-burner-record fallback (no output change).",
         "4": "record_source gained an explicit label ('Burner Message'), same reason as chrome_autofill.py -- the combo no longer hides for a single entry."
       },
-      "hash": "90054887a72a815a",
-      "version": 14
+      "hash": "ccc2ca23739e58e6",
+      "version": 15
     },
     "android:burner_deleted_dbmessage": {
-      "changelog": {},
-      "hash": "8c81456729d0db13",
-      "version": 1
+      "changelog": {
+        "2": "A record whose row id SQLite gave to another message (id differs) is now Deleted, not Changed (stable_id: id)."
+      },
+      "hash": "d198f064cc6e941e",
+      "version": 2
     },
     "android:burner_messageentity": {
-      "changelog": {},
-      "hash": "e3120e422edb0198",
-      "version": 3
+      "changelog": {
+        "4": "A record whose row id SQLite gave to another message is now Deleted, not Changed (stable_id: id). On the Hickman Android 14 image a deleted call (abc6...) showed as Changed under the row of a later text; it is now one Deleted row with 6 copies."
+      },
+      "hash": "206b1fcb7c1833cb",
+      "version": 4
     },
     "android:chrome_app_tabs": {
       "changelog": {},
@@ -89,9 +94,11 @@
       "version": 1
     },
     "android:chrome_deleted_ukm_urls": {
-      "changelog": {},
-      "hash": "33fc537e8a73beed",
-      "version": 1
+      "changelog": {
+        "2": "url_id is not AUTOINCREMENT: a record whose id SQLite gave to another URL is now Deleted, not Changed (stable_id: url)."
+      },
+      "hash": "5b31b58d5e73b047",
+      "version": 2
     },
     "android:chrome_downloads": {
       "changelog": {
@@ -210,11 +217,12 @@
     },
     "android:chrome_web_history": {
       "changelog": {
+        "14": "No change to this report's rows: its file changed for its deleted-records report (Segmentation Platform URLs now compare the URL).",
         "7": "Carved rows now self-label their source (recovery_source_labels: \"Chrome History (visits table)\" / \"Segmentation Platform (UKM, urls table)\"), flagged \"(unverified match)\" for a header_signature carve -- fixes a blank Source column on recovered rows (core_fields includes source, but a carved row never runs through run() to set it). Generic mechanism added to artifact_runner.py's recoverable_tables loop, reusable by any parser.",
         "9": "Chrome History live rows now populate raw_url_id (was hardcoded None) and record_source gained a third entry, 'Chrome History URL' (History's own urls table -- the actual URL/title text join target, previously undeclared entirely), listed FIRST so it's the default Record-mode jump -- 'Chrome History Visit' (visits, an integer-FK table, never text) is second, reachable via the dropdown. Both entries and the ukm_db one gained source_match so the Hex panel's combo only ever offers the entries relevant to the query that built the selected row."
       },
-      "hash": "40a388d407d0c544",
-      "version": 13
+      "hash": "60206b3bfed64aee",
+      "version": 14
     },
     "android:chrome_web_visits": {
       "changelog": {},
@@ -309,15 +317,18 @@
       "changelog": {
         "1": "Adds Digital Wellbeing (Google): app usage events Google Digital Wellbeing copied from Usage Stats (app_usage events and component_events), with the UsageEvents name for each code. Codes matched to Usage Stats at the same millisecond on the Poco X7 Pro (4,719 of 4,719) and Pixel 7a, and to live dumpsys usagestats for 47 known app openings in lab run wellbeing-usage-001. The warning says copies are made only at a sync and that the whole history moves after a clock change at the next sync.",
         "2": "Declares what Event Time means for the Timeline, with the sync caution. Report output unchanged.",
-        "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged."
+        "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged.",
+        "6": "No change to this report's rows: its file changed for its deleted-records report (events now compare the event itself)."
       },
-      "hash": "c5ee7b8a64118214",
-      "version": 5
+      "hash": "f550ff2a1c8b48ed",
+      "version": 6
     },
     "android:google_digital_wellbeing_deleted": {
-      "changelog": {},
-      "hash": "0a7e4beb7e9d075a",
-      "version": 2
+      "changelog": {
+        "3": "events._id is not AUTOINCREMENT and an event is never edited: a record that differs from the live event under its id is now Deleted, not Changed (stable_id)."
+      },
+      "hash": "cdc642e72d584245",
+      "version": 3
     },
     "android:google_messages": {
       "changelog": {
@@ -398,15 +409,18 @@
         "1": "Adds Media Trash: every media store file with an expiry date (in the trash or pending), plus trashed files only Google Photos or the media store recovery log still list. Trashed Time is the expiry minus 30 days, or the first expiry of the current trash when the recovery log shows Android extended it. Photos Trash Action, Files Open From/To and App On Screen match Google Photos' queued trash action, a Files by Google session and Usage Stats to the trash time.",
         "2": "Simpler report: one row per trashed file with Trashed Time, Expiry Extended and Trashed By (Google Photos, Files by Google, another app, or Unknown), each with a column naming the file and field it came from, and a link to the file. Pending files are no longer listed. A Photos trash action now counts only when queued in the trash second or the next (its key is the file's content, so an identical copy trashed at another time no longer matches), time-only matches need a gone file, and every Photos database is read, including signed-in accounts. App On Screen keeps every resumed activity, so it no longer says no app or the wrong app when two overlap. An expiry 7 days after an idle maintenance run in app_logs is marked as probably extended, with no trash time. A row says when Usage Stats disagrees with Photos or Files by Google, as after a clock change.",
         "3": "Declares what Trashed Time means for the Timeline; Expires and Files Open From/To are marked as not events. Report output unchanged.",
-        "5": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Usage Stats is loaded with the shared sibling_parser helper. Rows unchanged on the Android 15 image (9 rows; the other test images have none)."
+        "5": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Usage Stats is loaded with the shared sibling_parser helper. Rows unchanged on the Android 15 image (9 rows; the other test images have none).",
+        "6": "No change to this report's rows: its file changed for its deleted-records report (is_pending no longer makes a record Changed)."
       },
-      "hash": "426d6ad49a7e3014",
-      "version": 5
+      "hash": "90a160679a0ce6bb",
+      "version": 6
     },
     "android:media_trash_deleted_files": {
-      "changelog": {},
-      "hash": "c51f9edcb81c5772",
-      "version": 1
+      "changelog": {
+        "2": "is_pending is no longer a column that matters: MediaProvider clears it when a write ends (noise). Still shown."
+      },
+      "hash": "96b0e02b9edc20ae",
+      "version": 2
     },
     "android:notification_history": {
       "changelog": {
@@ -458,15 +472,18 @@
       "changelog": {
         "1": "Adds Digital Wellbeing (Samsung): usage events from Samsung Digital Wellbeing's dwbCommon.db (usageEvents with foundPackages, or pkgName on newer builds), with class name and the UsageEvents name for each code. On the Galaxy A53 image all 251 events in Usage Stats' range match Usage Stats at a fixed 3,275 ms offset.",
         "2": "Declares what Event Time means for the Timeline, with the 3.275 s caution. Report output unchanged.",
-        "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged."
+        "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged.",
+        "6": "No change to this report's rows: its file changed for its deleted-records report (events now compare the event itself)."
       },
-      "hash": "c5d542f14eac3c0e",
-      "version": 5
+      "hash": "afbcbb018aeee650",
+      "version": 6
     },
     "android:samsung_digital_wellbeing_deleted": {
-      "changelog": {},
-      "hash": "6ab3dacbf22746b9",
-      "version": 2
+      "changelog": {
+        "3": "An event is never edited: a record that differs from the live event under its id is now Deleted, not Changed (stable_id)."
+      },
+      "hash": "a8384becba0fe77a",
+      "version": 3
     },
     "android:samsung_digital_wellbeing_log": {
       "changelog": {
@@ -626,9 +643,18 @@
       "version": 3
     },
     "ios:life360_deleted_messages": {
-      "changelog": {},
-      "hash": "e2c5706aab30f461",
-      "version": 2
+      "changelog": {
+        "3": "Now declared in Life360 \u2014 Messages (iOS) (deleted_tables) instead of a script of its own; same columns and recovery. Sits under that report in the tree."
+      },
+      "hash": "b8b3ebd81d89f76c",
+      "version": 3
+    },
+    "ios:life360_messages": {
+      "changelog": {
+        "1": "New: live Life360 messages (ZCHATMESSAGE) with sender, circle, direction and the app's deleted flag. Not checked on live rows: the only test image has none."
+      },
+      "hash": "be5837941399b6f9",
+      "version": 1
     },
     "ios:line": {
       "changelog": {},
@@ -651,9 +677,11 @@
       "version": 1
     },
     "ios:photos_deleted_additional_attributes": {
-      "changelog": {},
-      "hash": "a05b1e876f20f3f3",
-      "version": 1
+      "changelog": {
+        "2": "ZREVERSELOCATIONDATA (the place name) is no longer a column that matters: Photos fills it in later on its own (the only Changed row on the Hickman iOS 17 image). Still shown."
+      },
+      "hash": "3994342d0fa3b0f0",
+      "version": 2
     },
     "ios:photos_deleted_assets": {
       "changelog": {},
@@ -672,10 +700,11 @@
     },
     "ios:photos_metadata": {
       "changelog": {
-        "10": "Shows each asset's Photos ZUUID (ZASSET.ZUUID) and marks Live Photos (ZKINDSUBTYPE 2); the File Browser shows a Live Photo's ZUUID on its same-named .MOV, labelled. Re-run Photos Metadata to fill them."
+        "10": "Shows each asset's Photos ZUUID (ZASSET.ZUUID) and marks Live Photos (ZKINDSUBTYPE 2); the File Browser shows a Live Photo's ZUUID on its same-named .MOV, labelled. Re-run Photos Metadata to fill them.",
+        "11": "No change to this report's rows: its file changed for its deleted-records report (ZREVERSELOCATIONDATA no longer makes a record Changed)."
       },
-      "hash": "2c3ba6de16da5cee",
-      "version": 10
+      "hash": "1727a4974aca70a4",
+      "version": 11
     },
     "ios:safari_bookmarks": {
       "changelog": {},

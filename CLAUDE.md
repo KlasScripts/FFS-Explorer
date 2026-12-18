@@ -158,8 +158,11 @@ Declarations a parser can set:
   `artifacts/android/whatsapp.py`): `artifact_runner._deleted_table_module`
   makes each a report of its own, and `artifact_viewer.with_deleted_reports`
   runs them whenever the main report runs, on its extracted files
-  (`files_folder`); the run dialog doesn't offer them separately. Standalone
-  file: `artifacts/ios/life360_deleted_messages.py` (no main report).
+  (`files_folder`); the run dialog doesn't offer them separately. In the
+  Artifact Viewer tree each sits under its main report (`deleted_tree_item`).
+  Optional `stable_id` (columns that never change, e.g. a message's text id)
+  stops a row id SQLite gave to a new row making a deleted record look
+  Changed; needed when the table's id is not AUTOINCREMENT or Core Data.
 
 Shared helpers in `app/artifact_runner.py` (import directly):
 `open_db_readonly` (the only way to open an evidence SQLite file),

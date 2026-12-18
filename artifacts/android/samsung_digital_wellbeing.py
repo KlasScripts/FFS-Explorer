@@ -174,6 +174,10 @@ deleted_tables = [{'script': 'samsung_digital_wellbeing_deleted',
                             'then': 'older than every live event (fits the app removing old '
                                     'events itself)',
                             'else': 'inside the live window: not removed for age'}},
+  # An event is never edited, so a record that differs from the live row
+  # under its id is another event that reused the id, not a change
+  # (2026-12-18; usageEvents schema not seen on a test image).
+  'stable_id': ['timeStamp', 'eventType', 'pkgId'],
   'version_fields': ['timeStamp', 'eventType', 'pkgId', 'className'],
   'links': [{'name': 'linked_package',
              'what': 'package',

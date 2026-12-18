@@ -891,6 +891,63 @@ def report_tree_item(label: str, script_name: str, decl, chat_index) -> QStandar
     return it
 
 
+def deleted_tree_label(name: str) -> str:
+    """The short tree name of a deleted-records report under its main
+    report: "Photos — Deleted & Changed Assets" -> "Assets". The report
+    itself keeps its full name (title, Timeline Source, exports)."""
+    short = name.split(' — ', 1)[1] if ' — ' in name else name
+    for lead in ('Deleted & Changed ', 'Deleted '):
+        if short.startswith(lead):
+            short = short[len(lead):]
+            break
+    for tail in (' (iOS)', ' (Android)'):
+        if short.endswith(tail):
+            short = short[:-len(tail)]
+    if not short:
+        return name
+    # sentence case, as the tree's own words: "Additional Attributes" ->
+    # "Additional attributes"; a name in capitals or mixed case (URL,
+    # DbMessage) is kept as it is
+    words = short.split(' ')
+    for i in range(1, len(words)):
+        w = words[i]
+        core = w.lstrip('(')
+        if core[:1].isupper() and core[1:].islower():
+            words[i] = w[:len(w) - len(core)] + core.lower()
+    short = ' '.join(words)
+    return short[:1].upper() + short[1:]
+
+
+def deleted_folder_label(names) -> str:
+    """"Deleted & changed" when any of the reports lists changed records
+    too (most do: an earlier version of a row still there), else
+    "Deleted"."""
+    return 'Deleted & changed' if any('& Changed' in n for n in names) else 'Deleted'
+
+
+def deleted_tree_item(members) -> QStandardItem:
+    """The deleted-records reports [(script_name, name)] of one main
+    report, as one tree item under it: one report is that item itself; more
+    are a folder (clicking it opens nothing) of short-named reports."""
+    folder = deleted_folder_label([n for _sn, n in members])
+    if len(members) == 1:
+        return report_tree_item(folder, members[0][0], None, None)
+    it = QStandardItem(f"{folder} ({len(members)})")
+    it.setEditable(False)
+    it.setCheckable(False)
+    for sn, name in members:
+        it.appendRow(report_tree_item(deleted_tree_label(name), sn, None, None))
+    return it
+
+
+def tree_label(label: str, app: str | None) -> str:
+    """A report's name under its app node, without the app's own name in
+    front: "Photos — Biome Activity" under Photos is "Biome Activity"."""
+    if app and label.startswith(app + ' — ') and len(label) > len(app) + 3:
+        return label[len(app) + 3:]
+    return label
+
+
 def _notes_markdown_path(platform: str, script_name: str) -> str | None:
     """artifacts/<platform>/<script>.notes.md, if the parser has one."""
     from artifact_runner import _ARTIFACTS_DIR
@@ -2313,9 +2370,21 @@ class ArtifactViewerMixin:
             no_parsers.setEnabled(False)
             self._art_tree_model.invisibleRootItem().appendRow(no_parsers)
 
-        def _build_report_item(script_name, with_icon=True):
+        # A deleted-records report (deleted_of, A-95) sits under the report
+        # it came from, not beside it; on its own only when that report has
+        # no table (it ran and found no live rows).
+        deleted_of_main: dict = {}
+        for sn in completed:
+            main = getattr(modules.get(sn), 'deleted_of', None)
+            if main and main in completed:
+                deleted_of_main.setdefault(main, []).append(sn)
+        in_tree = [sn for sn in completed
+                   if not any(sn in v for v in deleted_of_main.values())]
+
+        def _build_report_item(script_name, with_icon=True, app=None):
             mod   = modules.get(script_name)
             label = getattr(mod, 'name', script_name) if mod else script_name
+            label = tree_label(label, app)
             decl = getattr(mod, 'chat_groups', None) if mod else None
             # From the index saved with the report (report_extras), never
             # the summary itself: building it here froze case open 17 s
@@ -2326,6 +2395,11 @@ class ArtifactViewerMixin:
             # are its right-click menu (report_menu_entries).
             index = self._art_extra(script_name, 'chat_index', mod) if decl else None
             group = report_tree_item(label, script_name, decl, index)
+            deleted = deleted_of_main.get(script_name)
+            if deleted:
+                group.appendRow(deleted_tree_item(sorted(
+                    ((sn, getattr(modules.get(sn), 'name', sn)) for sn in deleted),
+                    key=lambda m: m[1].lower())))
             if with_icon:
                 self._art_icon_roles[_ART_GROUP + script_name] = mod
             return group
@@ -2348,20 +2422,19 @@ class ArtifactViewerMixin:
         root = self._art_tree_model.invisibleRootItem()
         bold = QFont("Arial", weight=QFont.Weight.Bold)
         for cat, apps in artifact_categories.arrange(
-                platform, [(sn, modules.get(sn)) for sn in completed]):
+                platform, [(sn, modules.get(sn)) for sn in in_tree]):
             n = sum(len(members) for _app, members in apps)
             cat_item = _item(f"{cat}  ({n})")
             cat_item.setFont(bold)
             for app, members in apps:
                 if app:
-                    overview = next((sn for sn, m in members
-                                     if getattr(m, 'is_group_overview', False)), members[0][0])
-                    app_item = _item(app, _ART_APP_GROUP + overview)
+                    overview = members[0][0]    # arrange() puts the overview first
+                    app_item = _item(f"{app} ({len(members)})", _ART_APP_GROUP + overview)
                     app_item.setFont(bold)
                     # the app's icon on the app, not on each of its reports
                     self._art_icon_roles[_ART_APP_GROUP + overview] = modules.get(overview)
                     for script_name, _m in members:
-                        app_item.appendRow(_build_report_item(script_name, with_icon=False))
+                        app_item.appendRow(_build_report_item(script_name, with_icon=False, app=app))
                     cat_item.appendRow(app_item)
                 else:
                     cat_item.appendRow(_build_report_item(members[0][0]))
@@ -2412,6 +2485,9 @@ class ArtifactViewerMixin:
                     mod = roles.get(it.data(Qt.ItemDataRole.UserRole))
                     if mod is not None or it.data(Qt.ItemDataRole.UserRole) in roles:
                         it.setIcon(icons.get(app_icons.report_app_id(mod, owners)) or blank)
+        # Deleted-records reports, chat folders and chats under a report
+        # are left without one: only an app or a report on its own has an
+        # icon (_art_icon_roles names only those).
 
     def _art_app_icons(self, mods):
         """({app id: QIcon}, {app group: bundle id}) for the apps of *mods*
@@ -3504,6 +3580,7 @@ class ArtifactViewerMixin:
         self._art_show_chat_summary_text(script_name, key)
 
     def _on_art_tree_clicked(self, index):
+        self._art_expand_clicked(index)
         role_val = index.data(Qt.ItemDataRole.UserRole)
         if not role_val:
             return
@@ -3526,6 +3603,21 @@ class ArtifactViewerMixin:
             menu.addAction(label).triggered.connect(
                 lambda _checked=False, r=role: self._art_open_role(r))
         menu.exec(self._art_tree_view.viewport().mapToGlobal(pos))
+
+    def _art_expand_clicked(self, index) -> None:
+        """A click on an app, a report or a folder opens it out, and a
+        report's "Deleted & changed" folder with it, so its deleted reports
+        show. The Chat Groups folder stays as it is (it can hold thousands
+        of chats)."""
+        view = getattr(self, '_art_tree_view', None)
+        model = index.model() if hasattr(index, 'model') else None
+        if view is None or model is None or not model.hasChildren(index):
+            return
+        view.expand(index)
+        for r in range(model.rowCount(index)):
+            child = model.index(r, 0, index)
+            if child.data(Qt.ItemDataRole.UserRole) is None and model.hasChildren(child):
+                view.expand(child)
 
     def _art_open_role(self, role_val, label=None):
         """Open the report, chat or page a tree role names."""
@@ -4005,6 +4097,10 @@ class ArtifactViewerMixin:
         if item is None:
             return
         index = item.index()
+        parent = index.parent()        # it sits under its main report
+        while parent.isValid():
+            self._art_tree_view.expand(parent)
+            parent = parent.parent()
         self._art_tree_view.setCurrentIndex(index)
         self._on_art_tree_clicked(index)
 

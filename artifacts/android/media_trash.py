@@ -911,7 +911,8 @@ deleted_tables = [{'script': 'media_trash_deleted_files',
                  'Android 15 images (before the path check): 9, 1 and 14 records whose id is '
                  'no longer live, most from earlier WAL frames whose table is not certain; '
                  'changed records showing moves and renames (_data, _display_name, '
-                 'relative_path differ) and files finishing their write (is_pending).',
+                 'relative_path differ) and files finishing their write (is_pending; no longer a '
+                 'column that matters, 2026-12-18: MediaProvider clears it when a write ends).',
   'timestamp_fields': {'date_added': 's',
                        'date_modified': 's',
                        'date_expires': 's',
@@ -960,7 +961,6 @@ deleted_tables = [{'script': 'media_trash_deleted_files',
                      'relative_path',
                      'is_trashed',
                      'date_expires',
-                     'is_pending',
                      'owner_package_name',
                      'is_favorite',
                      'mime_type',

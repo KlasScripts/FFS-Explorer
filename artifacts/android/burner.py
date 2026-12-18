@@ -206,6 +206,9 @@ deleted_tables = [{'script': 'burner_deleted_dbmessage',
              'isRead': 'isRead',
              'mediaUrl': 'media_url',
              'text': 'message'},
+  # id: the message's text id, never reused; SQLite can give a deleted
+  # row's rowid to a new message (2026-12-18).
+  'stable_id': ['id'],
   'version_fields': ['text', 'direction', 'type', 'mediaUrl', 'contactId']},
  {'script': 'burner_messageentity',
   'name': 'Burner — Deleted & Changed Messages (MessageEntity)',
@@ -263,6 +266,9 @@ deleted_tables = [{'script': 'burner_deleted_dbmessage',
              'burnerId': 'burner_id',
              'contactId': 'contact_id',
              'value': 'value'},
+  # id: the message's text id. SQLite gave a deleted call's rowid (326) to a
+  # later text, so it showed as Changed (Hickman Android 14, 2026-12-18).
+  'stable_id': ['id'],
   'version_fields': ['value'],
   'json_fields': ['value'],
   'field_notes': {'value': 'This row\'s "direction" is unreliable for Text messages — '

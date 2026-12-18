@@ -65,6 +65,15 @@ def classify(platform: str, script_name: str, mod=None) -> tuple:
     return cat, app
 
 
+def is_overview(platform: str, script_name: str, mod=None) -> bool:
+    """True for the report an app node opens: the module's own
+    is_group_overview, or "group_overview" on its entry in the store (for
+    a report whose script should not change just to be listed first)."""
+    if getattr(mod, 'is_group_overview', False):
+        return True
+    return bool(((_load().get(platform) or {}).get(script_name) or {}).get("group_overview"))
+
+
 def arrange(platform: str, items) -> list:
     """[(category, [(app or None, [(script_name, mod), ...]), ...]), ...]
     for *items* [(script_name, mod)], categories in display order (empty
@@ -85,7 +94,7 @@ def arrange(platform: str, items) -> list:
         for app, members in apps.items():
             if app and len(members) > 1:
                 groups.append((app, sorted(members, key=lambda sm: (
-                    0 if getattr(sm[1], 'is_group_overview', False) else 1,
+                    0 if is_overview(platform, *sm) else 1,
                     getattr(sm[1], 'group_sort_key', 100), name(sm)))))
             else:
                 singles.extend(members)

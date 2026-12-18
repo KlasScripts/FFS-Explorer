@@ -656,7 +656,10 @@ deleted_tables = [{'script': 'photos_deleted_assets',
                  '\n'
                  'ZLASTVIEWEDDATE is Cocoa seconds. Counters and analysis versions Photos '
                  'rewrites on its own (Z_OPT, ZREVERSELOCATIONDATAISVALID, face and scene '
-                 'analysis versions, pending view counts) are not columns that matter here.\n'
+                 'analysis versions, pending view counts) are not columns that matter here, nor '
+                 'is the place name itself (ZREVERSELOCATIONDATA): Photos fills it in later on '
+                 'its own (the only Changed row on the Josh Hickman iOS 17 image, 2026-12-18). '
+                 'It is still shown.\n'
                  '\n'
                  'linked_asset: the asset this row belongs to (ZASSET), live or in Photos — '
                  'Deleted & Changed Assets. Only ids are compared. How the link can be wrong: '
@@ -716,8 +719,7 @@ deleted_tables = [{'script': 'photos_deleted_assets',
                      'ZEXIFTIMESTAMPSTRING',
                      'ZTIMEZONENAME',
                      'ZTIMEZONEOFFSET',
-                     'ZEDITORBUNDLEID',
-                     'ZREVERSELOCATIONDATA'],
+                     'ZEDITORBUNDLEID'],
   'links': [{'name': 'linked_asset',
              'what': 'asset',
              'column': 'ZASSET',

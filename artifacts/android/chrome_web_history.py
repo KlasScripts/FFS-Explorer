@@ -367,4 +367,7 @@ deleted_tables = [{'script': 'chrome_deleted_history',
              'last_timestamp': 'last_timestamp',
              'counter': 'counter',
              'profile_id': 'profile_id'},
+  # url_id is INTEGER PRIMARY KEY without AUTOINCREMENT: SQLite can give a
+  # deleted row's id to another URL. A row is one URL (2026-12-18).
+  'stable_id': ['url'],
   'version_fields': ['url', 'title']}]

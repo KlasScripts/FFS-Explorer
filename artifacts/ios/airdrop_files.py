@@ -10,7 +10,7 @@ from uuid import UUID
 import blackboxprotobuf
 from google.protobuf.message import DecodeError
 
-from artifact_runner import open_db_readonly
+from artifact_runner import is_capture_alias, open_db_readonly
 from ccl_segb.ccl_segb_common import EntryState
 from segb_records import read_biome_rows
 from segb_schemas import get_schema, local_biome_stream
@@ -22,16 +22,20 @@ category = "Media & Files"
 requires_report = "unified_log_important"
 files_folder = "AirDrop — File Evidence"
 description = (
-    "Photos imports, outbound Biome share records, and AirDrop Unified Log events. "
-    "Each row records evidence from its own source. A share record or server "
-    "transaction status alone cannot establish per-file delivery."
+    "Photos imports, outbound Biome share records, files left in PhotoData/OutgoingTemp, "
+    "and AirDrop Unified Log events. Each row records evidence from its own source. "
+    "A share record, an OutgoingTemp copy, or a server transaction status alone cannot "
+    "establish per-file delivery. On an iPhone 12 running iOS 18.4, checked 8 Dec 2026, "
+    "no log line said a transfer was accepted or declined. Its lines with the word accepted "
+    "were validation records and an open/move prompt logged after the item was already in "
+    "Photos; neither is shown as acceptance. Checked for that phone and version only."
 )
 app_path = "mobile/Media/PhotoData"
 files = {}
 optional_files = {"photos_db": "Photos.sqlite"}
-core_fields = ["timestamp", "source", "message", "rule_labels"]
+core_fields = ["timestamp", "source", "kind", "message", "rule_labels"]
 column_labels = {
-    "timestamp": "Timestamp", "source": "Source",
+    "timestamp": "Timestamp", "source": "Source", "kind": "Kind",
     "message": "Message", "rule_labels": "Rule Labels",
     "peer_device_name": "Peer Device Name as Logged",
     "peer_role": "Peer Role", "peer_airdrop_id": "Peer AirDrop ID",
@@ -43,7 +47,7 @@ timeline_fields = {
     "timestamp": {
         "meaning": "Recorded time of the Photos import, Biome share or Unified Log observation",
         "event": "message",
-        "detail": ["source", "rule_labels"],
+        "detail": ["kind", "source", "rule_labels"],
         "caution": "AirDrop observations can describe discovery or settings. Delivery requires file or transfer evidence.",
     }
 }
@@ -56,7 +60,18 @@ link_fields = ["media_path", "source_path"]
 _LEGACY_STREAM = "_DKEvent.Photos.Share.Airdrop"
 _MODERN_STREAM = "Photos.Share"
 _STREAMS = {_LEGACY_STREAM, _MODERN_STREAM}
+_OUTGOING_TEMP = "/photodata/outgoingtemp/"
 _LOG = logging.getLogger(__name__)
+_DISCOVERABILITY = {
+    "Discoverability changed", "Everyone mode expired", "Scanning mode", "Scan started",
+}
+_TRANSFER = {
+    "Send started", "Sending to peer", "Incoming request", "Upload request received",
+    "Upload request sent", "Send cancellation", "Receive cancellation", "Receiver cancelled",
+    "Transfer failure", "Received item opened", "Transfer accepted", "Transfer declined",
+    "Server transaction completed", "Server transaction ended", "Upload finished",
+    "Send ended", "Peer details recorded",
+}
 
 
 def _share_stream(path):
@@ -138,6 +153,61 @@ def _shares(records, _version, entry, stream, adapter):
             }
 
 
+def _share_message(stream, item):
+    """Type 5 is the same Photos.Share record Photos — Biome Activity can list."""
+    if stream == _MODERN_STREAM:
+        return (
+            f"Photos share record for {item} (AirDrop, type 5). "
+            "The same record Photos — Biome Activity can show; not a second event."
+        )
+    return f"AirDrop share recorded for {item}"
+
+
+def _observation_kind(source, rule_labels):
+    """Keep discoverability and scan rows apart from files and transfer markers."""
+    if source in ("Photos", "OutgoingTemp"):
+        return "File"
+    if source == "Biome":
+        return "Share record"
+    if rule_labels in _DISCOVERABILITY:
+        return "Discoverability"
+    if rule_labels in _TRANSFER:
+        return "Transfer"
+    return "Context"
+
+
+def _outgoing_temp_rows(names, adapter):
+    """Files left in PhotoData/OutgoingTemp. A directory entry is not a file.
+
+    The zip time is not used. On the iPhone 12, iOS 18.4 image those copies
+    carried the empty DOS date, which is not a send time.
+    """
+    rows = []
+    for entry in sorted(set(names)):
+        if not entry or entry.endswith("/") or is_capture_alias(entry):
+            continue
+        ui = adapter.ui_path_from_physical(entry) if adapter is not None else None
+        shown = (ui or entry).replace("\\", "/")
+        if _OUTGOING_TEMP not in ("/" + shown.lstrip("/")).casefold():
+            continue
+        filename = shown.rstrip("/").rsplit("/", 1)[-1]
+        if not filename:
+            continue
+        path = (ui or shown).lstrip("/")
+        rows.append({
+            "source": "OutgoingTemp", "direction": "Outbound",
+            "evidence": "File left in PhotoData/OutgoingTemp",
+            "timestamp": None, "library_filename": filename,
+            "media_path": path, "source_path": path, "archive_entry": entry,
+            "message": (
+                f"File in PhotoData/OutgoingTemp: {filename}. "
+                "A copy left on disk while a send was prepared, not a record that it was delivered."
+            ),
+            "rule_labels": "Prepared send copy",
+        })
+    return rows
+
+
 def run(paths):
     try:
         assets = _assets(paths.get("photos_db"))
@@ -166,17 +236,20 @@ def run(paths):
         row.update(
             timestamp=timestamp if timestamp is not None and isfinite(timestamp) else None,
             message=(f"Imported into Photos via AirDrop: {item}" if inbound
-                     else f"AirDrop share recorded for {item}"),
+                     else _share_message(row.get("stream"), item)),
             rule_labels=row["evidence"],
         )
         if directory and filename:
             media = f"{media_root}/{directory}/{filename}"
             if adapter.resolve(media) in names:
                 row["media_path"] = media
+    rows.extend(_outgoing_temp_rows(names, adapter))
     if any(map(matches_unified_log, names)):
         for row in report_rows(paths, "airdrop"):
             row.update(source="Unified Log", evidence="AirDrop log event")
             rows.append(row)
+    for row in rows:
+        row["kind"] = _observation_kind(row.get("source"), row.get("rule_labels"))
     rows.sort(key=lambda row: (
         row["timestamp"] is None, row["timestamp"] if row["timestamp"] is not None else 0
     ))

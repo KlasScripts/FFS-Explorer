@@ -54,6 +54,14 @@ _INBOUND_PROPERTIES = re.compile(
 _UNKNOWN_PEER = {"", "<private>", "<redacted>", "<null>", "(null)", "<missing message data>"}
 
 
+def _starts_phrase(text, phrase):
+    """True when *phrase* begins *text* and the next character is not a letter or digit."""
+    if not text.startswith(phrase):
+        return False
+    rest = text[len(phrase):]
+    return not rest or not rest[0].isalnum()
+
+
 def airdrop_peer(process, subsystem, category, message):
     """Return explicitly named remote fields from one scoped transfer record."""
     if ((process or "").rsplit("/", 1)[-1] != "sharingd"
@@ -123,6 +131,22 @@ def summarize_airdrop(process, subsystem, category, message, labels):
             return "AirDrop logged that a transfer was declined", "Transfer declined"
         if text.startswith("[transfer: ") and "]: new incoming transfer " in text:
             return "Incoming AirDrop request recorded", "Incoming request"
+        # iPhone 12, iOS 18.4 (8 Dec 2026): these two lines distinguish a
+        # finished upload from an ask that sent nothing. The labels name the
+        # line. They are not the words accepted or declined, and END alone
+        # is not proof that nothing was sent.
+        visible = text.partition("\0")[0]
+        if _starts_phrase(visible, "finished sending upload"):
+            return "AirDrop logged that the upload finished", "Upload finished"
+        if _starts_phrase(visible, "send statemachine end"):
+            return "AirDrop send state machine ended", "Send ended"
+        # iPhone 12, iOS 18.4: "Ask open/move END - accepted" closed a prompt
+        # about where a received item goes. Each START was logged after that
+        # item's Photos import, and five ENDs came within 15 ms of each
+        # other, so it is not the decision to accept the transfer.
+        if _starts_phrase(visible, "ask open/move end"):
+            return ("AirDrop open/move prompt for a received item ended "
+                    "(as logged; not the transfer decision)", "Open/move prompt ended")
         for prefixes, summary, label in _PREFIX_EVENTS:
             if text.startswith(prefixes):
                 if text.startswith("transfer with id ") and " failed with reason " not in text:

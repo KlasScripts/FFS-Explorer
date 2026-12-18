@@ -91,7 +91,7 @@ import spreadsheet_import
 from hex_viewer import HexViewerMixin
 from media_viewer import MediaViewerMixin
 from keyword_search import KeywordSearchMixin, format_byte_size
-from bookmark_tree import BookmarkItem, BookmarkTree, BookmarkViewMixin
+from bookmark_tree import ALL_BOOKMARKS, BookmarkItem, BookmarkTree, BookmarkViewMixin
 from artifact_viewer import ArtifactViewerMixin
 from timeline_viewer import TimelineViewerMixin, TIMELINE_TAB_INDEX
 from sqlite_viewer import SqliteViewerMixin, _SQLITE_MAGIC
@@ -3149,9 +3149,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Keyword Search/Artifact Viewer (2/3) are untouched — the tree
         # is hidden on those tabs anyway (see the splitter-collapse logic
         # right below).
+        # A folder just opened (Timeline, Jump to, a bookmark file) is
+        # what the Media Browser shows. It does not switch to Selected
+        # Only and put the previous selection back on screen.
+        opened_folder = getattr(self, "_media_opened_folder", None)
         if index == 0:
             self._apply_selected_only(False)
-        elif index == 1 and self._selected_only_scope:
+        elif index == 1 and self._selected_only_scope and opened_folder is None:
             self._apply_selected_only(True)
         if index in (2, 3, TIMELINE_TAB_INDEX):
             # Save current tree width and collapse it for full-width tabs
@@ -3192,6 +3196,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # column puts them back.
         self._bm_file_browser_chrome(index != getattr(self, "_BOOKMARKS_TAB_INDEX", -1))
         if index == 1:
+            # The folder jump has been honoured: a later visit may use
+            # Selected Only again.
+            if getattr(self, "_media_opened_folder", None) is not None:
+                self._media_opened_folder = None
             # A bookmark view was just opened: show its media (or none),
             # never the folder that happened to be open before.
             if self._bm_take_media_tab():
@@ -4212,6 +4220,26 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self.on_folder_selected(index)
         QTimer.singleShot(0, lambda hpos=hpos: self.tree_view.horizontalScrollBar().setValue(hpos))
 
+    def _note_folder_for_media(self, folder_path):
+        """This folder was just opened. The Media Browser shows it next,
+        not the selection from the folder that was open before, and not
+        the Selected Only list that selection left behind."""
+        from media_viewer import media_carry_after_folder_jump
+        media, file_path, pending, context = media_carry_after_folder_jump(
+            folder_path,
+            getattr(self, "_selected_media_path", None),
+            getattr(self, "_selected_file_path", None),
+            getattr(self, "_pending_media_selection", None),
+            getattr(self, "_media_context", None),
+        )
+        self._selected_media_path = media
+        self._selected_file_path = file_path
+        self._pending_media_selection = pending
+        self._media_context = context
+        self._media_showing_embedded = False
+        self._media_showing_user_only = False
+        self._media_opened_folder = folder_path if folder_path is not None else ""
+
     def on_folder_selected(self, index):
         item = self.tree_model.itemFromIndex(index)
         if not item: return
@@ -4240,6 +4268,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._maybe_decode_leveldb_on_navigate(folder_path)
 
         self._view_path = folder_path
+        self._note_folder_for_media(folder_path)
         self._update_nested_time_note()
         # A view's folders are its Selected Only tree; a folder of the full
         # filesystem is outside it, so the view is left, and says so
@@ -4273,6 +4302,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._refresh_folder_view()
             if self.center_tabs.currentIndex() == 1:
                 self._load_media_from_file_model()
+                self._media_opened_folder = None
 
         # Offer to process Photos.sqlite the first time a Media folder is opened
         QTimer.singleShot(
@@ -8030,6 +8060,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # so it leaves the Embedded Media / User Media views.
         if self.center_tabs.currentIndex() == 1:
             self._media_showing_embedded = self._media_showing_user_only = False
+            self._media_opened_folder = None
             if self._file_browser_settling():
                 self._media_show_waiting()
             else:
@@ -8558,6 +8589,13 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         # Views dropdown now (_refresh_view_counts); a panel refresh is when
         # they can change (case open, a bookmark, "Not Relevant").
         self._refresh_view_counts()
+        # All bookmarks is the parent of every group. A click lists every
+        # bookmark; the groups stay visible underneath it.
+        all_item = BookmarkItem("All bookmarks")
+        all_item.setData(Qt.ItemDataRole.UserRole, ALL_BOOKMARKS)
+        all_item.setToolTip("Every bookmark, in every group.")
+        self._bookmark_list.addItem(all_item)
+        total = 0
         for g in groups:
             item = BookmarkItem(f"{g['name']}  ({g['count']:,})")
             item.setData(Qt.ItemDataRole.UserRole, g['id'])
@@ -8571,8 +8609,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             item.setIcon(QIcon(self._bookmark_color_swatch(g.get('color'))))
             if g.get('description'):
                 item.setToolTip(g['description'])
-            self._bookmark_list.addItem(item)
-            self._bm_add_children(item, g, record_counts or {})
+            all_item.addChild(item)
+            total += self._bm_add_children(item, g, record_counts or {})
+        all_item.setText(f"All bookmarks  ({total:,})")
+        all_item.setExpanded(True)
+        self._bm_bookmark_total = total
         # Fix the list height to exactly fit its rows (up to a cap), then
         # scroll.
         self._bookmark_list.fit_height()        # grows as branches open (BookmarkTree)
@@ -8669,6 +8710,12 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         if isinstance(group_id, tuple):          # a branch: Searches / Artifacts / a report / Files
             self._bm_clicked(group_id)
             return
+        if group_id == ALL_BOOKMARKS:
+            # The parent of the groups: every bookmark, and the groups
+            # themselves stay open under it.
+            item.setExpanded(True)
+            self._bm_show_all()
+            return
         if group_id == _SELECTED_FILES_SENTINEL:
             # Just show the aggregate — it's already whatever's ticked,
             # so there's nothing to replace/warn about (unlike clicking
@@ -8701,10 +8748,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         menu.addAction(new_act)
         if item is not None:
             group_id = item.data(Qt.ItemDataRole.UserRole)
-            # Neither synthetic row ("Selected Files", "User Media")
+            # Neither synthetic row ("Selected Files", "All bookmarks")
             # has a color/deletion concept of its own — only real,
             # saved groups get these.
-            if group_id != _SELECTED_FILES_SENTINEL:
+            if isinstance(group_id, int):
                 menu.addSeparator()
                 tab_act = QAction("Show all bookmarks", self)
                 tab_act.triggered.connect(partial(self._bm_show_summary, group_id))

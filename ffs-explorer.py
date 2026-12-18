@@ -6419,6 +6419,10 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             self._set_case_lock(False)
             if getattr(self, '_system_notice_pending', False):
                 self._show_system_check_dialog()
+        # Which parsers this case has, worked out now on a worker thread and
+        # saved in casecache.db, so Run Artifact Parsers opens at once (on a
+        # reopen the saved list is read, a few ms)
+        self._art_find_runner_parsers(show=False)
 
     def _start_header_tier_count(self, with_tier3: bool | None = None):
         """Count each header-scan tier's files once per case, on the

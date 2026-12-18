@@ -1573,6 +1573,66 @@ def parsers_for_case(platform, zip_names, adapter, guid_to_bundle):
     return available, load_errors
 
 
+# The list parsers_for_case gives, kept in casecache.db (blobs) so the Run
+# Artifact Parsers dialog opens at once, also on a reopened case: worked out
+# in the background when the case has opened (_art_find_runner_parsers).
+_RUNNER_LIST_KEY = 'artifact_runner_parsers'
+_RUNNER_LIST_VERSION = 1
+
+
+def runner_list_ident(platform, zip_names, adapter, guid_to_bundle):
+    """What the saved list depends on: the archive's file list (the file
+    table, named per parse, and its counts), the adapter's layout, the GUID
+    map and every script of the platform (name, size, time). None when the
+    file list is not a file table: then nothing is saved."""
+    table = getattr(zip_names, 'table', None)
+    if table is None or not getattr(table, 'path', None):
+        return None
+    import hashlib
+    from artifact_runner import _scripts_signature
+    return hashlib.sha1(repr((
+        _RUNNER_LIST_VERSION, platform, os.path.basename(table.path),
+        table.n_files, len(zip_names),
+        getattr(adapter, 'format', None), getattr(adapter, 'user_prefix', None),
+        getattr(adapter, 'sys_prefix', None), getattr(adapter, 'old_layout', None),
+        sorted(repr(kv) for kv in (guid_to_bundle or {}).items()),
+        _scripts_signature(platform))).encode()).hexdigest()
+
+
+def parsers_for_case_saved(case_dir, platform, zip_names, adapter, guid_to_bundle):
+    """parsers_for_case, from the list saved for this case when it still
+    matches (runner_list_ident), else worked out and saved. Qt-free, for a
+    worker thread."""
+    import json
+    from artifact_runner import load_artifacts
+    from db_utils import _open_cache_db, load_blob, save_blob
+    ident = runner_list_ident(platform, zip_names, adapter, guid_to_bundle) if case_dir else None
+    if ident is not None:
+        try:
+            with closing(_open_cache_db(case_dir)) as db:
+                raw = load_blob(db, _RUNNER_LIST_KEY, ident)
+        except Exception:
+            raw = None
+        if raw is not None:
+            try:
+                names = set(json.loads(raw))
+                all_artifacts, load_errors = load_artifacts(platform)
+                available = [(sn, m) for sn, m in all_artifacts if sn in names]
+                if len(available) == len(names):
+                    return available, load_errors
+            except Exception:
+                pass
+    matched = parsers_for_case(platform, zip_names, adapter, guid_to_bundle)
+    if ident is not None:
+        try:
+            with closing(_open_cache_db(case_dir)) as db:
+                save_blob(db, _RUNNER_LIST_KEY, ident,
+                          json.dumps([sn for sn, _m in matched[0]]).encode())
+        except Exception:
+            pass
+    return matched
+
+
 class ArtifactRunnerDialog(QDialog):
     parsers_completed = Signal()
 
@@ -5157,10 +5217,18 @@ class ArtifactViewerMixin:
                                     "A case folder is required to store results.\n"
                                     "Use File → Process Case… to set one first.")
             return
-        # Which parsers this archive has is worked out off the window (it
-        # tests every parser against every archive name: 3.9 s on IOS17)
-        # and kept for the case: the archive's names and the scripts are
-        # the key, so a new nested archive or an edited script recomputes.
+        self._art_find_runner_parsers(show=True)
+
+    def _art_find_runner_parsers(self, show: bool) -> None:
+        """Which parsers this archive has, off the window: from the list
+        saved in casecache.db (parsers_for_case_saved), else worked out
+        (it tests every parser against every archive name: 3.9 s on IOS17)
+        and saved. Kept for the session too. Called when the case has
+        opened (show=False), so the dialog opens at once, and by the menu
+        (show=True); a menu click while it is on its way shows the dialog
+        when it arrives."""
+        if not self.zip_path or not self._case_dir:
+            return
         from artifact_runner import _scripts_signature
         is_android = self._is_android_archive()
         platform = 'android' if is_android else 'ios'
@@ -5169,28 +5237,38 @@ class ArtifactViewerMixin:
                len(guid_map or ()), _scripts_signature(platform))
         kept = getattr(self, '_art_runner_matched', None)
         if kept is not None and kept[0] == key:
-            self._show_artifact_runner(is_android, kept[1])
+            if show:
+                self._show_artifact_runner(is_android, kept[1])
             return
+        if show:
+            self._art_runner_wanted = key     # this case's list only
         if getattr(self, '_art_runner_pending', None) == key:
+            if show:
+                self.status_bar.showMessage("Finding the reports this case has…")
             return                                  # already on its way
         self._art_runner_pending = key
-        self.status_bar.showMessage("Finding the reports this case has…")
+        if show:
+            self.status_bar.showMessage("Finding the reports this case has…")
         adapter, case_dir = self._adapter, self._case_dir
 
         def done(matched):
             self._art_runner_pending = None
             self._art_runner_matched = (key, matched)
-            self.status_bar.clearMessage()
-            self._show_artifact_runner(is_android, matched)
+            if getattr(self, '_art_runner_wanted', None) == key:
+                self._art_runner_wanted = None
+                self.status_bar.clearMessage()
+                self._show_artifact_runner(is_android, matched)
 
         def failed(exc):
             self._art_runner_pending = None
-            self.status_bar.clearMessage()
-            QMessageBox.warning(self, "Run Artifact Parsers",
-                                f"Could not work out which reports this case has:\n{exc}")
+            if getattr(self, '_art_runner_wanted', None) == key:
+                self._art_runner_wanted = None
+                self.status_bar.clearMessage()
+                QMessageBox.warning(self, "Run Artifact Parsers",
+                                    f"Could not work out which reports this case has:\n{exc}")
 
-        off_window.run('artifact runner parsers', parsers_for_case,
-                       platform, zip_names, adapter, guid_map,
+        off_window.run('artifact runner parsers', parsers_for_case_saved,
+                       case_dir, platform, zip_names, adapter, guid_map,
                        done=done, failed=failed,
                        still_valid=lambda: self._case_dir == case_dir)
 

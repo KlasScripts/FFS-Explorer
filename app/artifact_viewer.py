@@ -837,6 +837,7 @@ class ArtifactFilterWorker(QThread):
 
 # ── Tree node role sentinels ──────────────────────────────────────────────────
 _ART_GROUP  = "__art_group__:"   # app-name node — clicking it shows the Report
+_ART_APP_ONLY = "__art_app__:"   # an app node with no overview report: a click opens it out only
 _ART_APP_GROUP = "__art_app_group__:"  # multi-report app parent (see app_group_label
                                         # below) — clicking it shows one designated
                                         # member report (the suffix names which script)
@@ -940,11 +941,18 @@ def deleted_tree_item(members) -> QStandardItem:
     return it
 
 
-def tree_label(label: str, app: str | None) -> str:
+def tree_label(label: str, app: str | None, plain_prefix: bool = False) -> str:
     """A report's name under its app node, without the app's own name in
-    front: "Photos — Biome Activity" under Photos is "Biome Activity"."""
-    if app and label.startswith(app + ' — ') and len(label) > len(app) + 3:
-        return label[len(app) + 3:]
+    front: "Photos — Biome Activity" under Photos is "Biome Activity";
+    with *plain_prefix* (every report of the app is named "Chrome ...")
+    "Chrome Web History" under Chrome is "Web History". Kept whole when
+    what is left would not be a name ("Google Messages (SMS/MMS/RCS)")."""
+    if not app:
+        return label
+    for lead in (app + ' — ',) + ((app + ' ',) if plain_prefix else ()):
+        rest = label[len(lead):]
+        if label.startswith(lead) and rest[:1].isalnum():
+            return rest
     return label
 
 
@@ -2435,16 +2443,20 @@ class ArtifactViewerMixin:
         # no table (it ran and found no live rows).
         deleted_of_main: dict = {}
         for sn in completed:
-            main = getattr(modules.get(sn), 'deleted_of', None)
+            # deleted_of, or "under" in the category store: a report of its
+            # own that lists deleted items of another (Google Messages'
+            # deleted conversations, from the audit tables)
+            main = (getattr(modules.get(sn), 'deleted_of', None)
+                    or artifact_categories.tree_parent(platform, sn))
             if main and main in completed:
                 deleted_of_main.setdefault(main, []).append(sn)
         in_tree = [sn for sn in completed
                    if not any(sn in v for v in deleted_of_main.values())]
 
-        def _build_report_item(script_name, with_icon=True, app=None):
+        def _build_report_item(script_name, with_icon=True, app=None, plain_prefix=False):
             mod   = modules.get(script_name)
             label = getattr(mod, 'name', script_name) if mod else script_name
-            label = tree_label(label, app)
+            label = tree_label(label, app, plain_prefix)
             decl = getattr(mod, 'chat_groups', None) if mod else None
             # From the index saved with the report (report_extras), never
             # the summary itself: building it here froze case open 17 s
@@ -2488,13 +2500,27 @@ class ArtifactViewerMixin:
             cat_item.setFont(bold)
             for app, members in apps:
                 if app:
-                    overview = members[0][0]    # arrange() puts the overview first
-                    app_item = _item(f"{app} ({len(members)})", _ART_APP_GROUP + overview)
+                    # arrange() puts the overview first. Clicking the app
+                    # opens a report only when one is named its overview
+                    # (Chrome Web History, Photos Metadata); otherwise it
+                    # only opens out (Google Files: no report is the app).
+                    overview = members[0][0]
+                    if artifact_categories.is_overview(platform, *members[0]):
+                        role = _ART_APP_GROUP + overview
+                    else:
+                        role = _ART_APP_ONLY + app
+                    app_item = _item(f"{app} ({len(members)})", role)
                     app_item.setFont(bold)
                     # the app's icon on the app, not on each of its reports
-                    self._art_icon_roles[_ART_APP_GROUP + overview] = modules.get(overview)
+                    self._art_icon_roles[role] = modules.get(overview)
+                    # "Chrome Web History" under Chrome is "Web History" when
+                    # every report of the app is named "Chrome ..."
+                    names = [getattr(m, 'name', sn) or sn for sn, m in members]
+                    plain = (len(names) > 1 and all(n.startswith(app + ' ') for n in names)
+                             and not any(n.startswith(app + ' — ') for n in names))
                     for script_name, _m in members:
-                        app_item.appendRow(_build_report_item(script_name, with_icon=False, app=app))
+                        app_item.appendRow(_build_report_item(
+                            script_name, with_icon=False, app=app, plain_prefix=plain))
                     cat_item.appendRow(app_item)
                 else:
                     cat_item.appendRow(_build_report_item(members[0][0]))

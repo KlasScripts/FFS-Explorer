@@ -65,6 +65,14 @@ def classify(platform: str, script_name: str, mod=None) -> tuple:
     return cat, app
 
 
+def tree_parent(platform: str, script_name: str):
+    """The report this one is listed under in the Artifact Viewer tree
+    ("under" on its entry in the store), or None. For a report of its own
+    that lists deleted items of another; a deleted_tables report needs
+    none (deleted_of)."""
+    return ((_load().get(platform) or {}).get(script_name) or {}).get("under")
+
+
 def is_overview(platform: str, script_name: str, mod=None) -> bool:
     """True for the report an app node opens: the module's own
     is_group_overview, or "group_overview" on its entry in the store (for

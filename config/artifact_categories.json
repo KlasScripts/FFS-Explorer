@@ -135,7 +135,8 @@
     },
     "google_messages_deleted_conversations": {
       "category": "Chats & Messaging",
-      "app": "Google Messages"
+      "app": "Google Messages",
+      "under": "google_messages"
     },
     "groupme": {
       "category": "Chats & Messaging",

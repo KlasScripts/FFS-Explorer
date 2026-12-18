@@ -24,6 +24,11 @@ def test_short_names():
     assert av.tree_label("Photos — Biome Activity", "Photos") == "Biome Activity"
     assert av.tree_label("Photos Metadata", "Photos") == "Photos Metadata"
     assert av.tree_label("Photos — Biome Activity", None) == "Photos — Biome Activity"
+    assert av.tree_label("Chrome Web History", "Chrome", plain_prefix=True) == "Web History"
+    assert av.tree_label("Chrome Web History", "Chrome") == "Chrome Web History"
+    assert (av.tree_label("Google Messages (SMS/MMS/RCS)", "Google Messages", plain_prefix=True)
+            == "Google Messages (SMS/MMS/RCS)")
+    assert artifact_categories.tree_parent("android", "google_messages_deleted_conversations") == "google_messages"
 
 
 def test_one_deleted_report_is_the_item_itself():

@@ -65,6 +65,16 @@ def classify(platform: str, script_name: str, mod=None) -> tuple:
     return cat, app
 
 
+def tree_name(platform: str, script_name: str, mod=None) -> str:
+    """A report's short name in the Artifact Viewer tree ("label" on its
+    entry in the store, e.g. "Safari History"), else its own name. Only
+    the tree: the report keeps its full name in its title, the Timeline
+    and exports. A name that starts with its app's name loses it when
+    the report sits under that app (artifact_viewer.tree_label)."""
+    label = ((_load().get(platform) or {}).get(script_name) or {}).get("label")
+    return label or getattr(mod, 'name', None) or script_name
+
+
 def tree_parent(platform: str, script_name: str):
     """The report this one is listed under in the Artifact Viewer tree
     ("under" on its entry in the store), or None. For a report of its own

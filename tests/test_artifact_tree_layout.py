@@ -179,3 +179,11 @@ def test_clicking_a_report_opens_it_out_with_its_deleted_folder():
     assert view.isExpanded(report.index())
     assert view.isExpanded(report.child(1).index())        # Deleted & changed
     assert not view.isExpanded(report.child(0).index())    # Chat Groups left shut
+
+
+def test_short_tree_names_keep_the_browser_unless_under_it():
+    assert artifact_categories.tree_name("ios", "safari_history") == "Safari History"
+    assert av.tree_label("Safari History", "Safari", plain_prefix=True) == "History"
+    assert artifact_categories.tree_name("android", "settings_secure") == "Secure Settings"
+    plain = types.SimpleNamespace(name="Device Info")
+    assert artifact_categories.tree_name("ios", "device_info", plain) == "Device Info"

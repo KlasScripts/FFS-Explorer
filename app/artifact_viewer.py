@@ -2455,7 +2455,7 @@ class ArtifactViewerMixin:
 
         def _build_report_item(script_name, with_icon=True, app=None, plain_prefix=False):
             mod   = modules.get(script_name)
-            label = getattr(mod, 'name', script_name) if mod else script_name
+            label = artifact_categories.tree_name(platform, script_name, mod)
             label = tree_label(label, app, plain_prefix)
             decl = getattr(mod, 'chat_groups', None) if mod else None
             # From the index saved with the report (report_extras), never
@@ -2515,7 +2515,7 @@ class ArtifactViewerMixin:
                     self._art_icon_roles[role] = modules.get(overview)
                     # "Chrome Web History" under Chrome is "Web History" when
                     # every report of the app is named "Chrome ..."
-                    names = [getattr(m, 'name', sn) or sn for sn, m in members]
+                    names = [artifact_categories.tree_name(platform, sn, m) for sn, m in members]
                     plain = (len(names) > 1 and all(n.startswith(app + ' ') for n in names)
                              and not any(n.startswith(app + ' — ') for n in names))
                     for script_name, _m in members:

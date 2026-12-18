@@ -10,7 +10,8 @@
   ],
   "android": {
     "app_report": {
-      "category": "Device & App Info"
+      "category": "Device & App Info",
+      "label": "Apps"
     },
     "burner": {
       "category": "Chats & Messaging",
@@ -34,11 +35,13 @@
     },
     "chrome_cache_media": {
       "category": "Browsers",
-      "app": "Chrome"
+      "app": "Chrome",
+      "label": "Chrome Cache Media"
     },
     "chrome_cache_pages": {
       "category": "Browsers",
-      "app": "Chrome"
+      "app": "Chrome",
+      "label": "Chrome Cache Pages"
     },
     "chrome_cookies": {
       "category": "Browsers",
@@ -54,7 +57,8 @@
     },
     "chrome_indexeddb_origins": {
       "category": "Browsers",
-      "app": "Chrome"
+      "app": "Chrome",
+      "label": "Chrome IndexedDB"
     },
     "chrome_local_storage": {
       "category": "Browsers",
@@ -66,7 +70,8 @@
     },
     "chrome_network_action_predictor": {
       "category": "Browsers",
-      "app": "Chrome"
+      "app": "Chrome",
+      "label": "Chrome Typed URLs"
     },
     "chrome_offline_pages": {
       "category": "Browsers",
@@ -94,14 +99,16 @@
     },
     "chrome_web_history": {
       "category": "Browsers",
-      "app": "Chrome"
+      "app": "Chrome",
+      "label": "Chrome History"
     },
     "device_info": {
       "category": "Device & App Info"
     },
     "files_by_google_likely_viewer": {
       "category": "Media & Files",
-      "app": "Google Files"
+      "app": "Google Files",
+      "label": "Full-screen Views (likely)"
     },
     "files_by_google_opens": {
       "category": "Media & Files",
@@ -113,11 +120,13 @@
     },
     "files_by_google_sessions": {
       "category": "Media & Files",
-      "app": "Google Files"
+      "app": "Google Files",
+      "label": "Sessions"
     },
     "files_by_google_thumbs": {
       "category": "Media & Files",
-      "app": "Google Files"
+      "app": "Google Files",
+      "label": "Thumbnails"
     },
     "files_by_google_viewer_thumbs": {
       "category": "Media & Files",
@@ -127,11 +136,13 @@
       "category": "Usage & Activity"
     },
     "google_digital_wellbeing": {
-      "category": "Usage & Activity"
+      "category": "Usage & Activity",
+      "label": "Digital Wellbeing"
     },
     "google_messages": {
       "category": "Chats & Messaging",
-      "app": "Google Messages"
+      "app": "Google Messages",
+      "label": "Google Messages"
     },
     "google_messages_deleted_conversations": {
       "category": "Chats & Messaging",
@@ -144,7 +155,8 @@
     },
     "line": {
       "category": "Chats & Messaging",
-      "app": "LINE"
+      "app": "LINE",
+      "label": "LINE"
     },
     "line_fts": {
       "category": "Chats & Messaging",
@@ -166,22 +178,27 @@
       "app": "Android System"
     },
     "people_recent_notifications": {
-      "category": "Notifications"
+      "category": "Notifications",
+      "label": "Message Notifications (experimental)"
     },
     "samsung_digital_wellbeing": {
       "category": "Usage & Activity",
-      "app": "Samsung Digital Wellbeing"
+      "app": "Samsung Digital Wellbeing",
+      "label": "Samsung Digital Wellbeing Usage"
     },
     "samsung_digital_wellbeing_log": {
       "category": "Usage & Activity",
-      "app": "Samsung Digital Wellbeing"
+      "app": "Samsung Digital Wellbeing",
+      "label": "Samsung Digital Wellbeing Log"
     },
     "settings_secure": {
       "category": "Device & App Info",
-      "app": "Android System"
+      "app": "Android System",
+      "label": "Secure Settings"
     },
     "timezone_report": {
-      "category": "Device & App Info"
+      "category": "Device & App Info",
+      "label": "Time Zone"
     },
     "usagestats": {
       "category": "Usage & Activity"
@@ -232,14 +249,52 @@
     }
   },
   "ios": {
+    "biome_app_focus": {
+      "label": "App Focus"
+    },
+    "intent_images": {
+      "label": "Intent Images"
+    },
+    "safari_cache_media": {
+      "label": "Safari Cache Media"
+    },
+    "safari_cache_pages": {
+      "label": "Safari Cache Pages"
+    },
+    "safari_cache_records": {
+      "label": "Safari Cache Records"
+    },
+    "safari_history": {
+      "label": "Safari History"
+    },
+    "safari_page_activity": {
+      "label": "Safari Page Activity"
+    },
+    "safari_recent_searches": {
+      "label": "Safari Recent Searches"
+    },
+    "safari_search": {
+      "label": "Safari Searches"
+    },
+    "unified_log_app_launches": {
+      "label": "App Launches"
+    },
+    "unified_log_important": {
+      "label": "Unified Log"
+    },
+    "unified_log_link_opens": {
+      "label": "Link Opens"
+    },
     "app_report": {
-      "category": "Device & App Info"
+      "category": "Device & App Info",
+      "label": "Apps"
     },
     "device_info": {
       "category": "Device & App Info"
     },
     "instagram": {
-      "category": "Chats & Messaging"
+      "category": "Chats & Messaging",
+      "label": "Instagram"
     },
     "photos_metadata": {
       "category": "Media & Files",
@@ -248,17 +303,21 @@
     },
     "sms_messages": {
       "category": "Chats & Messaging",
-      "app": "Messages"
+      "app": "Messages",
+      "label": "SMS & iMessage"
     },
     "timezone_report": {
-      "category": "Device & App Info"
+      "category": "Device & App Info",
+      "label": "Time Zone"
     },
     "whatsapp": {
       "category": "Chats & Messaging",
-      "app": "WhatsApp"
+      "app": "WhatsApp",
+      "label": "WhatsApp"
     },
     "wifi_known_networks": {
-      "category": "Device & App Info"
+      "category": "Device & App Info",
+      "label": "Wi-Fi Networks"
     },
     "line_deleted_messages": {
       "category": "Chats & Messaging",
@@ -266,10 +325,12 @@
     },
     "line": {
       "category": "Chats & Messaging",
-      "app_group_label": "LINE"
+      "app_group_label": "LINE",
+      "label": "LINE"
     },
     "life360_messages": {
-      "category": "Chats & Messaging"
+      "category": "Chats & Messaging",
+      "label": "Life360"
     },
     "whatsapp_deleted": {
       "category": "Chats & Messaging",

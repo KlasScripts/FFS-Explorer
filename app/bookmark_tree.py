@@ -962,3 +962,13 @@ class BookmarkViewMixin:
         if self._bm_summary_key:
             self._bm_show_summary(*self._bm_summary_key)
         self._refresh_bookmark_panel()
+
+
+# Moved from ffs-explorer.py (2026-12-19, step 2e), imported back there.
+_BM_GROUP_PREFIX   = "__bm_group_"
+# UserRole data for the synthetic "Selected Files" bookmark-panel entry
+# (added 2026-10-01) — a LIVE mirror of the current tick-based
+# selection, never a real row in bookmark_groups; distinguishes it from
+# a real group's own integer id in _on_bookmark_item_clicked/
+# _show_bookmark_panel_menu.
+_SELECTED_FILES_SENTINEL = "__selected_files__"

@@ -155,3 +155,137 @@ def partial_folders_of(checked_folders, files: FileSelection, top_scope_paths) -
     for folder in files.parents:
         walk_from(folder)
     return partial
+
+
+def _selected_only_plan(scope, folder_map, container_paths, media_only_paths):
+    """(top scope paths, chain, full_expand, past_landmark) for the "Selected
+    Only" branch, off the window (FastZipBrowser._rebuild_selected_only_
+    children): *chain* maps each synthetic ancestor to its chain children in
+    order; *full_expand* holds the scope folders that get a real lazy
+    placeholder (they have subfolders); *past_landmark* every path at or
+    below an app-id or media-folder landmark (left collapsed)."""
+    chain: dict = {}
+    full_expand: set = set()
+    past_landmark: set = set()
+    seen_paths: set = {''}
+    top = _top_scope_paths(scope)
+    if top == ['']:
+        return top, chain, full_expand, past_landmark
+    has_children = getattr(folder_map, 'has_children', None) or (
+        lambda p: bool(folder_map.get(p)))
+    for scope_path in sorted(top, key=lambda p: p.count('/')):
+        parts = [p for p in scope_path.split('/') if p]
+        cur_path = ''
+        skip_rest = False
+        for part in parts:
+            parent_path = cur_path
+            cur_path = f"{cur_path}/{part}" if cur_path else part
+            if parent_path in full_expand:
+                # An ancestor already has a real placeholder — this and
+                # everything below it is reachable by ordinary expansion.
+                skip_rest = True
+                break
+            if cur_path not in seen_paths:
+                seen_paths.add(cur_path)
+                chain.setdefault(parent_path, []).append(cur_path)
+            if (parent_path in past_landmark
+                    or cur_path in media_only_paths
+                    or parent_path in container_paths):
+                past_landmark.add(cur_path)
+        if not skip_rest and has_children(scope_path):
+            full_expand.add(scope_path)
+    return top, chain, full_expand, past_landmark
+
+
+def _top_scope_paths(scope) -> list:
+    """The paths of *scope* with no other scope path above them. The
+    "Selected Only" tree rebuild (_rebuild_selected_only_children) skips
+    every path under one it has already expanded, so these give the same
+    tree; ticking a folder puts every folder under it in the scope too,
+    and sorting and splitting all 475,533 of them for the root took
+    1.5-1.9 s of frozen window (2026-11-21). Each folder above a path is
+    looked at once (memo)."""
+    if '' in scope:
+        return ['']
+    covered: dict = {}
+
+    def is_covered(p):
+        stack = []
+        while True:
+            parent = p.rsplit('/', 1)[0] if '/' in p else ''
+            if parent in covered:
+                ans = covered[parent] or parent in scope
+                break
+            if parent in scope:
+                ans = True
+                break
+            if parent == '':
+                ans = False
+                break
+            stack.append(parent)
+            p = parent
+        # every folder walked through has the same answer for what is under it
+        for q in stack:
+            covered[q] = ans
+        return ans
+    return [p for p in scope if not is_covered(p)]
+
+
+def _count_selected_files(checked_folders, checked_files, folder_map: dict,
+                          is_folder) -> int:
+    """How many distinct real files a tick selection resolves to: every
+    file at any depth under each ticked folder, plus each ticked file.
+    Reads folder_map only through .get() (no dict iteration). The work is
+    _count_selected_files_steps, run here to the end."""
+    steps = _count_selected_files_steps(checked_folders, checked_files, folder_map, is_folder)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as stop:
+            return stop.value
+
+
+def _count_selected_files_steps(checked_folders, checked_files, folder_map: dict,
+                                is_folder):
+    """Generator form of _count_selected_files, for _run_in_slices on the
+    window thread (FastZipBrowser._refresh_selected_files_panel_label):
+    yields every few thousand entries, returns the count. On a worker
+    thread the count competed with the window for Python's lock and
+    doubled every tick step's time: untick pauses 0.24 -> 0.48 s with
+    340,485 ticked folders (2026-11-29)."""
+    seen: set[str] = set()
+    work = 0
+    # Only folders with no ticked folder above them: every other ticked
+    # folder lies inside one of these, so its files are already found.
+    # Walking all of them counted each file once per ticked folder above
+    # it — a 16 s frozen window after ticking the root of IOS17
+    # (179,351 folders, 830,298 entries).
+    for folder in checked_folders:
+        p = folder
+        while p:
+            p = p.rsplit('/', 1)[0] if '/' in p else ''
+            if p in checked_folders:
+                break
+        else:
+            visited = {folder}
+            stack = [folder]
+            while stack:
+                kids = folder_map.get(stack.pop(), [])
+                for child in kids:
+                    if child in visited:
+                        continue
+                    visited.add(child)
+                    if is_folder(child):
+                        stack.append(child)
+                    else:
+                        seen.add(child)
+                work += len(kids) + 1
+                if work >= 2048:
+                    work = 0
+                    yield
+        work += 1
+        if work >= 2048:
+            work = 0
+            yield
+    seen.update(checked_files)
+    return len(seen)

@@ -224,6 +224,7 @@ Which table belongs where and why: `ASSUMPTIONS.md` §13.
 | `off_window.py` | The one way window code runs work that grows with the case (the rule: the window thread only does work bounded by what is on screen): `run(key, fn, *args, done=, failed=, still_valid=)` on a few long-lived worker threads, result on the window thread, newest run per key wins, `cancel(key)`; `warm_pools` (every pool thread started at app start: a thread started during a case open waits for Python's lock); chunked helpers for worker threads (`sorted_chunked`, `dedupe_chunked`, `set_chunked`, `merged_chunked`: never one call over a case-sized list, which holds Python's lock and freezes the window); `Pace` for a worker's progress signal (at most one per 0.1 s: Qt handles queued signals before its timers, so one per file kept the window busy for minutes in Process Case). A case-sized result goes to the window as `Signal(object)`, never `Signal(dict)` (copied through a Qt map), and is saved by the worker, not the window's done handler. Used by the Media Browser list (`media_viewer._media_list_compute`) and the File Browser's background sort. Tests: `tests/test_off_window.py`. |
 | `case_open.py` | `CaseOpenMixin` (inherited by `FastZipBrowser`): opening a case — `start_loading`, `on_metadata_ready`, building the tree, the case-meta load jobs (`_start_case_meta_load`), header-tier counts, the iOS System Check notice, Process Case on a new case (`_open_process_dialog_for_new_case`, `_after_case_ready`), the case lock and open timing (`_CaseLockOverlay`). Moved verbatim from `ffs-explorer.py` (step 2f). |
 | `bookmark_panel.py` | `BookmarkPanelMixin` (inherited by `FastZipBrowser`): the left-column bookmark panel and selection groups — the groups list and colours, New Group / Add to group / Show group (`_show_bookmark_group`), saving the current selection as a group, the Selected Files entry, the user-media counts shown there, the File Browser's bookmark tints. Moved verbatim from `ffs-explorer.py` (step 2e). The bookmark *tree* views and previews are `bookmark_tree.py`. |
+| `file_view.py` | `FileViewMixin` (inherited by `FastZipBrowser`): the File Browser's table — the model for the current folder or selection (`_set_file_model`, `_refresh_folder_view[_recursive]`, `_rebuild_file_view_from_checked`, `_new_lazy_model`, rows by `_build_entry_row`), columns and per-folder layouts, the text / date / type filters and filter+sort presets, file selection and double-click, the table's right-click menu (`show_table_context_menu`), and the "Jump to" menu. Moved verbatim from `ffs-explorer.py` (step 2i). |
 | `folder_tree.py` | `FolderTreeMixin` (inherited by `FastZipBrowser`): the folder tree — building it (`reload_tree_entirely`, children in batches and on expand), finding and inserting items, navigating to a path (`navigate_tree_to_path`), what a tree click shows (`_on_tree_current_changed`), the tree's right-click menu, background folder file counts, column and splitter fit. Moved verbatim from `ffs-explorer.py` (step 2h). |
 | `selection_ticks.py` | `SelectionTicksMixin` (inherited by `FastZipBrowser`): ticking in the tree and the File Browser (whole branches, full-folder collapse, exclusions under a ticked folder, `_set_branch_checked`, `on_tree_item_changed`), the folder tick state, the Selected Files count, the checkbox column, and the dual-root "Selected only" tree (`_selected_only_apply`, `_rebuild_selected_only_children`). Moved verbatim from `ffs-explorer.py` (step 2g); the selection itself is `selection_state.py`. |
 | `selection_state.py` | `FileSelection`: the files ticked on their own (`FastZipBrowser._checked_files`, a property that always holds one), keeping each folder's count of ticked files (`parents`) through every in-place change; `scope_of` (the "Selected Only" scope) and `partial_folders_of` (half ticks) work from those folders, not every file. Also the Selected Only plan and the ticked-file count (`_selected_only_plan`, `_top_scope_paths`, `_count_selected_files[_steps]`), imported back into `ffs-explorer.py` under the same names, and the tree's marker values (`_TREE_PLACEHOLDER`, `_BM_ROOT`, `_SELECTED_ROOT_MARKER`) and column minimum (`_TREE_COL_MIN`). Qt-free. Tests: `tests/test_selection_state.py`. |
@@ -242,7 +243,7 @@ Which table belongs where and why: `ASSUMPTIONS.md` §13.
 | `process_stage_workers.py` | Process Case's stage threads (`_StageThread` and one subclass per stage: header scan, nested archives, integrity, embedded media, media metadata, duplicates, LevelDB index, single-file scan), `_run_stage`, and the integrity check's sidecar-hash reading. |
 | `process_dialog.py` | `ProcessDialog`: the Process Case window; picks and runs the stages in order. |
 | `zip_metadata_worker.py` | `ZipMetadataWorker`: a case's first open and later loads (the archive parse in a child process, `_ffs_parse_child`; nested and embedded items planned into the tree, `_nested_inject_plan` / `_embedded_inject_plan`), `wait_for_parse_tail`. Tests patch the parse here, not on the main module. |
-| `file_table_model.py` | `FileTableModel`: the File Browser's table (rows, column tooltips, sorting) and the metadata column names (`_EXIF_HEADERS`, `_META_COL_HEADERS`). |
+| `file_table_model.py` | `FileTableModel`: the File Browser's table (rows, column tooltips, sorting) and the metadata column names (`_EXIF_HEADERS`, `_META_COL_HEADERS`), plus the extra columns' names and formatters (Linked Report, Inode, Link Count, Duplicate Count, MD5; `_APPLE_COCOA_EPOCH_OFFSET`), imported back into `ffs-explorer.py`. |
 | `lazy_selection_model.py` | `LazySelectionModel`: the Show Only Selected table, rows built when first shown; sliced sorting (`_run_in_slices`, `_sorted_in_slices`) and `FRAME_BUDGET_SECS`. |
 | `extractor_worker.py` | `ExtractorWorker`: exports files from the archive, with Windows-safe export paths (`_sanitize_export_rel`, `_fs_path`). |
 | `dialog_helpers.py` | Shared Qt dialog-construction helpers; no business logic. |
@@ -349,15 +350,17 @@ File order, top to bottom:
   skip-list / ignore-list windows (`media_list_dialogs.py`), the single-file
   embedded-media scan.
 - `FastZipBrowser`: the main window. Everything else is a method on it:
-  - `__init__`/column config, filtering;
+  - `__init__`, tab switching (`_on_center_tab_changed`);
   - `_load_file_preview`, which routes a selection to the right mixin tab;
-  - the file table, jump menu (the folder tree is `folder_tree.py`'s
-    `FolderTreeMixin`; the bookmark panel is
-    `bookmark_panel.py`'s `BookmarkPanelMixin`, ticking and "Selected only"
-    `selection_ticks.py`'s `SelectionTicksMixin`);
-  - case open (`start_loading` → `on_metadata_ready` →
-    `_start_case_meta_load`) is `case_open.py`'s `CaseOpenMixin`;
-  - lazy tree expansion, recents, `closeEvent` (worker stop/retire lives on
+  - the window's parts are mixins in `app/`: the file table and Jump to
+    menu (`file_view.py`, `FileViewMixin`), the folder tree
+    (`folder_tree.py`, `FolderTreeMixin`), ticking and "Selected only"
+    (`selection_ticks.py`, `SelectionTicksMixin`), the bookmark panel
+    (`bookmark_panel.py`, `BookmarkPanelMixin`), case open
+    (`start_loading` → `on_metadata_ready` → `_start_case_meta_load`:
+    `case_open.py`, `CaseOpenMixin`);
+  - what Process Case results do to the window (header types, nested and
+    embedded injection), recents, `closeEvent` (worker stop/retire lives on
     `WorkerLifecycleMixin` in `worker_lifecycle.py`).
 - Module level again: Qt message handler, `__main__`.
 

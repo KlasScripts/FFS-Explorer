@@ -761,3 +761,99 @@ class FileTableModel(QAbstractTableModel):
                 new.append(self.index(row, col) if row >= 0 else QModelIndex())
             self.changePersistentIndexList(old, new)
         self.layoutChanged.emit()
+
+
+# The File Browser's extra columns, moved from ffs-explorer.py (step 2i)
+# and imported back there under the same names.
+# File Browser <-> Artifact Report cross-reference — added 2026-10-12,
+# direct request: "i want to be able to link together the artifact
+# view and the file browser if a[n] messaging report ha[s] a[n]
+# attachment... you could filter for sms in that column and get all
+# the atacha[t]ment for sms." One column, conditionally shown the same
+# way as _EXIF_HEADERS/_PHOTO_HEADERS — see app/artifact_db.py's
+# build_attachment_links for where the underlying rows come from.
+_LINKED_REPORT_HEADER = 'Linked Report'
+
+
+def _format_attachment_links(links: list) -> str:
+    """[{script_name, row_id, label}, ...] -> one display string for the
+    "Linked Report" cell — grouped by *label* (a report's own display
+    name is the same for every link from it, by design — see
+    build_attachment_links) so a file referenced by several rows of
+    the SAME report (a group-MMS attachment shared across multiple
+    message rows is the common real case) shows one entry with a
+    count, e.g. "SMS Messages (×3)", rather than three near-duplicate
+    ones. A file referenced by two DIFFERENT reports (rarer, but not
+    assumed impossible) shows both, comma-joined."""
+    if not links:
+        return ''
+    counts: dict[str, int] = {}
+    for link in links:
+        counts[link['label']] = counts.get(link['label'], 0) + 1
+    parts = [f"{label} (×{n})" if n > 1 else label
+            for label, n in counts.items()]
+    return ', '.join(parts)
+
+# "Inode" column — added 2026-10-16, direct request after confirming (inode,
+# devID) reliably identifies same-file-different-path entries on GrayKey
+# archives (real bind-mount/hardlink aliases found and cross-checked against
+# CRC32+size with zero false positives). GrayKey-only: Cellebrite's zip_extras
+# format (Android) never carries inode, and Cellebrite's metadata.msgpack
+# format (iOS) carries inode but with no device qualifier — confirmed ~23%
+# of its same-inode groups are coincidental collisions between unrelated
+# files, so it is deliberately NOT shown there. Display-only, filterable by
+# the user — NOT used anywhere to drive automatic duplicate detection.
+_INODE_HEADER = 'Inode'
+
+
+def _format_inode(meta: dict) -> str:
+    """'<inode>:<devid>' for a GrayKey entry (devid disambiguates Android's
+    several mount filesystems); bare '<inode>' for Cellebrite iOS user-
+    partition entries, which have no devid key at all but were confirmed
+    (metadata2/metadata.msgpack, new-layout archives only) to carry inode
+    numbers that don't collide within that one partition. '' when absent."""
+    inode = meta.get('inode') or 0
+    if not inode:
+        return ''
+    if 'devid' in meta:
+        return f"{inode}:{meta.get('devid') or 0}"
+    return str(inode)
+
+# "Link Count" column — added 2026-10-16, direct request, same batch as
+# Accessed above. Named "Link Count" rather than plain "Links" to avoid
+# confusion with the existing "Linked Report" column (File Browser <->
+# Artifact Report cross-reference, an unrelated feature). Real (non-None)
+# only on Cellebrite's metadata.msgpack format (both old- and new-layout —
+# unlike Inode, a plain hardlink count isn't subject to the cross-
+# partition collision problem, so no old_layout gating needed here);
+# GrayKey never stores it (always None, confirmed in graykey.py's own
+# docstring). Gated on real sampled data (self._has_link_count_data, set
+# in on_metadata_ready), not a format check — "only want the column
+# present if the data is present."
+_LINK_COUNT_HEADER = 'Link Count'
+
+
+def _format_link_count(meta: dict) -> str:
+    links = meta.get('links')
+    return str(links) if links is not None else ''
+
+# "Duplicate Count" and "MD5" columns — added 2026-10-16, direct request,
+# surfacing app/duplicate_scan.py's size+CRC32+MD5 duplicate detection
+# (a new optional Process Case stage) in the File Browser. Unlike Inode/
+# Link Count/Accessed above, this isn't per-archive-format metadata — it's
+# a precomputed result dict (self._duplicate_files, keyed by ui_path,
+# loaded from casecache.db) that genuinely is empty until the examiner
+# runs the stage, so "only present if data present" here just means
+# `bool(self._duplicate_files)`, no sampling needed. A file absent from
+# that dict has no duplicate on record — both columns blank, not '0'/'1
+# group', since "not checked yet" and "checked, no duplicate found" are
+# not actually distinguishable from this dict alone (see its own
+# docstring) and blank reads honestly as "nothing to report" either way.
+_DUPLICATE_COUNT_HEADER = 'Duplicate Count'
+_MD5_HEADER = 'MD5'
+
+
+# Cocoa/Mac epoch (2001-01-01) -> Unix epoch, seconds. photos_metadata.py's
+# Taken/Added (timestamp_fields unit "cocoa_s") store the raw value in this
+# unit; _build_entry_row converts to Unix seconds before calling format_ts.
+_APPLE_COCOA_EPOCH_OFFSET = 978307200

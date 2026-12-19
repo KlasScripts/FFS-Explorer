@@ -1,18 +1,11 @@
 """Written local Biome Photos records and their current library state."""
 import logging
 import sqlite3
-import struct
 from contextlib import closing
-from datetime import timezone
-from functools import partial
-
-import blackboxprotobuf
-from google.protobuf.message import DecodeError
 
 from artifact_runner import open_db_readonly
-from ccl_segb.ccl_segb_common import EntryState
-from segb_records import read_biome_rows
-from segb_schemas import PHOTOS_TYPES, get_schema, local_biome_stream
+from segb_records import biome_report_rows
+from segb_schemas import PHOTOS_TYPES
 
 name = "Photos — Biome Activity"
 category = "Media & Files"
@@ -31,7 +24,7 @@ optional_files = {
 }
 core_fields = [
     "stream", "segb_timestamp", "asset_identifier", "type_label", "type_code", "subset",
-    "library_state", "filename", "moved_to_trash", "source_path", "offset",
+    "library_state", "filename", "moved_to_trash", "source_path",
 ]
 timestamp_fields = {"segb_timestamp": "s", "moved_to_trash": "cocoa_s"}
 # What each time means on the Timeline (2026-12-19).
@@ -52,8 +45,13 @@ link_fields = ["source_path"]
 # The asset's files (and picture) through Photos Metadata, by ZUUID (B-102).
 photo_uuid_fields = ["asset_identifier"]
 
+# The Biome recipe (segb_records.biome_report_rows) reads the three Photos
+# streams' written records with their built-in schemas; the type label and
+# the library state are worked out below.
+biome_stream = tuple(PHOTOS_TYPES)
+biome_columns = {"asset_identifier": "1", "_subset": "2", "type_code": "3"}
+
 _LOG = logging.getLogger(__name__)
-_RECORD_ERRORS = (DecodeError, ValueError, TypeError, KeyError, IndexError, struct.error)
 
 
 def _library(db_path):
@@ -73,66 +71,29 @@ def _library(db_path):
         }
 
 
-def _stream(path):
-    stream = local_biome_stream(path)
-    return stream if stream in PHOTOS_TYPES else None
-
-
-def matches_archive_entry(path):
-    return _stream(path) is not None
-
-
-def _text(value):
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value if isinstance(value, str) else None
-
-
-def _report_rows(records, version, path, stream, adapter, *, library):
-    schema = get_schema(stream)
-    for record in records:
-        if record.state != EntryState.Written:
-            continue
-        try:
-            fields, _ = blackboxprotobuf.decode_message(record.data, schema["typedef"])
-        except _RECORD_ERRORS as error:
-            _LOG.warning("Could not decode %s record at offset %s: %s", path, record.data_start_offset, error)
-            continue
-        identifier = _text(fields.get("1"))
-        code = fields.get("3")
-        code = code if isinstance(code, int) else None
-        filename, trashed, trashed_date = None, None, None
-        state = None
-        if identifier and library is not None:
-            asset = library.get(identifier.upper())
-            if asset is None:
-                state = "Not in Photos.sqlite"
-            else:
-                filename, trashed, trashed_date = asset
-                if trashed is not None:
-                    state = "Trashed" if trashed else "In library"
-        yield {
-            "stream": stream,
-            "segb_timestamp": record.timestamp1.replace(tzinfo=timezone.utc).timestamp(),
-            "asset_identifier": identifier,
-            "type_code": code,
-            "type_label": PHOTOS_TYPES[stream].get(code, "Unrecognized") if code is not None else None,
-            "subset": _text(fields.get("2")) if stream == "Photos.Share" else None,
-            "library_state": state,
-            "filename": filename,
-            "moved_to_trash": trashed_date,
-            "source_path": adapter.ui_path_from_physical(path),
-            "archive_entry": path,
-            "offset": record.data_start_offset,
-            "segb_version": version,
-        }
-
-
 def run(paths):
     try:
         library = _library(paths.get("photos_db"))
     except sqlite3.Error as error:
         _LOG.warning("Could not read Photos.sqlite for Biome correlation: %s", error)
         library = None
-    rows = read_biome_rows(paths, _stream, partial(_report_rows, library=library))
-    return sorted(rows, key=lambda row: row["segb_timestamp"], reverse=True)
+    rows = []
+    for row in biome_report_rows(paths, globals()):
+        stream, code, identifier = row["stream"], row["type_code"], row["asset_identifier"]
+        code = code if isinstance(code, int) else None
+        subset = row.pop("_subset")
+        filename = trashed = trashed_date = state = None
+        if identifier and library is not None:
+            asset = library.get(str(identifier).upper())
+            if asset is None:
+                state = "Not in Photos.sqlite"
+            else:
+                filename, trashed, trashed_date = asset
+                if trashed is not None:
+                    state = "Trashed" if trashed else "In library"
+        row.update(segb_timestamp=row.pop("record_time"), type_code=code,
+                   type_label=PHOTOS_TYPES[stream].get(code, "Unrecognized") if code is not None else None,
+                   subset=subset if stream == "Photos.Share" else None,
+                   library_state=state, filename=filename, moved_to_trash=trashed_date)
+        rows.append(row)
+    return rows

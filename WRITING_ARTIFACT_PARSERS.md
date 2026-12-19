@@ -62,11 +62,21 @@ declarations. The same declarations work for every kind of source:
 | Source | `run()` reads rows with (shared, in `app/`) | Record hex (`record_source`) | Example |
 | --- | --- | --- | --- |
 | SQLite | `open_db_readonly` + SQL | `file_key`, `table`, `rowid_fields` | [Safari History](artifacts/ios/safari_history.py) |
-| Biome / SEGB | `segb_records.read_biome_rows`, `segb_schemas.get_schema` | `ui_path_field` + the record's offset and length | [CarPlay](artifacts/ios/carplay.py) |
+| Biome / SEGB | **declarations only**: `biome_stream`, `biome_columns` (schema field paths, `7[key].2.3` for a `_DKEvent` metadata entry), optional `biome_labels`, `biome_where`, `biome_records`, `biome_segments`; no `run()` | nothing: every row carries `source_path`, `raw_offset`, `raw_length` | [App Focus](artifacts/ios/biome_app_focus.py), no code |
 | Plist | `plistlib` / `decode_plist_blob` | `ui_path_field` + `plist_key_field` (no offsets stored) | [Wi-Fi Known Networks](artifacts/ios/wifi_known_networks.py) |
 | XML / ABX | `xml_spans.parse_with_spans` | `ui_path_field` + `xml_spans.span_fields` | [Notification snooze](artifacts/android/notification_snooze.py) |
 | Protobuf file | `protobuf_fields.fields_at` | `ui_path_field` + the field's offset and length | [Notification History](artifacts/android/notification_history.py) |
 | Unified Log | `unified_log_case.report_rows` (the shared scan; rules in `native/unified_log/rules/`) | `unified_log_context` (the records around a row's time) | [App Launches](artifacts/ios/unified_log_app_launches.py), 25 lines |
+
+**Record hex by default.** Rows that carry `source_path` and `raw_offset`
+(every row a shared reader makes: `segb_records.STANDARD_COLUMNS`) get
+Record hex with no `record_source`; `raw_offset` / `raw_length` are hidden
+in every report. Declare `record_source` only for a source the default does
+not cover (a database row, a plist key). A report that needs more than the
+recipe gives (CarPlay maps several sources into one table, Safari Page
+Activity matches its rows to History.db) calls `biome_report_rows(paths,
+globals())` and works on the rows it returns; it never decodes Biome itself
+(`tests/test_biome_recipe.py`).
 
 For every source, the rest is the same declarations: `timestamp_fields`
 plus `timeline_fields` / `timeline_skip` for the Timeline, `link_fields` /

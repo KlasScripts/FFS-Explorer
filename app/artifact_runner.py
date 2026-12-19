@@ -1265,6 +1265,13 @@ def _load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple
                 mod.run = lambda paths, _m=mod: recovered_records_report(_m, paths)
                 if not hasattr(mod, 'record_source'):
                     mod.record_source = _recovered_records_record_source(mod)
+            if getattr(mod, 'biome_stream', None):
+                # the Biome recipe: the shared code reads the declared stream
+                import segb_records
+                if not hasattr(mod, 'run'):
+                    mod.run = lambda paths, _m=mod: segb_records.biome_report_rows(paths, _m)
+                if not hasattr(mod, 'matches_archive_entry'):
+                    mod.matches_archive_entry = segb_records.biome_matches(mod)
             modules.append((script_name, mod))
             import parser_versions
             parser_versions.check_version(platform, script_name, path)

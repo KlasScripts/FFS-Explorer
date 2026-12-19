@@ -48,6 +48,14 @@ DECLARATIONS = {
     # record location
     'record_source': "Where each row's bytes are, for Record hex (dict or list; see RECORD_SOURCE_KEYS).",
     'unified_log_context': "Rows offer 'Unified Log context' around their time.",
+    # the Biome recipe (segb_records.biome_report_rows: no run() needed)
+    'biome_stream': "Biome stream name(s) the report reads.",
+    'biome_columns': "{column: schema field path} the columns made from each record.",
+    'biome_labels': "{column: (source column, {value: label})} a readable column made from another.",
+    'biome_where': "{column: value} only records whose column has that value.",
+    'biome_records': "Record states read (default Written).",
+    'biome_segments': "Segments read: 'local' (default) and/or 'tombstone'.",
+    'biome_typedef': "A typedef to decode with instead of the built-in schema.",
     # messaging
     'chat_groups': "How rows group into chats (see CHAT_GROUPS_KEYS).",
     # deleted and changed records

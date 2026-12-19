@@ -4,18 +4,10 @@ observation, never joined. Field meanings follow iLEAPP's documented
 CarPlay artifacts (cited in the notes); a value whose meaning is not
 established is shown as stored and said so. See carplay.notes.md."""
 import datetime
-import io
 import plistlib
-import struct
-
-import blackboxprotobuf
-from google.protobuf.message import DecodeError
 
 from artifact_runner import log_note
-from ccl_segb.ccl_segb_common import EntryState
-from ccl_segb.ccl_segb import read_segb_stream
-from segb_records import read_biome_rows
-from segb_schemas import get_schema, local_biome_stream
+from segb_records import biome_report_rows
 
 name = "CarPlay"
 category = "Device & App Info"
@@ -60,9 +52,7 @@ record_source = [
                       "com.apple.internal.carkitd.plist", "com.apple.CarPlayApp.plist"]},
 ]
 
-_STREAM = "_DKEvent.Carplay.IsConnected"
 _COCOA = datetime.datetime(2001, 1, 1, tzinfo=datetime.timezone.utc).timestamp()
-_ERRORS = (DecodeError, ValueError, TypeError, KeyError, IndexError, struct.error)
 # file name endings (after the user folder) -> source label
 _PLISTS = {
     "mobile/Library/Preferences/com.apple.carplay.plist": "com.apple.carplay.plist",
@@ -99,57 +89,23 @@ def _row(**kw):
     return base
 
 
-# ── Biome _DKEvent.Carplay.IsConnected ───────────────────────────────────
-
-def _stream(path):
-    return _STREAM if local_biome_stream(path) == _STREAM else None
-
-
-def _sessions(records, _version, entry, _kind, adapter):
-    """Written records only (a deleted or partial record is not decoded).
-    Fields as iLEAPP's Biome - Carplay names them from CoreDuet's _DKPREvent:
-    2 startDate, 3 endDate, 8 creationDate (Cocoa seconds), 4.4 the value's
-    integerValue (Is Connected, as stored)."""
-    typedef = get_schema(_STREAM)["typedef"]
-    ui = adapter.ui_path_from_physical(entry)
-    for record in records:
-        if record.state != EntryState.Written:
-            continue
-        try:
-            fields, _ = blackboxprotobuf.decode_message(record.data, typedef)
-        except _ERRORS as error:
-            log_note(f"{ui}: a record at offset {record.data_start_offset} could not be "
-                     f"decoded ({error}); it is not in this report")
-            continue
-        value = fields.get("4", {}).get("4") if isinstance(fields.get("4"), dict) else None
-        if value == 1:
-            event = "Connected (value 1)"
-        elif value == 0:
-            event = "Not connected (value 0)"
-        else:
-            event = f"Value as stored: {value!r}"
-        yield _row(
-            timestamp=_cocoa(fields.get("2")), end_time=_cocoa(fields.get("3")),
-            creation_time=_cocoa(fields.get("8")),
-            kind="Session", event=event,
-            detail="Start and end of the period this CarPlay state held",
-            source="Biome _DKEvent.Carplay.IsConnected", source_path=ui,
-            raw_offset=record.data_start_offset, raw_length=len(record.data))
+# ── Biome _DKEvent.Carplay.IsConnected: the Biome recipe ─────────────────
+# Fields as iLEAPP's Biome - Carplay names them from CoreDuet's _DKPREvent:
+# 2 startDate, 3 endDate, 8 creationDate (Cocoa seconds), 4.4 the value's
+# integerValue (Is Connected, as stored). Written records only; the shared
+# code notes the deleted (tombstone) segment's records in the run log.
+biome_stream = "_DKEvent.Carplay.IsConnected"
+biome_columns = {"_start": "2", "_end": "3", "_created": "8", "_value": "4.4"}
+biome_labels = {"_event": ("_value", {1: "Connected (value 1)", 0: "Not connected (value 0)"})}
 
 
-def _deleted_records(paths):
-    """How many records the stream's deleted (tombstone) segments hold: not
-    decoded or reported (unverified), only counted for the run log."""
-    read, total = paths["_read_zip_bytes"], 0
-    for entry in paths["_zip_names"]:
-        if f"/{_STREAM}/local/tombstone/" not in entry or entry.endswith("/"):
-            continue
-        try:
-            _version, records = read_segb_stream(io.BytesIO(read(entry) or b""))
-            total += sum(1 for _ in records)
-        except (OSError, ValueError, struct.error):
-            continue
-    return total
+def _sessions(paths):
+    for r in biome_report_rows(paths, globals()):
+        yield _row(timestamp=_cocoa(r["_start"]), end_time=_cocoa(r["_end"]),
+                   creation_time=_cocoa(r["_created"]), kind="Session", event=r["_event"],
+                   detail="Start and end of the period this CarPlay state held",
+                   source="Biome _DKEvent.Carplay.IsConnected", source_path=r["source_path"],
+                   raw_offset=r["raw_offset"], raw_length=r["raw_length"])
 
 
 # ── plists ───────────────────────────────────────────────────────────────
@@ -237,11 +193,7 @@ def run(paths):
     from zip_cd_cache import is_capture_alias
 
     adapter, read = paths["_adapter"], paths["_read_zip_bytes"]
-    rows = list(read_biome_rows(paths, _stream, _sessions))
-    deleted = _deleted_records(paths)
-    if deleted:
-        log_note(f"{_STREAM}: {deleted} record(s) in the stream's deleted (tombstone) "
-                 "segment are not in this report (their recovery is not verified)")
+    rows = list(_sessions(paths))
     for entry in paths["_zip_names"]:
         if entry.endswith("/") or is_capture_alias(entry):
             continue

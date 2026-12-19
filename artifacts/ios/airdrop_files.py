@@ -2,18 +2,11 @@
 import logging
 from math import isfinite
 import sqlite3
-import struct
 from contextlib import closing
-from datetime import timezone
 from uuid import UUID
 
-import blackboxprotobuf
-from google.protobuf.message import DecodeError
-
 from artifact_runner import open_db_readonly
-from ccl_segb.ccl_segb_common import EntryState
-from segb_records import read_biome_rows
-from segb_schemas import get_schema, local_biome_stream
+from segb_records import biome_matches, biome_report_rows
 from timeline import to_unix_seconds
 from airdrop_log_summary import row_kind
 from unified_log_case import matches_archive_entry as matches_unified_log, report_rows
@@ -60,20 +53,26 @@ link_fields = ["media_path", "source_path"]
 # Metadata as well (B-102).
 photo_uuid_fields = ["asset_uuid"]
 
-_LEGACY_STREAM = "_DKEvent.Photos.Share.Airdrop"
-_MODERN_STREAM = "Photos.Share"
-_STREAMS = {_LEGACY_STREAM, _MODERN_STREAM}
+# The Biome recipe (segb_records.biome_report_rows), once per share stream:
+# Photos.Share (type 5 is AirDrop, field 1 the asset id) and the older
+# _DKEvent.Photos.Share.Airdrop (the asset id in its metadata list).
+_SHARES = (
+    {"biome_stream": "Photos.Share", "biome_where": {"_type": 5},
+     "biome_columns": {"_uuid": "1", "_type": "3"}},
+    {"biome_stream": "_DKEvent.Photos.Share.Airdrop",
+     "biome_columns": {"_uuid": "7[_DKPhotosMetadataKey.identifier].2.3"}},
+)
 _LOG = logging.getLogger(__name__)
+_is_share = [biome_matches(d) for d in _SHARES]
 
 
 def _share_stream(path):
-    stream = local_biome_stream(path)
-    return stream if stream in _STREAMS else None
+    return any(m(path) for m in _is_share)
 
 
 def matches_archive_entry(path):
     return (("/" + path.lstrip("/")).endswith("/mobile/Media/PhotoData/Photos.sqlite")
-            or _share_stream(path) is not None
+            or _share_stream(path)
             or matches_unified_log(path))
 
 
@@ -104,45 +103,22 @@ def _assets(path):
         }
 
 
-def _share_uuid(stream, data):
-    if stream == _MODERN_STREAM:
-        message, _ = blackboxprotobuf.decode_message(data, get_schema(stream)["typedef"])
-        if message.get("3") != 5:
-            return None
-        identifier = message.get("1")
-    else:
-        message, _ = blackboxprotobuf.decode_message(data)
-        metadata = message.get("7", [])
-        if isinstance(metadata, dict):
-            metadata = [metadata]
-        identifier = next(
-            (field["2"].get("3") for field in metadata
-             if isinstance(field, dict) and field.get("1") == b"_DKPhotosMetadataKey.identifier"
-             and isinstance(field.get("2"), dict)),
-            None,
-        )
-    if isinstance(identifier, bytes):
-        identifier = identifier.decode("ascii")
-    return str(UUID(identifier)).upper() if isinstance(identifier, str) else None
+def _uuid(value):
+    try:
+        return str(UUID(value)).upper() if isinstance(value, str) else None
+    except ValueError:
+        return None
 
 
-def _shares(records, _version, entry, stream, adapter):
-    for record in records:
-        if record.state != EntryState.Written:
-            continue
-        try:
-            uuid = _share_uuid(stream, record.data)
-        except (DecodeError, ValueError, TypeError, KeyError, IndexError, struct.error) as error:
-            _LOG.warning("Unreadable AirDrop share at %s:%s: %s", entry, record.data_start_offset, error)
-            continue
-        if uuid:
-            yield {
-                "source": "Biome", "direction": "Outbound", "evidence": "AirDrop share recorded",
-                "asset_uuid": uuid, "archive_entry": entry,
-                "segb_timestamp": record.timestamp1.replace(tzinfo=timezone.utc).timestamp(),
-                "source_path": adapter.ui_path_from_physical(entry), "offset": record.data_start_offset,
-                "stream": stream,
-            }
+def _shares(paths):
+    for decl in _SHARES:
+        for r in biome_report_rows(paths, decl):
+            uuid = _uuid(r["_uuid"])
+            if uuid:
+                yield {"source": "Biome", "direction": "Outbound", "evidence": "AirDrop share recorded",
+                       "asset_uuid": uuid, "segb_timestamp": r["record_time"],
+                       "source_path": r["source_path"], "raw_offset": r["raw_offset"],
+                       "raw_length": r["raw_length"], "stream": decl["biome_stream"]}
 
 
 def run(paths):
@@ -159,7 +135,7 @@ def run(paths):
          "asset_uuid": uuid, "imported_at": asset[2], "source_path": database}
         for uuid, asset in assets.items() if asset[4] == "com.apple.sharingd"
     ]
-    rows.extend(read_biome_rows(paths, _share_stream, _shares, entries=sorted(names)))
+    rows.extend(_shares(paths))
 
     media_root = paths["_ui_path_for"]("mobile/Media")
     for row in rows:

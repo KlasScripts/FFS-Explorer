@@ -2,16 +2,10 @@
 import logging
 import re
 import sqlite3
-import struct
-from datetime import timezone
 from urllib.parse import unquote, urlsplit
 
-import blackboxprotobuf
-from google.protobuf.message import DecodeError
-
-from ccl_segb.ccl_segb_common import EntryState
 from safari_shared import history_visits
-from segb_records import read_biome_rows
+from segb_records import biome_report_rows, biome_segment
 
 name = "Safari — Page Activity (Biome)"
 app_group_label = "Safari"
@@ -46,39 +40,25 @@ timeline_fields = {
 }
 link_fields = ["source_path"]
 
-_STREAM = "App.Activity"
-_SAFARI = "com.apple.mobilesafari"
+# The Biome recipe (segb_records.biome_report_rows) reads the stream, live
+# and deleted (tombstone) segments, every record state, Safari's records only;
+# the payload and the History.db match are worked out below.
+biome_stream = "App.Activity"
+biome_segments = ("local", "tombstone")
+biome_records = ("Written", "Deleted", "Unknown")
+biome_typedef = {key: {"type": "str", "name": ""} for key in ("1", "8", "14", "16", "17", "18")}
+biome_columns = {"_bundle": "1", "_identifier": "8", "_payload": "14", "source_as_stored": "16"}
+biome_where = {"_bundle": "com.apple.mobilesafari"}
+
 _MATCH_WINDOW_S = 60
-_FIELDS = {key: {"type": "str", "name": ""} for key in ("1", "8", "14", "16", "17", "18")}
 _PAYLOAD = re.compile(r"v1\.0/([^/]+)/t='(.*)'&url='(.*)'\Z", re.S)
-_ERRORS = (DecodeError, ValueError, TypeError, KeyError, IndexError, struct.error)
 _COCOA = 978307200
 _LOG = logging.getLogger(__name__)
 
 
 def segment_kind(path):
     """'local' or 'tombstone' for a segment file of the App.Activity stream, else None."""
-    parts = path.split("/")
-    for i in range(len(parts) - 4):
-        if (parts[i].lower() == "biome" and parts[i + 1] == "streams"
-                and parts[i + 2] in {"public", "restricted"} and parts[i + 3] == _STREAM
-                and parts[i + 4] == "local"):
-            rest = parts[i + 5:]
-            if len(rest) == 1 and rest[0] and not rest[0].startswith("."):
-                return "local"
-            if len(rest) == 2 and rest[0] == "tombstone" and rest[1] and not rest[1].startswith("."):
-                return "tombstone"
-    return None
-
-
-def matches_archive_entry(path):
-    return segment_kind(path) is not None
-
-
-def _text(value):
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value if isinstance(value, str) else None
+    return biome_segment(path, (biome_stream,))
 
 
 def parse_payload(payload):
@@ -87,37 +67,6 @@ def parse_payload(payload):
     if not m:
         return None
     return m.group(1), unquote(m.group(2)), unquote(m.group(3))
-
-
-def _records(records, version, path, kind, adapter):
-    for record in records:
-        if not record.data or _SAFARI.encode() not in record.data:
-            continue
-        try:
-            fields, _ = blackboxprotobuf.decode_message(bytes(record.data), _FIELDS)
-        except _ERRORS as error:
-            _LOG.warning("Could not decode %s record at offset %s: %s", path, record.data_start_offset, error)
-            continue
-        if _text(fields.get("1")) != _SAFARI:
-            continue
-        payload = _text(fields.get("14"))
-        parsed = parse_payload(payload)
-        if parsed is None:
-            continue
-        activity_type, title, url = parsed
-        identifier = _text(fields.get("8")) or ""
-        profile, _, page_id = identifier.partition(".")
-        yield {
-            "record_time": record.timestamp1.replace(tzinfo=timezone.utc).timestamp(),
-            "title": title, "url": url, "host": urlsplit(url).hostname,
-            "activity_type": activity_type,
-            "profile": profile or None, "page_identifier": page_id or identifier or None,
-            "source_as_stored": _text(fields.get("16")),
-            "record_state": "Written" if record.state == EntryState.Written else record.state.name,
-            "segment": kind,
-            "source_path": adapter.ui_path_from_physical(path),
-            "archive_entry": path, "offset": record.data_start_offset, "segb_version": version,
-        }
 
 
 def _history(path):
@@ -152,8 +101,19 @@ def _match(row, by_url):
 
 
 def run(paths):
-    rows = read_biome_rows(paths, segment_kind, _records)
+    rows = []
+    for row in biome_report_rows(paths, globals()):
+        parsed = parse_payload(row.pop("_payload"))
+        identifier = row.pop("_identifier") or ""
+        row.pop("_bundle")
+        if parsed is None:
+            continue
+        activity_type, title, url = parsed
+        profile, _, page_id = identifier.partition(".")
+        row.update(title=title, url=url, host=urlsplit(url).hostname, activity_type=activity_type,
+                   profile=profile or None, page_identifier=page_id or identifier or None)
+        rows.append(row)
     by_url = _history(paths.get("history"))
     for row in rows:
         _match(row, by_url)
-    return sorted(rows, key=lambda row: row["record_time"], reverse=True)
+    return rows

@@ -4542,6 +4542,10 @@ class ArtifactViewerMixin:
             record_sources = [raw_rs]
         elif raw_rs:
             record_sources = list(raw_rs)
+        elif 'source_path' in cols and 'raw_offset' in cols:
+            # rows from a shared reader carry where they came from
+            # (segb_records.STANDARD_COLUMNS): Record hex with no declaration
+            record_sources = [{"label": "Record", "ui_path_field": "source_path"}]
         else:
             record_sources = []
         self._art_current_record_sources = record_sources
@@ -4574,6 +4578,8 @@ class ArtifactViewerMixin:
         # Must run before set_media_columns(), which indexes in the
         # visible-column space this establishes.
         hidden_fields = set(getattr(mod, 'hidden_fields', ())) if mod else set()
+        # where each row's bytes are: plumbing for Record hex, never a column
+        hidden_fields |= {'raw_offset', 'raw_length'}
         self._art_table_model.set_hidden_columns(hidden_fields)
         self._art_table_model.set_header_labels(getattr(mod, 'column_labels', {}) or {})
 

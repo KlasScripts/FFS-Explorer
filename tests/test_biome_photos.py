@@ -64,13 +64,13 @@ def test_biome_photos_archive_report_with_optional_library(tmp_path):
         assert len(rows) == 2
         row = by_stream["Photos.Engagement"]
         assert row["asset_identifier"] == uuid
-        assert (row["type_code"], row["type_label"], row["offset"]) == (3, "High", 32)
+        assert (row["type_code"], row["type_label"], row["raw_offset"]) == (3, "High", 32)
         assert row["source_path"] == prefix.removeprefix("filesystem2/") + "123"
         assert row["library_state"] == ("Trashed" if with_db else None)
         assert row["filename"] == ("IMG_0008.JPG" if with_db else None)
         shared = by_stream["Photos.Share"]
-        assert (shared["subset"], shared["type_label"], shared["archive_entry"]) == (
-            "shareMenu", "Extension", share,
+        assert (shared["subset"], shared["type_label"], shared["source_path"]) == (
+            "shareMenu", "Extension", share.removeprefix("filesystem2/"),
         )
         assert shared["library_state"] is None
 

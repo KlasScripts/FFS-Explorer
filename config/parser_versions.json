@@ -687,13 +687,14 @@
     },
     "ios:airdrop_files": {
       "changelog": {
+        "10": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log.",
         "3": "Combined Photos imports, Biome shares and AirDrop events from the case\u2019s shared Unified Log database. Rows retain their original evidence source.",
         "5": "Shows one chronological set of plain-language AirDrop observations with fewer default columns, raw evidence available through All columns, and a right-click Unified Log context view.",
         "8": "Adds iOS 18.4 transfer outcome rows (accepted, declined, not accepted, completed with size, receiver declined or did not answer) and a Kind column (Transfer / Background). Checked against an owner's iPhone 12 AirDrop test, 2026-12-08.",
         "9": "Biome share rows link to the shared photo through Photos Metadata (by ZUUID) (B-102)."
       },
-      "hash": "b53bc42d4191eb5b",
-      "version": 9
+      "hash": "6abc72907069b899",
+      "version": 10
     },
     "ios:airdrop_unified_logs": {
       "changelog": {},
@@ -709,25 +710,28 @@
     },
     "ios:biome_app_focus": {
       "changelog": {
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log."
       },
-      "hash": "ab9d7b0956d8f478",
-      "version": 4
+      "hash": "c0347c9873676dc4",
+      "version": 5
     },
     "ios:biome_photos": {
       "changelog": {
         "5": "Each row links to its photo through Photos Metadata (by ZUUID): the photo names this report in Linked Report, and the asset column shows the photo (B-102).",
-        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "7": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log."
       },
-      "hash": "d1d4b02f2552875e",
-      "version": 6
+      "hash": "0a484190eb561f1f",
+      "version": 7
     },
     "ios:carplay": {
       "changelog": {
-        "1": "New: paired cars, Biome CarPlay sessions, the last car connection (locationd), CarKit connection events and CarPlay recent apps, one row per observation. Checked on Josh Hickman's iOS 17.3 image: all 13 documented connects and 12 of 13 disconnects match CarKit events within a minute; see the notes for the limits."
+        "1": "New: paired cars, Biome CarPlay sessions, the last car connection (locationd), CarKit connection events and CarPlay recent apps, one row per observation. Checked on Josh Hickman's iOS 17.3 image: all 13 documented connects and 12 of 13 disconnects match CarKit events within a minute; see the notes for the limits.",
+        "2": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log."
       },
-      "hash": "67a91f973f359c43",
-      "version": 1
+      "hash": "9fdde9bf7655cda0",
+      "version": 2
     },
     "ios:device_info": {
       "changelog": {
@@ -900,10 +904,11 @@
     "ios:safari_page_activity": {
       "changelog": {
         "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
-        "5": "Code tidy: the report's own constants are private (leading _), per the report API rule. Rows unchanged."
+        "5": "Code tidy: the report's own constants are private (leading _), per the report API rule. Rows unchanged.",
+        "6": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log."
       },
-      "hash": "2302a41589aecfc8",
-      "version": 5
+      "hash": "5aae508c1e50971e",
+      "version": 6
     },
     "ios:safari_recent_searches": {
       "changelog": {

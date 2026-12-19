@@ -5546,7 +5546,8 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
                 cands = evidence_shortcuts.candidates_of(item)
                 target = evidence_shortcuts.resolve(
                     cands, self.folder_map, getattr(self, 'full_metadata', None) or {},
-                    adapt=self._adapt_shortcut_path)
+                    adapt=self._adapt_shortcut_path,
+                    groups=evidence_shortcuts.app_groups(getattr(self, 'guid_to_bundle', None)))
                 if target is None:
                     act = QAction(f"{name} — not in this extraction", self)
                     act.setEnabled(False)

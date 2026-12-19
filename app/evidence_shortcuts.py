@@ -11,9 +11,13 @@ not checked yet, not that there is no evidence.
 Each leaf is (label, candidates). *candidates* is one path or a tuple of
 them. A candidate is a folder or file ui_path written the Cellebrite way
 (iOS: no 'private/var/'; FfsAdapter.prefix_shortcut adds it on GrayKey).
+A '{group id}' segment is an iOS app group container, named by the GUID
+map (the container's metadata plist or LaunchServices): the jump opens the
+folder holding the file, with no search, e.g. Notes' NoteStore.sqlite in
+group.com.apple.notes, whose folder has a different UUID on every phone.
 A candidate containing '*' is a file pattern (fnmatch): the jump opens the
-folder of the first matching file, e.g. Notes, whose NoteStore.sqlite sits
-in an app group container with a different UUID on every phone.
+folder of the first matching file. It reads every file name, so it is only
+a fallback (B-89: 0.3-0.7 s on each menu open on a 1.5M-file iPhone).
 
 Version labels are given only where a source supports them
 (EVIDENCE_LOCATIONS.md); unverified boundaries are left out of the label.
@@ -53,8 +57,12 @@ IOS_SHORTCUTS = [
         ("Health",                  "mobile/Library/Health"),
         ("Calendar",                "mobile/Library/Calendar"),
         # iOS 9+: NoteStore.sqlite in the Notes app group container
-        # (UUID differs per phone); notes.sqlite in Library/Notes before.
-        ("Notes",                   ("mobile/Containers/Shared/AppGroup/*/NoteStore.sqlite",
+        # group.com.apple.notes (its folder's UUID differs per phone; the
+        # only NoteStore.sqlite on iOS 16.5, 17 and 18 images, 2026-12-19).
+        # The '*' search only when the group isn't in the GUID map (B-89);
+        # notes.sqlite in Library/Notes before iOS 9.
+        ("Notes",                   ("mobile/Containers/Shared/AppGroup/{group.com.apple.notes}/NoteStore.sqlite",
+                                     "mobile/Containers/Shared/AppGroup/*/NoteStore.sqlite",
                                      "mobile/Library/Notes")),
         ("Reminders",               "mobile/Library/Reminders"),
         ("Location History",        "mobile/Library/Caches/com.apple.routined"),
@@ -232,14 +240,44 @@ def candidates_of(entry) -> tuple:
     return (c,) if isinstance(c, str) else tuple(c)
 
 
-def resolve(candidates, folders, files, adapt=lambda p: p):
+def app_groups(guid_map) -> dict:
+    """{app group id: [container GUIDs]} from a {guid: bundle or group id}
+    map; GUIDs sorted so the same extraction always gives the same answer."""
+    out = {}
+    for guid, ident in (guid_map or {}).items():
+        if isinstance(ident, str) and ident.startswith('group.'):
+            out.setdefault(ident, []).append(guid)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def _group_target(path, folders, files, groups):
+    """A '{group id}' candidate: the folder of the file (or the folder
+    itself) in the first container of that group that has it, or None."""
+    head, rest = path.split('{', 1)
+    gid, tail = rest.split('}', 1)
+    for guid in (groups or {}).get(gid, ()):
+        full = head + guid + tail
+        if full in files:
+            return full.rsplit('/', 1)[0]
+        if full in folders:
+            return full
+    return None
+
+
+def resolve(candidates, folders, files, adapt=lambda p: p, groups=None):
     """The ui_path to open for the first candidate this extraction has, or
     None. *folders*: folder ui_paths (the tree's folder_map). *files*:
     file ui_paths. A file target opens as itself (the tree shows its
     folder); a '*' pattern opens the folder of its first match, in
-    sorted order so the same extraction always gives the same answer."""
+    sorted order so the same extraction always gives the same answer.
+    *groups*: app_groups() of the case's GUID map, for '{group id}'."""
     for cand in candidates:
         path = adapt(cand)
+        if '{' in path:
+            hit = _group_target(path, folders, files, groups)
+            if hit is not None:
+                return hit
+            continue
         if '*' in path:
             tail = path.rsplit('*', 1)[1]      # cheap pre-filter before fnmatch
             hits = sorted(f for f in files if f.endswith(tail) and fnmatchcase(f, path))

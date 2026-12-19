@@ -32,7 +32,7 @@ def test_every_jump_target_is_an_evidence_folder(platform, items):
     missing = []
     for trail, entry in es.leaves(items):
         for cand in es.candidates_of(entry):
-            fixed = cand.split('*')[0].rstrip('/')
+            fixed = cand.split('*')[0].split('{')[0].rstrip('/')
             if fixed in _NOT_SCANNED:
                 continue
             if not _in_scope(fixed, platform) and not _in_scope(fixed + '/x', platform):
@@ -215,3 +215,28 @@ def test_user_type_from_real_android_16_abx():
     assert label('10.xml') == 'work profile'
     assert label('0.xml') == 'owner'
     assert label('10.decoded.xml') == 'work profile'   # same file as plain XML
+
+
+def test_notes_found_by_app_group_without_a_search():
+    """B-89: Notes' folder comes from the GUID map (group.com.apple.notes),
+    not a search of every file; the '*' search is the fallback."""
+    notes = next(e for _t, e in es.leaves(es.IOS_SHORTCUTS) if e[0] == 'Notes')
+    c = es.candidates_of(notes)
+    g = 'mobile/Containers/Shared/AppGroup/'
+    files = {g + 'B/NoteStore.sqlite': {}, g + 'A/NoteStore.sqlite': {}}
+    groups = es.app_groups({'B': 'group.com.apple.notes', 'A': 'group.other',
+                            'C': 'com.apple.mobilenotes'})
+    assert groups == {'group.com.apple.notes': ['B'], 'group.other': ['A']}
+    gk = lambda p: p if p.startswith('private/') else 'private/var/' + p
+
+    class NoScan(dict):
+        def __iter__(self):
+            raise AssertionError('scanned every file')
+    assert es.resolve(c, set(), NoScan(files), groups=groups) == g + 'B'
+    # group not in the map: the search, as before
+    assert es.resolve(c, set(), files, groups={}) == g + 'A'
+    # group's folder without NoteStore.sqlite: the next candidate
+    assert es.resolve(c, {'mobile/Library/Notes'}, {}, groups=groups) == 'mobile/Library/Notes'
+    # GrayKey paths
+    assert es.resolve(c, set(), {'private/var/' + g + 'B/NoteStore.sqlite': {}}, adapt=gk,
+                      groups=groups) == 'private/var/' + g + 'B'

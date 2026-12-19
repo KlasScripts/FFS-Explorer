@@ -899,10 +899,11 @@
     },
     "ios:safari_page_activity": {
       "changelog": {
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "Code tidy: the report's own constants are private (leading _), per the report API rule. Rows unchanged."
       },
-      "hash": "d3d7f36274aa8029",
-      "version": 4
+      "hash": "2302a41589aecfc8",
+      "version": 5
     },
     "ios:safari_recent_searches": {
       "changelog": {

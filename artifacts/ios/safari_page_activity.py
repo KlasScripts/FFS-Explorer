@@ -46,9 +46,9 @@ timeline_fields = {
 }
 link_fields = ["source_path"]
 
-STREAM = "App.Activity"
-SAFARI = "com.apple.mobilesafari"
-MATCH_WINDOW_S = 60
+_STREAM = "App.Activity"
+_SAFARI = "com.apple.mobilesafari"
+_MATCH_WINDOW_S = 60
 _FIELDS = {key: {"type": "str", "name": ""} for key in ("1", "8", "14", "16", "17", "18")}
 _PAYLOAD = re.compile(r"v1\.0/([^/]+)/t='(.*)'&url='(.*)'\Z", re.S)
 _ERRORS = (DecodeError, ValueError, TypeError, KeyError, IndexError, struct.error)
@@ -61,7 +61,7 @@ def segment_kind(path):
     parts = path.split("/")
     for i in range(len(parts) - 4):
         if (parts[i].lower() == "biome" and parts[i + 1] == "streams"
-                and parts[i + 2] in {"public", "restricted"} and parts[i + 3] == STREAM
+                and parts[i + 2] in {"public", "restricted"} and parts[i + 3] == _STREAM
                 and parts[i + 4] == "local"):
             rest = parts[i + 5:]
             if len(rest) == 1 and rest[0] and not rest[0].startswith("."):
@@ -91,14 +91,14 @@ def parse_payload(payload):
 
 def _records(records, version, path, kind, adapter):
     for record in records:
-        if not record.data or SAFARI.encode() not in record.data:
+        if not record.data or _SAFARI.encode() not in record.data:
             continue
         try:
             fields, _ = blackboxprotobuf.decode_message(bytes(record.data), _FIELDS)
         except _ERRORS as error:
             _LOG.warning("Could not decode %s record at offset %s: %s", path, record.data_start_offset, error)
             continue
-        if _text(fields.get("1")) != SAFARI:
+        if _text(fields.get("1")) != _SAFARI:
             continue
         payload = _text(fields.get("14"))
         parsed = parse_payload(payload)
@@ -147,7 +147,7 @@ def _match(row, by_url):
     nearest = min(times, key=lambda t: abs(record_cocoa - t))
     delta = round(record_cocoa - nearest, 1)
     row.update(nearest_visit=nearest, seconds_after_visit=delta,
-               history_match=(f"Visit {delta:+g} s" if abs(delta) <= MATCH_WINDOW_S
+               history_match=(f"Visit {delta:+g} s" if abs(delta) <= _MATCH_WINDOW_S
                               else f"URL in History.db, nearest visit {delta:+g} s"))
 
 

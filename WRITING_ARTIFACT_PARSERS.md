@@ -52,6 +52,42 @@ the report shows the recovered row as `Comparison incomplete`.
 | SQLite with protobuf in a BLOB | [Android Media Trash](artifacts/android/media_trash.py) reads known fields from `entity_blob` with the shared protobuf reader (`protobuf_fields`). |
 | A standalone structured file | [Android Notification History](artifacts/android/notification_history.py) reads protobuf history files directly. |
 
+## One shape for every source: declare, don't implement
+
+A report is a short script. It **declares** what each feature needs and
+`run()` only points at the data and names the columns; reading the format,
+the Timeline, Record hex, links and pictures are done by the app from the
+declarations. The same declarations work for every kind of source:
+
+| Source | `run()` reads rows with (shared, in `app/`) | Record hex (`record_source`) | Example |
+| --- | --- | --- | --- |
+| SQLite | `open_db_readonly` + SQL | `file_key`, `table`, `rowid_fields` | [Safari History](artifacts/ios/safari_history.py) |
+| Biome / SEGB | `segb_records.read_biome_rows`, `segb_schemas.get_schema` | `ui_path_field` + the record's offset and length | [CarPlay](artifacts/ios/carplay.py) |
+| Plist | `plistlib` / `decode_plist_blob` | `ui_path_field` + `plist_key_field` (no offsets stored) | [Wi-Fi Known Networks](artifacts/ios/wifi_known_networks.py) |
+| XML / ABX | `xml_spans.parse_with_spans` | `ui_path_field` + `xml_spans.span_fields` | [Notification snooze](artifacts/android/notification_snooze.py) |
+| Protobuf file | `protobuf_fields.fields_at` | `ui_path_field` + the field's offset and length | [Notification History](artifacts/android/notification_history.py) |
+| Unified Log | `unified_log_case.report_rows` (the shared scan; rules in `native/unified_log/rules/`) | `unified_log_context` (the records around a row's time) | [App Launches](artifacts/ios/unified_log_app_launches.py), 25 lines |
+
+For every source, the rest is the same declarations: `timestamp_fields`
+plus `timeline_fields` / `timeline_skip` for the Timeline, `link_fields` /
+`media_fields` / `photo_uuid_fields` for files and pictures, `core_fields`
+and `hidden_fields` for columns, `deleted_tables` for deleted records.
+
+**The declarations are a fixed list.** Every one, and every key inside
+`timeline_fields`, `record_source`, `chat_groups` and `deleted_tables`, is
+listed in `app/report_api.py` with its meaning. `tests/test_report_api.py`
+fails a report that sets anything else at module level (a typo such as
+`timline_fields` would otherwise be ignored without a word), so a report's
+own constants and helpers start with `_`. A new declaration goes into
+`app/report_api.py` in the same change that makes the app read it.
+
+**When a script needs real code** (decoding a format, matching records),
+that code belongs in `app/` as a shared helper as soon as a second report
+needs it, so the next report of that kind is declarations again. Some
+reports are bigger for good reason (iOS WhatsApp works out disappearing
+messages and deletion windows), but what the app does with their rows still
+comes only from their declarations.
+
 ## The fast way: ask the app to draft one
 
 FFS Explorer has a built-in AI-access feature (Tools → Enable AI Access)

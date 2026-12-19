@@ -1307,11 +1307,7 @@ def _load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple
 
 # What a deleted_tables entry sets on its report rather than on its table
 # spec (everything else is the recovered_records spec, documented below).
-_DELETED_TABLE_MODULE_KEYS = ('name', 'description', 'warning', 'core_fields', 'hidden_fields',
-                              'files', 'optional_files',
-                              'timestamp_fields', 'timeline_fields', 'timeline_skip',
-                              'media_fields', 'link_fields', 'photo_uuid_fields',
-                              'category', 'app_group_label')
+from report_api import DELETED_TABLE_MODULE_KEYS as _DELETED_TABLE_MODULE_KEYS  # noqa: E402  (the one list)
 
 # Columns of every deleted-records report kept out of the default view.
 DELETED_HIDDEN_FIELDS = ['record', 'recovered', 'recovery_method', 'recovery_version',

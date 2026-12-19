@@ -435,3 +435,55 @@ def proven_copies(members, inode_trusted=False) -> dict:
         for p in paths[1:]:
             out[p] = rep
     return out
+
+
+def _format_duplicate_cols(dup_info: dict | None) -> tuple[str, str]:
+    """The digest is a real MD5 (32 hex chars) unless the group was
+    matched on GrayKey's recorded SHA-256 (64) — that one shows in the
+    "SHA-256 (GrayKey)" column instead, never under an "MD5" header."""
+    if not dup_info:
+        return '', ''
+    digest = dup_info['md5']
+    if is_possible(digest):
+        # same size + CRC32 only, not read to confirm (Process Case's
+        # "Confirm only groups with a picture or video")
+        return f"possible {dup_info['group_size']}", ''
+    return str(dup_info['group_size']), digest if len(digest) == 32 else ''
+
+
+def _duplicate_groups_for(duplicate_files: dict) -> dict:
+    """{md5: every member ui_path, sorted} from {ui_path: {'md5': ...}}.
+    Qt-free so the case-open load can build it off the GUI thread
+    (IOS17: 170k files, 0.06-0.15 s of frozen window, 2026-11-03)."""
+    groups: dict[str, list[str]] = {}
+    for ui_path, info in duplicate_files.items():
+        groups.setdefault(info['md5'], []).append(ui_path)
+    return {m: sorted(ps) for m, ps in groups.items()}
+
+
+def _without_hidden_captures(duplicates: dict, listed) -> dict:
+    """Saved duplicate rows without the earlier GrayKey captures the index no
+    longer lists (identical copies, A-72), each group's size recounted and a
+    group left with one file dropped. Rows saved before the hiding still
+    name those copies. Only earlier-capture names are checked: an unpacked
+    or carved file may join the list after this runs. Qt-free."""
+    from zip_cd_cache import is_capture_alias
+    gone = {p for p in duplicates if is_capture_alias(p) and p not in listed}
+    if not gone:
+        return duplicates
+    kept = {p: v for p, v in duplicates.items() if p not in gone}
+    sizes: dict[str, int] = {}
+    for v in kept.values():
+        sizes[v['md5']] = sizes.get(v['md5'], 0) + 1
+    return {p: {**v, 'group_size': sizes[v['md5']]} for p, v in kept.items() if sizes[v['md5']] > 1}
+
+
+def _split_duplicate_results(results: dict) -> tuple[dict, dict, dict]:
+    """(confirmed, possible, groups) from a duplicate run's whole table:
+    confirmed duplicates for every feature, possible ones (same size + CRC32,
+    not read) only for the File Browser's columns. Qt-free, off the window."""
+    confirmed: dict = {}
+    possible: dict = {}
+    for p, v in results.items():
+        (possible if is_possible(v["md5"]) else confirmed)[p] = v
+    return confirmed, possible, _duplicate_groups_for(confirmed)

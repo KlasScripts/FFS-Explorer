@@ -2741,7 +2741,8 @@ class KeywordSearchMixin(SearchAllMixin, UnifiedLogSearchMixin, ReportSearchMixi
             sql_action = menu.addAction("Interpret as SQL Record")
         # The hit's file times on the Timeline (an archive file only; a
         # nested-archive or LevelDB record has no archive metadata).
-        self._timeline_add_time_menu(menu, self._timeline_file_times(path))
+        self._timeline_add_time_menu(menu, self._timeline_file_times(path),
+                                     prefer={'path': path})
         # Bookmark ▸ group: the hit rows selected (or this one), each kept
         # with its file, offset and context (bookmark_records.search_hit_record)
         if (offset is not None or leveldb_folder is not None) and not self._search_flat_results:

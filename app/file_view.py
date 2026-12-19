@@ -1700,7 +1700,8 @@ class FileViewMixin:
         # Go to this file's times on the Timeline, or ±1 day around them
         # (raw metadata times, not the displayed text).
         if ui_path and ui_path not in self.folder_map:
-            self._timeline_add_time_menu(menu, self._timeline_file_times(ui_path))
+            self._timeline_add_time_menu(menu, self._timeline_file_times(ui_path),
+                                         prefer={'path': ui_path})
 
         # Collect file paths from all selected rows for header scan
         _scan_paths = []

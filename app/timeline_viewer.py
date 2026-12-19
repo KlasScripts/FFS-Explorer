@@ -741,11 +741,14 @@ class TimelineViewerMixin:
             then()
 
     # ── pivot / go to ────────────────────────────────────────────────────
-    def _timeline_add_time_menu(self, menu, times) -> bool:
+    def _timeline_add_time_menu(self, menu, times, prefer=None) -> bool:
         """Add a "🕒 Timeline" submenu to *menu* for a row's times.
         *times*: [(label, utc_ms, what)] — *label* names the time (a column),
         *what* says where it came from (shown on the Timeline). Each time
         gets "Go to … in the Timeline" and "Activity ±1 day around …".
+        *prefer*: what the times belong to ({'path': ui_path} for a file,
+        {'script', 'rowid'} for a report row), so the jump selects that very
+        event and shows it if its kind is hidden.
         Returns False (nothing added) if no time is usable."""
         times = [(lbl, int(ms), what) for lbl, ms, what in times if ms]
         if not times:
@@ -753,7 +756,8 @@ class TimelineViewerMixin:
         sub = menu.addMenu("🕒 Timeline")
         for lbl, ms, what in times:
             act = sub.addAction(f"Go to {lbl} ({self._timeline_fmt_ms(ms)}) in the Timeline")
-            act.triggered.connect(lambda _=False, ms=ms, what=what: self._timeline_go_to(ms, what))
+            act.triggered.connect(lambda _=False, ms=ms, what=what:
+                                  self._timeline_go_to(ms, what, prefer))
         sub.addSeparator()
         if not self._is_android_archive():
             for lbl, ms, what in times:
@@ -766,7 +770,8 @@ class TimelineViewerMixin:
         for lbl, ms, what in times:
             act = sub.addAction(f"Activity ±1 day around {lbl}")
             act.triggered.connect(lambda _=False, ms=ms, what=what:
-                                  self._timeline_show_around(ms, what, minutes=24 * 60))
+                                  self._timeline_show_around(ms, what, minutes=24 * 60,
+                                                             prefer=prefer))
         return True
 
     def _timeline_file_times(self, ui_path: str) -> list:
@@ -814,17 +819,26 @@ class TimelineViewerMixin:
         self._tl_window_check.setChecked(window_ms is not None)
         self._tl_window_check.blockSignals(False)
 
-    def _timeline_select_nearest(self, utc_ms: int):
+    def _timeline_select_nearest(self, utc_ms: int, prefer=None):
         """Select and centre the event nearest *utc_ms* (either list
-        order). Returns that event's utc_ms, or None if nothing is listed."""
-        best, best_d = None, None
+        order); among events equally near, the one *prefer* names (the file
+        or report row jumped from). Returns that event's utc_ms, or None if
+        nothing is listed."""
+        def named(event):
+            if not prefer:
+                return False
+            if prefer.get('path'):
+                return event[_IDX['path']] == prefer['path']
+            return (event[_IDX['script']] == prefer.get('script')
+                    and event[_IDX['report_rowid']] == prefer.get('rowid'))
+        best, best_key = None, None
         for r in range(self._tl_model.rowCount()):
             event = self._tl_model.row(r)
             if event[_IDX['script']] == _LOG_BOUNDARY:
                 continue
-            d = abs(event[_IDX['utc_ms']] - utc_ms)
-            if best_d is None or d < best_d:
-                best, best_d = r, d
+            key = (abs(event[_IDX['utc_ms']] - utc_ms), not named(event))
+            if best_key is None or key < best_key:
+                best, best_key = r, key
         if best is None:
             return None
         self._tl_view.selectRow(best)
@@ -915,17 +929,59 @@ class TimelineViewerMixin:
         self._tl_log_window = window
         self._timeline_focus_log_window(window)
 
-    def _timeline_show_around(self, utc_ms: int, what: str = "", minutes=None) -> None:
+    def _timeline_show_around(self, utc_ms: int, what: str = "", minutes=None,
+                              prefer=None) -> None:
         """Switch to the Timeline with a window of ±*minutes* (default: the
         tab's Around setting) on *utc_ms*; *what* says where the time came
         from."""
         def _go():
             m = int(minutes or self._tl_around.value())
             self._timeline_reset_filters((utc_ms - m * 60_000, utc_ms + m * 60_000))
-            self._tl_marker = {'kind': 'around', 'ms': utc_ms, 'what': what, 'minutes': m}
+            self._timeline_reveal_hidden_at(utc_ms, prefer)
+            self._tl_marker = {'kind': 'around', 'ms': utc_ms, 'what': what, 'minutes': m,
+                               'prefer': prefer}
             self._timeline_load(center_ms=utc_ms,
                                 then=lambda: self._timeline_mark_nearest(utc_ms))
         self._timeline_when_ready(_go)
+
+    def _timeline_reveal_hidden_at(self, utc_ms: int, prefer=None) -> None:
+        """A jump from a report row or a file to its time: when the only
+        events at exactly that time are of a hidden kind (a background
+        event, a file inside a burst), tick that box so the event itself is
+        listed and selected, not a neighbour. One indexed lookup on utc_ms."""
+        try:
+            with closing(_open_cache_db(self._case_dir)) as cache:
+                kinds = timeline.kind_counts(cache, int(utc_ms), int(utc_ms))
+                own = self._timeline_kinds_of(cache, int(utc_ms), prefer)
+        except Exception:
+            return
+        if own is not None:              # the very event jumped from: show its kind
+            kinds = {k: 1 for k in own}
+        elif kinds.get('', 0) or kinds.get(timeline.KIND_BURST, 0):
+            return                       # an event at that time is shown already
+        for kind, box in ((timeline.KIND_BACKGROUND, self._tl_show_background),
+                          (timeline.KIND_BURST_MEMBER, self._tl_show_burst_files)):
+            if kinds.get(kind) and not box.isChecked():
+                box.blockSignals(True)
+                box.setChecked(True)
+                box.blockSignals(False)
+
+    @staticmethod
+    def _timeline_kinds_of(cache, utc_ms: int, prefer):
+        """The kinds of the events at *utc_ms* that *prefer* names, or None
+        (no identity given, or no such event)."""
+        if not prefer:
+            return None
+        if prefer.get('path'):
+            rows = cache.execute("SELECT COALESCE(kind, '') FROM timeline_events "
+                                 "WHERE utc_ms=? AND path=?", (utc_ms, prefer['path'])).fetchall()
+        elif prefer.get('script'):
+            rows = cache.execute("SELECT COALESCE(kind, '') FROM timeline_events WHERE utc_ms=? "
+                                 "AND script=? AND report_rowid=?",
+                                 (utc_ms, prefer['script'], prefer.get('rowid'))).fetchall()
+        else:
+            return None
+        return {r[0] for r in rows} or None
 
     def _timeline_mark_nearest(self, utc_ms: int) -> None:
         """After a "Go to" / "around" load: select the nearest event and
@@ -933,15 +989,16 @@ class TimelineViewerMixin:
         mk = getattr(self, '_tl_marker', None)
         if not mk or mk['ms'] != utc_ms:
             return
-        mk['nearest'] = self._timeline_select_nearest(utc_ms)
+        mk['nearest'] = self._timeline_select_nearest(utc_ms, mk.get('prefer'))
         self._timeline_set_around_label()
 
-    def _timeline_go_to(self, utc_ms: int, what: str = "") -> None:
+    def _timeline_go_to(self, utc_ms: int, what: str = "", prefer=None) -> None:
         """Switch to the Timeline with no filters and select the event
         nearest *utc_ms*; the note says how far that event is from it."""
         def _go():
             self._timeline_reset_filters(None)
-            self._tl_marker = {'kind': 'goto', 'ms': utc_ms, 'what': what}
+            self._timeline_reveal_hidden_at(utc_ms, prefer)
+            self._tl_marker = {'kind': 'goto', 'ms': utc_ms, 'what': what, 'prefer': prefer}
             self._timeline_load(center_ms=utc_ms,
                                 then=lambda: self._timeline_mark_nearest(utc_ms))
         self._timeline_when_ready(_go)

@@ -5013,9 +5013,13 @@ class ArtifactViewerMixin:
             return
         utc_ms, field = found
         label = getattr(mod, 'name', self._art_current_script)
+        # this very row on the Timeline (its rowid is the Timeline's report_rowid)
+        rowids = getattr(self._art_table_model, '_rowids', None) or []
+        prefer = ({'script': self._art_current_script, 'rowid': rowids[index.row()]}
+                  if index.row() < len(rowids) and self._art_table_model._conn is not None else None)
         act = menu.addAction(f"Show activity around this time ({field}) on the Timeline")
         act.triggered.connect(lambda _=False: self._timeline_show_around(
-            utc_ms, f"from {label}, {field}"))
+            utc_ms, f"from {label}, {field}", prefer=prefer))
         # Every time column of the row: go to it, or ±1 day around it.
         times = []
         for col, unit in units.items():
@@ -5023,7 +5027,7 @@ class ArtifactViewerMixin:
             secs = timeline.to_unix_seconds(raw, unit)
             if secs is not None and float(raw) != 0:
                 times.append((col, int(round(secs * 1000)), f"from {label}, {col}"))
-        self._timeline_add_time_menu(menu, times)
+        self._timeline_add_time_menu(menu, times, prefer=prefer)
 
     def _art_go_to_chat_at(self, index) -> None:
         """Open the chat on *index*'s row of the Chat Groups summary: select

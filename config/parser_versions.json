@@ -179,10 +179,11 @@
     "android:chrome_login_data": {
       "changelog": {
         "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
-        "4": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on all six test images."
+        "4": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on all six test images.",
+        "5": "Login type is the first column again (unchanged from before the SQLite recipe)."
       },
-      "hash": "2f9985d9169c635d",
-      "version": 4
+      "hash": "fc41f7f304ed8f01",
+      "version": 5
     },
     "android:chrome_network_action_predictor": {
       "changelog": {
@@ -314,10 +315,11 @@
         "2": "Nests under Google Files parent; short display name Safe Folder.",
         "3": "Sort key under Google Files; notes note that Glide thumbnails can remain after a move (Thumbnail Cache / Full-screen Views).",
         "4": "Sort key 4 under Google Files (after Likely Full-screen Views).",
-        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "9": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images. Record hex named as the report."
       },
-      "hash": "d42badb4f5c6d41b",
-      "version": 7
+      "hash": "b17b422f1b5acdbc",
+      "version": 9
     },
     "android:files_by_google_sessions": {
       "changelog": {
@@ -354,12 +356,13 @@
     },
     "android:gboard_clipboard": {
       "changelog": {
+        "10": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images. Record hex named as the report.",
         "3": "Image Path is given only when that clipboard image is in the extraction. Otherwise the new Image Missing column names the expected path.",
         "6": "Record hex opens the clip's row in gboard_clipboard.db (it said no record-location data) (B-103).",
         "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "fecc47a898c36269",
-      "version": 7
+      "hash": "b7ac72bf454c54c4",
+      "version": 10
     },
     "android:gboard_clipboard_deleted": {
       "changelog": {
@@ -550,10 +553,11 @@
     },
     "android:safe_folder_deleted": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Columns named as in Safe Folder: file_modified (was file_last_modified_timestamp), storage_location (was original_file_storage_location), raw_id (was record_id); a saved column layout for them needs redoing."
       },
-      "hash": "206c32c0050c955b",
-      "version": 3
+      "hash": "f8f6b6a8b857a4c2",
+      "version": 4
     },
     "android:samsung_digital_wellbeing": {
       "changelog": {

@@ -62,17 +62,25 @@ def test_notification_snooze_records_each_element(tmp_path):
 
 
 def test_gboard_clipboard_uses_the_table_row(tmp_path):
-    mod = _load('artifacts/android/gboard_clipboard.py')
+    from artifact_runner import load_artifacts
+    mod = dict(load_artifacts('android')[0])['gboard_clipboard']     # as the app loads it
     db = tmp_path / 'gboard_clipboard.db'
     con = sqlite3.connect(db)
     con.execute('CREATE TABLE clips (_id INTEGER PRIMARY KEY, timestamp INTEGER, text TEXT, '
                 'html_text TEXT, uri TEXT, item_type INTEGER, entity_type INTEGER)')
     con.execute("INSERT INTO clips VALUES (5, 1700000000000, 'copied', '', '', 0, 0)")
+    uri = 'content://com.google.android.inputmethod.latin.fileprovider/clipboard_image/{}?x=1'
+    con.execute("INSERT INTO clips VALUES (6, 1700000000001, NULL, NULL, ?, 1, 0)", (uri.format('a.png'),))
+    con.execute("INSERT INTO clips VALUES (7, 1700000000002, NULL, NULL, ?, 1, 0)", (uri.format('b.png'),))
     con.commit(); con.close()
-    rows = mod.run({'clipboard_db': str(db),
-                    '_app_base_ui_path': 'data/data/com.google.android.inputmethod.latin',
-                    '_zip_names': frozenset()})
+    base = 'data/data/com.google.android.inputmethod.latin'
+    rows = mod.run({'clipboard_db': str(db), '_app_base_ui_path': base,
+                    '_zip_names': frozenset({f'{base}/files/clipboard_image/a.png'})})
     assert rows[0]['raw_rowid'] == 5 and rows[0]['text'] == 'copied'
+    assert (rows[0]['image_path'], rows[0]['image_missing'], rows[0]['html_text']) == ('', '', '')
+    assert (rows[1]['image_path'], rows[1]['image_missing']) == (f'{base}/files/clipboard_image/a.png', '')
+    assert (rows[2]['image_path'], rows[2]['image_missing']) == (
+        '', f'not in extraction: {base}/files/clipboard_image/b.png')
     rs = mod.record_source[0]
     assert rs['table'] == 'clips' and rs['file_key'] == 'clipboard_db'
 

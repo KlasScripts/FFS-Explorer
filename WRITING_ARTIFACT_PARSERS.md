@@ -79,8 +79,9 @@ globals())` and works on the rows it returns; it never decodes Biome itself
 (`tests/test_biome_recipe.py`).
 
 **SQLite: the query is the declaration.** Rename in SQL (`AS`), turn NULL
-into a default in SQL (`COALESCE`), and declare readable values in
-`sql_labels` (`'*'` for any other value). A column named with a leading `_`
+into a default in SQL (`COALESCE`), declare readable values in
+`sql_labels` (`'*'` for any other value), and the archive file a stored
+path names in `sql_paths`. A column named with a leading `_`
 is a working value (a label's source) and is left out of the rows. Where a
 deleted-records table shows the same database column as the query, it uses
 the query's name and time unit (`tests/test_sql_recipe.py` checks it). A

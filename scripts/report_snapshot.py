@@ -86,7 +86,8 @@ def snapshot(zip_path, case_dir, out_dir, only=None):
         lines = sorted(_norm(r, case_dir) for r in rows or [])
         with open(os.path.join(out_dir, f"{name}.jsonl"), 'w', encoding='utf-8') as f:
             f.write('\n'.join(lines) + ('\n' if lines else ''))
-        summary[name] = {'rows': len(lines), 'error': err or '',
+        columns = list(dict.fromkeys(k for r in rows or [] for k in r))
+        summary[name] = {'rows': len(lines), 'error': err or '', 'columns': columns,
                          'sha256': hashlib.sha256('\n'.join(lines).encode()).hexdigest()[:16]}
         print(f"{name:45s} {len(lines):7,d} rows {('ERROR ' + err[:60]) if err else ''}", flush=True)
     with open(os.path.join(out_dir, 'summary.json'), 'w', encoding='utf-8') as f:
@@ -107,9 +108,15 @@ def compare(old_dir, new_dir):
             print(f"{name}: {'new report' if o is None else 'report gone'}")
             changed = True
             continue
-        if o['sha256'] == n['sha256'] and o['error'] == n['error']:
+        cols_moved = 'columns' in o and 'columns' in n and o['columns'] != n['columns']
+        if o['sha256'] == n['sha256'] and o['error'] == n['error'] and not cols_moved:
             same += 1
             continue
+        if cols_moved:
+            print(f"{name}: column order {o['columns']} -> {n['columns']}")
+            changed = True
+            if o['sha256'] == n['sha256'] and o['error'] == n['error']:
+                continue
         changed = True
         read = lambda d: collections.Counter(open(os.path.join(d, f"{name}.jsonl"), encoding='utf-8').read().splitlines())
         a, b = read(old_dir), read(new_dir)

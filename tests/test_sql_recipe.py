@@ -75,7 +75,7 @@ def test_recipe_reports_get_run_and_record_hex():
     mods = dict(load_artifacts('android')[0])
     m = mods['chrome_cookies']
     assert callable(m.run)
-    assert m.record_source == [{'label': 'cookies', 'file_key': 'cookies_db', 'table': 'cookies',
+    assert m.record_source == [{'label': m.name, 'file_key': 'cookies_db', 'table': 'cookies',
                                 'rowid_fields': ['raw_rowid']}]
 
 
@@ -97,3 +97,9 @@ def test_paths_and_missing_table(tmp_path, monkeypatch):
     take_open_notes()
     assert sql_recipe.sql_report_rows(paths, {'sql_file': 'db', 'sql_query': 'SELECT x FROM nope'}) == []
     assert any('no such table' in n for n in take_open_notes())
+
+
+def test_made_columns_sit_after_their_source():
+    assert sql_recipe.column_order(['a', '_s', 'b', 'p'], {
+        's_label': ('_s', {}), 'link': ('p', {}), 'link_ok': ('link', {}), 'a': ('a', {})}) == \
+        ['a', '_s', 's_label', 'b', 'p', 'link', 'link_ok']

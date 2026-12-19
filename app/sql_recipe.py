@@ -16,7 +16,10 @@ record_source. The declarations (app/report_api.py):
     sql_paths   {column: (source column, how)}: the archive file a stored path
                 names (artifact_runner.archive_path_of: "base", "after_marker"
                 or "device_path"; "present_only": False keeps a path to a
-                file the extraction lacks), '' when none
+                file the extraction lacks), '' when none; made before the
+                labels, so a label can read it
+
+A made column (label or path) sits right after its source column.
 
 When a query fails only because its table is not in the database, the run
 log says so and the report has no rows (an app version without it).
@@ -74,16 +77,35 @@ def sql_report_rows(paths, decl) -> list:
             if linked:
                 from artifact_runner import archive_path_of
             for row in rows:
-                apply_labels(row, labels)
                 for col, (source, how) in linked.items():
                     row[col] = archive_path_of(paths, row.get(source), how)
-            return rows
+                apply_labels(row, labels)
+            order = column_order(cols, {**linked, **labels})
+            return [{k: row[k] for k in order} for row in rows] if order != cols else rows
         if last is not None and 'no such table' in str(last):
             log_note(f"{key}: {last}; nothing read (an app version without that table)")
             return []
         raise sqlite3.OperationalError(f"no query of this report runs on this database: {last}")
     finally:
         conn.close()
+
+
+def column_order(cols: list, made: dict) -> list:
+    """The query's columns with each made column ({column: (source, ...)},
+    labels and paths) right after its source, or in its place when it has
+    the source's name: a report's column order is the query's."""
+    after: dict = {}
+    for col, spec in made.items():
+        if col not in cols:
+            after.setdefault(spec[0], []).append(col)
+    order = []
+    def place(c):
+        order.append(c)
+        for m in after.pop(c, []):
+            place(m)            # a column made from a made column follows it
+    for c in cols:
+        place(c)
+    return order + [c for rest in after.values() for c in rest]
 
 
 def without_working_columns(rows: list) -> list:
@@ -98,8 +120,8 @@ def without_working_columns(rows: list) -> list:
 
 def default_record_source(decl):
     """Record hex for a report declaring sql_table: its rows' raw_rowid in
-    that table of its sql_file."""
-    return [{'label': _decl(decl, 'sql_table'), 'file_key': _decl(decl, 'sql_file'),
+    that table of its sql_file, named as the report."""
+    return [{'label': _decl(decl, 'name') or _decl(decl, 'sql_table'), 'file_key': _decl(decl, 'sql_file'),
              'table': _decl(decl, 'sql_table'), 'rowid_fields': ['raw_rowid']}]
 
 

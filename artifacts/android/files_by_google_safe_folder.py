@@ -45,39 +45,6 @@ record_source = {
     "rowid_fields": ["raw_id"],
 }
 
-_STORAGE = {1: "/storage/emulated/0"}
-
-
-def run(paths):
-    from artifact_runner import archive_has, device_path_to_ui_path, log_note, open_db_readonly
-
-    conn = open_db_readonly(paths["safe"])
-    try:
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "safe_folder_metadata_table" not in tables:
-            log_note("safe_folder_db has no safe_folder_metadata_table; nothing read")
-            return []
-        rows = []
-        for r in conn.execute("SELECT * FROM safe_folder_metadata_table ORDER BY id"):
-            relative = r["original_file_root_relative_path"] or ""
-            root = _STORAGE.get(r["original_file_storage_location"])
-            original = f"{root}/{relative.lstrip('/')}" if root else relative
-            safe_path = r["file_safe_folder_path"] or ""
-            ui = device_path_to_ui_path(safe_path)
-            present = archive_has(paths, ui)
-            rows.append({
-                "original_path": original,
-                "safe_folder_path": safe_path,
-                "file_modified": r["file_last_modified_timestamp"],
-                "copy_in_archive": "Yes" if present else "No",
-                "storage_location": r["original_file_storage_location"],
-                "copy_link": ui if present else "",
-                "raw_id": r["id"],
-            })
-    finally:
-        conn.close()
-    return rows
-
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
 # declared here, 2026-11-27). Each entry is its own report, named by
@@ -104,9 +71,11 @@ deleted_tables = [{'script': 'safe_folder_deleted',
                  'no code is turned into a word here unless it was checked against a test '
                  'image.\n'
                  '\n'
-                 'file_last_modified_timestamp is shown as in Safe Folder (Unix seconds). '
-                 'original_file_storage_location 1 is internal storage (/storage/emulated/0), '
-                 'as in Safe Folder.\n'
+                 'Columns are named as in Safe Folder: file_modified '
+                 '(file_last_modified_timestamp, Unix seconds), storage_location '
+                 '(original_file_storage_location; 1 is internal storage, /storage/emulated/0), '
+                 'raw_id (id). original_path here is the stored relative path; Safe Folder puts '
+                 'the storage folder in front of it.\n'
                  '\n'
                  'Ids: id is AUTOINCREMENT (checked 2026-11-28 on the Josh Hickman Android 14 and CTF25 Android 15 images), so SQLite does not hand out an id '
                  'again, but an app that re-inserts rows with their old ids (a restore from '
@@ -117,8 +86,8 @@ deleted_tables = [{'script': 'safe_folder_deleted',
                  '\n'
                  'Checked 2026-11-28 on the Josh Hickman Android 14 and CTF25 Android 15 images: no deleted or changed record (1 live on Josh Hickman and '
                  'CTF25); sqlite_sequence says 1 id was ever handed out on each.',
-  'timestamp_fields': {'file_last_modified_timestamp': 's'},
-  'timeline_fields': {'file_last_modified_timestamp': {'meaning': 'file_last_modified_timestamp of '
+  'timestamp_fields': {'file_modified': 's'},
+  'timeline_fields': {'file_modified': {'meaning': 'file_last_modified_timestamp of '
                                                                   'a deleted or older '
                                                                   'safe_folder_metadata_table '
                                                                   'record (Safe Folder file)',
@@ -131,19 +100,35 @@ deleted_tables = [{'script': 'safe_folder_deleted',
   'core_fields': ['status',
                   'original_path',
                   'safe_folder_path',
-                  'file_last_modified_timestamp',
+                  'file_modified',
                   'changed_fields',
                   'how_found',
                   'copies'],
   'file_key': 'safe',
   'table': 'safe_folder_metadata_table',
   'label': 'Safe Folder file',
-  'fields': {'id': 'record_id',
+  'fields': {'id': 'raw_id',
              'original_file_root_relative_path': 'original_path',
-             'original_file_storage_location': 'original_file_storage_location',
+             'original_file_storage_location': 'storage_location',
              'file_safe_folder_path': 'safe_folder_path',
-             'file_last_modified_timestamp': 'file_last_modified_timestamp'},
+             'file_last_modified_timestamp': 'file_modified'},
   'version_fields': ['original_file_root_relative_path',
                      'original_file_storage_location',
                      'file_safe_folder_path'],
   'links': []}]
+
+# The SQLite recipe (sql_recipe): the shared code runs this query. Storage
+# location 1 is /storage/emulated/0 (the only value seen); any other value
+# leaves the stored relative path as it is.
+sql_file = "safe"
+sql_query = """
+    SELECT CASE WHEN original_file_storage_location = 1
+                THEN '/storage/emulated/0/' || ltrim(COALESCE(original_file_root_relative_path, ''), '/')
+                ELSE COALESCE(original_file_root_relative_path, '') END AS original_path,
+           COALESCE(file_safe_folder_path, '') AS safe_folder_path,
+           file_last_modified_timestamp AS file_modified,
+           original_file_storage_location AS storage_location, id AS raw_id
+    FROM safe_folder_metadata_table ORDER BY id
+"""
+sql_paths = {"copy_link": ("safe_folder_path", {"device_path": True})}
+sql_labels = {"copy_in_archive": ("copy_link", {"": "No", "*": "Yes"})}

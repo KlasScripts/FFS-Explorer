@@ -41,11 +41,6 @@ timeline_fields = {'timestamp': {'meaning': "Text or image copied to Gboard's cl
                                  'detail': ['text', 'uri']}}
 media_fields = ["image_path"]
 core_fields = ["timestamp", "text", "uri", "image_path"]
-record_source = [
-    {"label": "Gboard clipboard", "file_key": "clipboard_db", "table": "clips",
-     "rowid_fields": ["raw_rowid"]},
-]
-hidden_fields = ["raw_rowid"]
 
 # Written together, in one second, the first time the clipboard screen is
 # opened. They are Gboard's own help text, not something the user copied.
@@ -64,42 +59,6 @@ def _image_path(app_base: str, uri: str) -> str:
     if not tail or tail in {".", ".."} or any(c in tail for c in "/\\:"):
         return ""
     return f"{app_base}/files/clipboard_image/{tail}"
-
-
-def run(paths):
-    from artifact_runner import archive_has, open_db_readonly
-
-    conn = open_db_readonly(paths["clipboard_db"])
-    try:
-        rows = conn.execute(
-            "SELECT rowid AS raw_rowid, _id, timestamp, text, html_text, uri, item_type, entity_type "
-            "FROM clips ORDER BY timestamp, _id"
-        ).fetchall()
-    finally:
-        conn.close()
-
-    app_base = paths["_app_base_ui_path"]
-    out = []
-    for row in rows:
-        text = row["text"] or ""
-        if text in _SEEDED_CLIPS:
-            continue
-        uri = row["uri"] or ""
-        expected = _image_path(app_base, uri)
-        present = archive_has(paths, expected)
-        out.append({
-            "clip_id": row["_id"],
-            "timestamp": row["timestamp"],
-            "text": text,
-            "html_text": row["html_text"] or "",
-            "uri": uri,
-            "image_path": expected if present else "",
-            "image_missing": "" if present or not expected else f"not in extraction: {expected}",
-            "item_type": row["item_type"],
-            "entity_type": row["entity_type"],
-            "raw_rowid": row["raw_rowid"],
-        })
-    return out
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
@@ -163,3 +122,31 @@ deleted_tables = [{'script': 'gboard_clipboard_deleted',
              'group_id': 'group_id'},
   'version_fields': ['text', 'html_text', 'uri', 'item_type', 'sensitive'],
   'links': []}]
+
+# The SQLite recipe (sql_recipe): the shared code runs this query; below,
+# the clips Gboard writes itself are left out and each image clip is
+# looked for in the extraction.
+sql_file = "clipboard_db"
+sql_table = "clips"
+sql_query = """
+    SELECT _id AS clip_id, timestamp, COALESCE(text, '') AS text,
+           COALESCE(html_text, '') AS html_text, COALESCE(uri, '') AS uri,
+           item_type, entity_type, rowid AS raw_rowid
+    FROM clips ORDER BY timestamp, _id
+"""
+
+
+def run(paths):
+    from artifact_runner import archive_has
+    from sql_recipe import sql_report_rows
+
+    out = []
+    for r in sql_report_rows(paths, globals()):
+        if r["text"] in _SEEDED_CLIPS:
+            continue
+        expected = _image_path(paths["_app_base_ui_path"], r["uri"])
+        present = archive_has(paths, expected)
+        r["image_path"] = expected if present else ""
+        r["image_missing"] = "" if present or not expected else f"not in extraction: {expected}"
+        out.append(r)
+    return out

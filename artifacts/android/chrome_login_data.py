@@ -101,7 +101,6 @@ sql_labels = {"has_password": ("has_password", {0: False, 1: True}),
 
 def run(paths):
     from sql_recipe import sql_report_rows, without_working_columns
-    rows = sql_report_rows(paths, globals())
-    for r in rows:
-        r["login_type"] = _login_type(r["_blacklisted"], r["federation_url"], r["has_password"])
+    rows = [{"login_type": _login_type(r["_blacklisted"], r["federation_url"], r["has_password"]), **r}
+            for r in sql_report_rows(paths, globals())]
     return without_working_columns(rows)

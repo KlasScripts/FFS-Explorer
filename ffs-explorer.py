@@ -144,6 +144,7 @@ from file_table import fields_of as _ft_fields_of, any_set as _ft_any_set, ZipPa
 from file_table import count_flag as _ft_count_flag
 import file_table
 import off_window
+import photo_assets
 import selection_state
 startup_log.step('Qt and app modules loaded')
 
@@ -568,14 +569,14 @@ def _build_photo_index(case_dir: str, rules: dict) -> dict:
     zi = _PHOTO_HEADERS.index('ZUUID')
     for r in rows:
         key, zuuid = get(r, 'asset_path'), get(r, 'ZUUID')
-        if not key or not zuuid or get(r, 'Live Photo') != 'Live Photo' or '.' not in key:
+        if not key or not zuuid or get(r, 'Live Photo') != 'Live Photo':
             continue
-        stem, name = key.rsplit('.', 1)[0], key.rsplit('/', 1)[-1]
-        for ext in ('.MOV', '.mov'):
-            if stem + ext not in index:
+        name = key.rsplit('/', 1)[-1]
+        for video in photo_assets.live_photo_videos(key):   # the one pairing rule
+            if video not in index:
                 vals = [''] * len(_PHOTO_HEADERS)
                 vals[zi] = f"{zuuid} (Live Photo video of {name})"
-                index[stem + ext] = vals
+                index[video] = vals
     return index
 
 
@@ -5056,7 +5057,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             or any(self._photo_key(f.rsplit('/', 1)[0] if '/' in f else '')
                    for f in extra_files))
         has_exif = bool(self._media_exif)
-        has_links = bool(self._attachment_links)
+        has_links = self._has_attachment_links()
         has_inode = self._inode_col_available()
         has_link_count = self._has_link_count_data
         has_dup = bool(self._duplicate_files or getattr(self, '_possible_duplicates', None))
@@ -6593,6 +6594,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             # Grouped on the background thread (_duplicate_groups_for).
             self._duplicate_files, self._duplicate_groups, self._possible_duplicates = duplicates
             self._attachment_links = links
+            self._note_unmatched_photo_links(links)
             gc.freeze()   # these live all session too — see on_metadata_ready
             (self._handset_zone_name, self._acquisition_zone_name,
              self._manual_zone_name,
@@ -7343,6 +7345,23 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         off_window.run(f'media exif {id(results)}', off_window.merged_chunked, base, results,
                        done=apply, still_valid=lambda: self._case_dir == case_dir)
 
+    def _has_attachment_links(self) -> bool:
+        """Any file linked from a report (not only unmatched photo links)."""
+        from db_utils import UNMATCHED_PHOTO_LINKS
+        links = self._attachment_links or {}
+        return len(links) > (1 if UNMATCHED_PHOTO_LINKS in links else 0)
+
+    def _note_unmatched_photo_links(self, links: dict) -> None:
+        """Report rows that name a Photos asset only by its ZUUID link to its
+        files through the Photos Metadata report (B-102): say so when that
+        report has not been run, rather than showing no link."""
+        from db_utils import UNMATCHED_PHOTO_LINKS
+        info = (links or {}).get(UNMATCHED_PHOTO_LINKS)
+        if info and not info[0]['photos_metadata']:
+            self.status_bar.showMessage(
+                f"{info[0]['count']:,} report row(s) name a Photos asset: run the "
+                "Photos Metadata report to link them to their files (Linked Report).", 15000)
+
     def _on_attachment_links_changed(self) -> None:
         """Runs when ArtifactRunnerDialog's parsers_completed fires (see
         artifact_viewer.ArtifactRunnerWorker._register_attachment_links)
@@ -7366,6 +7385,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
         def apply(links):
             self._attachment_links = links
+            self._note_unmatched_photo_links(links)
             self._refresh_current_file_view(preserve_filter=True)
         off_window.run('attachment links', _read_attachment_links, case_dir, done=apply,
                        still_valid=lambda: self._case_dir == case_dir)
@@ -7817,7 +7837,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             (k := self._photo_key(p)) and k in self._photo_index
             for p in children)
         has_exif = bool(self._media_exif)
-        has_links = bool(self._attachment_links)
+        has_links = self._has_attachment_links()
         has_inode = self._inode_col_available()
         has_link_count = self._has_link_count_data
         has_dup = bool(self._duplicate_files or getattr(self, '_possible_duplicates', None))
@@ -7966,7 +7986,7 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             (k := self._photo_key(p)) and k in self._photo_index
             for p in files)
         has_exif = bool(self._media_exif)
-        has_links = bool(self._attachment_links)
+        has_links = self._has_attachment_links()
         has_inode = self._inode_col_available()
         has_link_count = self._has_link_count_data
         has_dup = bool(self._duplicate_files or getattr(self, '_possible_duplicates', None))

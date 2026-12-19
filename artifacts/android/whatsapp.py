@@ -1292,6 +1292,8 @@ deleted_tables = [{'script': 'whatsapp_deleted',
              'key': '_id',
              'report': 'whatsapp_deleted_chats'}]},
  {'script': 'whatsapp_deleted_media',
+  # the attachment file, when still there, as the main report makes it (B-102)
+  'stored_paths': {'media_path': {'base': _MEDIA_BASE}},
   'name': 'WhatsApp — Deleted & Changed Media',
   'description': 'Deleted and changed WhatsApp media records from msgstore.db (table '
                  'message_media). Live media are in WhatsApp Messages; deleted and changed '

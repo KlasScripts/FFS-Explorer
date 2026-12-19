@@ -1935,12 +1935,43 @@ def load_attachment_links(conn: 'sqlite3.Connection') -> dict:
     Report" column reads this whole, small table once per case-open
     (same chokepoint as header_types/media_metadata) rather than
     querying per-row."""
+    import photo_assets
     results: dict = {}
+    by_uuid: dict = {}
     for ui_path, script_name, row_id, label in conn.execute(
             'SELECT ui_path, script_name, row_id, label FROM artifact_attachment_links'):
-        results.setdefault(ui_path, []).append(
-            {'script_name': script_name, 'row_id': row_id, 'label': label})
+        link = {'script_name': script_name, 'row_id': row_id, 'label': label}
+        if ui_path.startswith(photo_assets.LINK_PREFIX):
+            by_uuid.setdefault(ui_path[len(photo_assets.LINK_PREFIX):], []).append(link)
+        else:
+            results.setdefault(ui_path, []).append(link)
+    if by_uuid:
+        # A row naming a Photos asset by its ZUUID (photo_uuid_fields) links
+        # to that asset's files as the Photos Metadata report lists them, the
+        # same source as the File Browser's ZUUID column (B-102). Without that
+        # report they stay unmatched, kept under UNMATCHED_PHOTO_LINKS.
+        files = photo_assets.zuuid_files(conn)
+        unmatched = 0
+        for zuuid, links in by_uuid.items():
+            paths = (files or {}).get(zuuid)
+            if not paths:
+                unmatched += len(links)
+                continue
+            for path, _note in paths:
+                have = results.setdefault(path, [])
+                seen = {(x['script_name'], x['row_id']) for x in have}
+                have.extend(x for x in links if (x['script_name'], x['row_id']) not in seen)
+        if unmatched:
+            results[UNMATCHED_PHOTO_LINKS] = [{'count': unmatched,
+                                               'photos_metadata': files is not None}]
     return results
+
+
+# load_attachment_links' key for report rows naming a Photos asset whose
+# file it could not find: {'count', 'photos_metadata': whether that report
+# has been run}. Not a path: no file has it.
+UNMATCHED_PHOTO_LINKS = '\x00unmatched photo links'
+
 
 
 def save_nested_archive_failure(conn: 'sqlite3.Connection',

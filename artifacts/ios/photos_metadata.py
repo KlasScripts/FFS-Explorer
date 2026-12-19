@@ -511,6 +511,7 @@ def run(paths):
 # plus the report's own: name, description, core_fields, timestamp_fields.
 # Never joined to other tables; links compare ids only.
 deleted_tables = [{'script': 'photos_deleted_assets',
+  'photo_uuid_fields': ['ZUUID'],
   'name': 'Photos — Deleted & Changed Assets',
   'description': 'Deleted and changed photo and video records from Photos.sqlite (table '
                  'ZASSET): file name and folder, when taken and added, location, size, and the '

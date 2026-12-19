@@ -46,6 +46,7 @@ def test_links_read_off_the_window_then_applied(tmp_path, monkeypatch):
 
     refreshed = []
     win = SimpleNamespace(_case_dir=str(tmp_path), _attachment_links={},
+                          _note_unmatched_photo_links=lambda _links: None,
                           _refresh_current_file_view=lambda **kw: refreshed.append(kw))
     m.FastZipBrowser._on_attachment_links_changed(win)
     assert refreshed == []                       # nothing applied on the call itself
@@ -59,6 +60,7 @@ def test_no_case_clears_at_once():
     m = _main()
     refreshed = []
     win = SimpleNamespace(_case_dir=None, _attachment_links={'x': []},
+                          _note_unmatched_photo_links=lambda _links: None,
                           _refresh_current_file_view=lambda **kw: refreshed.append(kw))
     m.FastZipBrowser._on_attachment_links_changed(win)
     assert win._attachment_links == {} and refreshed == [{'preserve_filter': True}]

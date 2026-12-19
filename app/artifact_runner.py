@@ -1310,7 +1310,8 @@ def _load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple
 _DELETED_TABLE_MODULE_KEYS = ('name', 'description', 'warning', 'core_fields', 'hidden_fields',
                               'files', 'optional_files',
                               'timestamp_fields', 'timeline_fields', 'timeline_skip',
-                              'media_fields', 'link_fields', 'category', 'app_group_label')
+                              'media_fields', 'link_fields', 'photo_uuid_fields',
+                              'category', 'app_group_label')
 
 # Columns of every deleted-records report kept out of the default view.
 DELETED_HIDDEN_FIELDS = ['record', 'recovered', 'recovery_method', 'recovery_version',
@@ -1352,6 +1353,11 @@ def _deleted_table_module(platform: str, main_script: str, main, entry: dict, ta
         except (OSError, TypeError):
             pass
     m.recovered_records = [spec]
+    if spec.get('stored_paths'):
+        # the file a deleted record names, when still there (B-102)
+        cols = [stored_path_column(f) for f in spec['stored_paths']]
+        m.link_fields = list(getattr(m, 'link_fields', None) or []) + cols
+        m.media_fields = list(getattr(m, 'media_fields', None) or []) + cols
     if spec.get('decode') and isinstance(getattr(m, 'description', None), str):
         # the status only a decoded field can give (said once, here, for
         # every such report rather than in each description)
@@ -1988,10 +1994,47 @@ def recovered_records_report(module, paths: dict) -> list[dict]:
     seen_values: dict = {}       # (table, column) -> values in live and recovered rows
     carvers: dict = {}           # database file -> its ReportCarver (one carve per file)
     try:
-        return _recovered_records_rows(module, paths, rows, seen_values, carvers)
+        return _link_stored_paths(module, paths,
+                                  _recovered_records_rows(module, paths, rows, seen_values, carvers))
     finally:
         for c in carvers.values():
             c.close()
+
+
+def stored_path_column(field: str) -> str:
+    """The column a deleted report's `stored_paths` entry for *field* adds:
+    the archive file the stored path names, when it is in the extraction."""
+    return f"{field}_file"
+
+
+def _link_stored_paths(module, paths: dict, rows: list) -> list:
+    """`stored_paths` in a deleted_tables entry, {report field: how}: a
+    deleted or changed record can name a file (an attachment) that is still
+    in the extraction. The stored value becomes that file's archive path
+    the way the main report makes it, in stored_path_column(field), linked
+    and shown like any media column (B-102). *how*: {"base": a ui path the
+    stored relative path sits under}, {"after_marker": text after which the
+    path is relative to the app's folder (resolve_path_after_marker)}, or
+    {"device_path": True} (device_path_to_ui_path). Blank when the file is
+    not in the extraction: never a guessed path."""
+    for spec in getattr(module, 'recovered_records', ()):
+        for field, how in (spec.get('stored_paths') or {}).items():
+            col = stored_path_column(field)
+            for r in rows:
+                if col in r or r.get('source_table') not in (None, spec['table']):
+                    continue
+                value = str(r.get(field) or '').strip()
+                ui = ''
+                if value and how.get('base'):
+                    base = how['base']
+                    ui = f"{base.rstrip('/')}/{value.lstrip('/')}"
+                elif value and how.get('after_marker'):
+                    ui = resolve_path_after_marker(paths.get('_app_base_ui_path', ''),
+                                                   value, how['after_marker'])
+                elif value and how.get('device_path'):
+                    ui = device_path_to_ui_path(value)
+                r[col] = ui if ui and archive_has(paths, ui) else ''
+    return rows
 
 
 def _recovered_records_rows(module, paths, rows, seen_values, carvers) -> list[dict]:

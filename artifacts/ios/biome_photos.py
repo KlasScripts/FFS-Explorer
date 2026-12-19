@@ -35,6 +35,8 @@ core_fields = [
 ]
 timestamp_fields = {"segb_timestamp": "s", "moved_to_trash": "cocoa_s"}
 link_fields = ["source_path"]
+# The asset's files (and picture) through Photos Metadata, by ZUUID (B-102).
+photo_uuid_fields = ["asset_identifier"]
 
 _LOG = logging.getLogger(__name__)
 _RECORD_ERRORS = (DecodeError, ValueError, TypeError, KeyError, IndexError, struct.error)

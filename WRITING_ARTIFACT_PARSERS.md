@@ -283,6 +283,35 @@ prefix.
 attachment_path = f"{paths['_app_base_ui_path']}/{row['media_column']}"
 ```
 
+**A Photos asset named only by its ZUUID** (Biome, AirDrop shares,
+deletion history: no file path in the row). Declare the column:
+`photo_uuid_fields = ["asset_identifier"]`. Write no path code: the asset's
+files are found from the Photos Metadata report (`photo_assets`, the same
+source as the File Browser's ZUUID column, a Live Photo's `.MOV` included)
+when the links are read, so the order reports ran in does not matter. The
+photo then names your report in its "Linked Report" column, and in your
+report the column shows the photo's thumbnail with the UUID as its text.
+Without a Photos Metadata run the File Browser says so. Examples:
+`biome_photos.py`, `airdrop_files.py`, `photos_deletion_history.py`; a
+deleted-records table declares it in its `deleted_tables` entry
+(`photos_metadata.py`).
+
+**A deleted record that names a file** (an attachment path in a deleted
+media row). In its `deleted_tables` entry declare how the stored value
+becomes an archive path, the same way your main report makes it:
+`'stored_paths': {'media_path': {'base': _MEDIA_BASE}}` (a relative path
+under a fixed folder), `{'after_marker': 'com.example.app/'}` (via
+`resolve_path_after_marker` from the app's folder) or `{'device_path':
+True}` (an `/storage/emulated/0/...` path). The report gains
+`media_path_file`: the file when it is still in the extraction, blank
+otherwise, linked and shown like any media column. Examples:
+`whatsapp_deleted_media` (Android `whatsapp.py`),
+`google_messages_deleted_parts`.
+
+`tests/test_photo_uuid_links.py` lists every report column that looks like
+a path or an id but is not linked; a new one fails it until it is linked or
+given a one-line reason there.
+
 **Images stored inside a database (BLOB columns).** The embedded-media sweep
 shows them as children of the database, named
 `<db>-<table>-<column>-<rowid><ext>`. To link a report row to one, put

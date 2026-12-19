@@ -336,11 +336,12 @@
         "10": "Chat Groups lists conversation_id first, the same conversations primary key as the message rows.",
         "11": "Chat Groups adds Last Incoming Notification from the People conversation list. The shortcut id is conversations._id. Hidden on message rows. Blank when the file is absent or the chat has no time.",
         "12": "Chat Groups no longer shows Last Incoming Notification. A later re-post of an old notification moves that time, so it is not a marker for a deleted last message.",
+        "16": "Deleted & Changed Parts: a deleted record's cached attachment links to its file when still there (B-102).",
         "2": "Removed local _display_name()/_resolve_cache_path() in favor of shared first_nonempty(default=...)/resolve_path_after_marker() (no output change).",
         "9": "The first column is conversation_id, the conversations primary key. That is the Chat Groups key and the id Recent Message Notifications stores for this app. It is not the SMS thread id."
       },
-      "hash": "6067cefc3e4b7979",
-      "version": 15
+      "hash": "21ac569d3c0c1362",
+      "version": 16
     },
     "android:google_messages_deleted": {
       "changelog": {},
@@ -363,9 +364,11 @@
       "version": 1
     },
     "android:google_messages_deleted_parts": {
-      "changelog": {},
-      "hash": "75cb45e0001f4925",
-      "version": 2
+      "changelog": {
+        "3": "Adds local_cache_path_file: the cached attachment when still in the extraction, linked and shown (B-102)."
+      },
+      "hash": "02430957c6170281",
+      "version": 3
     },
     "android:groupme": {
       "changelog": {
@@ -548,10 +551,11 @@
         "23": "Text is now exactly the stored message text. The labels this report writes (calls, system lines, Photo/GIF/Sticker, location kind, Poll, unknown types) moved to a new Event column, and poll options and vote counts to Poll Options and Poll Votes. Chat Groups counts calls from Event, so typed words such as \"video call\" are no longer counted as calls. Group lines no longer say \"You\" on one phone's evidence: an empty action 11 is \"Group created\", action 15 is \"Made an admin\", and left/removed/made-admin lines name the person stored in message_system_chat_participant. Re-run: Text of call, system, media, location and poll rows changes.",
         "24": "Direction of a system row (message type 7) is now System, not Sent, and Chat Groups no longer counts those rows as outgoing. The database stores from_me 1 on every system row, including groups dated years before the phone's first message (Pixel 7a image: 165 of 165), so from_me does not show who acted. A new from_me column shows the stored value. Re-run: system rows change from Sent to System; Outgoing counts on Chat Groups go down.",
         "3": "record_source expanded from 2 entries (Message, Chat) to 12: every other joined table's rowid status was checked against real WhatsApp casework (jid/message_media/message_location/wa_contacts all confirmed genuine INTEGER PRIMARY KEY rowid aliases -- wa_contacts specifically was previously flagged unconfirmed, now resolved). New SELECT columns added for the four wa_contacts joins' own _id (jid/media/location needed none -- media/location's rowid is provably identical to the already-captured message_id). New entries: Chat/Sender JID + their Mapped (LID) variants, Media, Location, Chat/Sender Contact + Mapped variants -- all newly-added id fields kept out of the Report table via hidden_fields (plumbing only, already resolved into visible columns).",
+        "30": "Deleted & Changed Media: a deleted record's attachment links to its file when still in the extraction (B-102).",
         "4": "Media/Location record_source entries gained presence_fields (media_path / latitude) -- their reused rowid (message_id) is always populated regardless of whether that LEFT JOIN matched, so it alone couldn't tell the Hex panel's per-row combo whether to list them; now correctly hidden for a row whose join found nothing."
       },
-      "hash": "dcdf0f0b0e03a586",
-      "version": 29
+      "hash": "2ff72239851db2c3",
+      "version": 30
     },
     "android:whatsapp_deleted": {
       "changelog": {},
@@ -574,9 +578,11 @@
       "version": 1
     },
     "android:whatsapp_deleted_media": {
-      "changelog": {},
-      "hash": "a9fa84e2fa41f6b6",
-      "version": 2
+      "changelog": {
+        "3": "Adds media_path_file: the attachment file when still in the extraction, linked and shown (B-102)."
+      },
+      "hash": "60f16e91c382dd80",
+      "version": 3
     },
     "android:whatsapp_deleted_thumbnails": {
       "changelog": {},
@@ -597,10 +603,11 @@
       "changelog": {
         "3": "Combined Photos imports, Biome shares and AirDrop events from the case\u2019s shared Unified Log database. Rows retain their original evidence source.",
         "5": "Shows one chronological set of plain-language AirDrop observations with fewer default columns, raw evidence available through All columns, and a right-click Unified Log context view.",
-        "8": "Adds iOS 18.4 transfer outcome rows (accepted, declined, not accepted, completed with size, receiver declined or did not answer) and a Kind column (Transfer / Background). Checked against an owner's iPhone 12 AirDrop test, 2026-12-08."
+        "8": "Adds iOS 18.4 transfer outcome rows (accepted, declined, not accepted, completed with size, receiver declined or did not answer) and a Kind column (Transfer / Background). Checked against an owner's iPhone 12 AirDrop test, 2026-12-08.",
+        "9": "Biome share rows link to the shared photo through Photos Metadata (by ZUUID) (B-102)."
       },
-      "hash": "6349881f448b4b21",
-      "version": 8
+      "hash": "b53bc42d4191eb5b",
+      "version": 9
     },
     "ios:airdrop_unified_logs": {
       "changelog": {},
@@ -620,9 +627,11 @@
       "version": 3
     },
     "ios:biome_photos": {
-      "changelog": {},
-      "hash": "9cf8982e0ac42090",
-      "version": 4
+      "changelog": {
+        "5": "Each row links to its photo through Photos Metadata (by ZUUID): the photo names this report in Linked Report, and the asset column shows the photo (B-102)."
+      },
+      "hash": "de1a114885891727",
+      "version": 5
     },
     "ios:device_info": {
       "changelog": {
@@ -692,9 +701,11 @@
       "version": 2
     },
     "ios:photos_deleted_assets": {
-      "changelog": {},
-      "hash": "930f29b3e33dac1d",
-      "version": 3
+      "changelog": {
+        "4": "A deleted or changed asset whose file is still in the case links to it through Photos Metadata, by ZUUID (B-102)."
+      },
+      "hash": "6bf64ab6eac3979d",
+      "version": 4
     },
     "ios:photos_deleted_extended_attributes": {
       "changelog": {},
@@ -702,17 +713,20 @@
       "version": 1
     },
     "ios:photos_deletion_history": {
-      "changelog": {},
-      "hash": "4033133062d5ed6c",
-      "version": 5
+      "changelog": {
+        "6": "A deleted asset whose file is still in the case links to it through Photos Metadata (by ZUUID) (B-102)."
+      },
+      "hash": "960ebb7726d9846f",
+      "version": 6
     },
     "ios:photos_metadata": {
       "changelog": {
         "10": "Shows each asset's Photos ZUUID (ZASSET.ZUUID) and marks Live Photos (ZKINDSUBTYPE 2); the File Browser shows a Live Photo's ZUUID on its same-named .MOV, labelled. Re-run Photos Metadata to fill them.",
-        "11": "No change to this report's rows: its file changed for its deleted-records report (ZREVERSELOCATIONDATA no longer makes a record Changed)."
+        "11": "No change to this report's rows: its file changed for its deleted-records report (ZREVERSELOCATIONDATA no longer makes a record Changed).",
+        "12": "Photos \u2014 Deleted & Changed Assets rows link to a file still in the case, by ZUUID (B-102)."
       },
-      "hash": "1727a4974aca70a4",
-      "version": 11
+      "hash": "efec6462c71d4541",
+      "version": 12
     },
     "ios:safari_bookmarks": {
       "changelog": {},

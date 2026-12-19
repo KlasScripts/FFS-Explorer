@@ -25,6 +25,9 @@ app_path = "mobile/Media/PhotoData"
 files = {"photos_db": "Photos.sqlite"}
 optional_files = {"photos_wal": "Photos.sqlite-wal", "photos_shm": "Photos.sqlite-shm"}
 
+# A deleted asset whose file is still in the case (trashed, not yet purged)
+# links to it through Photos Metadata, by ZUUID (B-102).
+photo_uuid_fields = ["asset_uuid"]
 core_fields = ["deletion_recorded", "asset_uuid", "asset_row_id", "moved_to_trash",
                "deletion_reason", "asset_row_inserted", "transaction_context"]
 timestamp_fields = {field: "cocoa_s" for field in

@@ -79,6 +79,9 @@ def test_recovered_report_is_declared_consistently(plat, script):
         names |= decoded
         names |= set((spec.get('blob_files') or {}).values())
         names |= {lk['name'] for lk in spec.get('links') or ()}
+        # stored_paths: a report field's stored path -> its file column (B-102)
+        assert set(spec.get('stored_paths') or ()) <= set(spec['fields'].values()), spec['table']
+        names |= {ar.stored_path_column(f) for f in spec.get('stored_paths') or ()}
     for f in getattr(m, 'timestamp_fields', {}) or {}:
         assert f in names or f.split('.', 1)[0] in names, f'timestamp field {f} is not a report field'
     for f in getattr(m, 'media_fields', ()) or ():

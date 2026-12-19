@@ -237,7 +237,8 @@ def run_job(spec: dict) -> list[dict]:
                     link_fields = getattr(mod, 'media_fields', None)
                 try:
                     result['links'] = build_attachment_links(
-                        name, rows, link_fields, getattr(mod, 'name', name))
+                        name, rows, link_fields, getattr(mod, 'name', name),
+                        getattr(mod, 'photo_uuid_fields', None))
                 except Exception as exc:
                     result['links_error'] = str(exc)
             del rows

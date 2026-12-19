@@ -133,7 +133,8 @@ def list_completed_artifacts(case_conn: sqlite3.Connection) -> list[str]:
 
 
 def build_attachment_links(script_name: str, rows: list[dict],
-                           media_fields: list | None, label: str) -> list[dict]:
+                           media_fields: list | None, label: str,
+                           uuid_fields: list | None = None) -> list[dict]:
     """[{ui_path, row_id, label}] for the File Browser's "Linked Report"
     column (added 2026-10-12, direct request: "if a[n] messaging report
     ha[s] a[n] attachment... you could filter for sms in that column
@@ -168,12 +169,20 @@ def build_attachment_links(script_name: str, rows: list[dict],
     this report references at once; the exact row is only needed once
     an examiner has already decided to jump to it via the right-click
     menu, which labels each option by its own row_id instead."""
-    if not media_fields or not rows:
+    if not (media_fields or uuid_fields) or not rows:
         return []
+    import photo_assets
     links = []
     for i, row in enumerate(rows):
         row_id = i + 1
-        for field in media_fields:
+        # a Photos asset named only by its ZUUID (photo_uuid_fields): linked
+        # by that id and matched to its files when the links are read
+        # (db_utils.load_attachment_links, photo_assets), B-102
+        for field in uuid_fields or ():
+            key = photo_assets.link_key(row.get(field))
+            if key:
+                links.append({'ui_path': key, 'row_id': row_id, 'label': label})
+        for field in media_fields or ():
             value = row.get(field)
             if not value:
                 continue

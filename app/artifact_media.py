@@ -254,7 +254,12 @@ class MediaThumbnailDelegate(QStyledItemDelegate):
         paint_landed_outline(painter, option, index)
 
     def _paint_thumbnail(self, painter, option, index):
-        ui_path = index.data(Qt.ItemDataRole.DisplayRole) or ''
+        from highlight_delegate import MEDIA_PATH_ROLE
+        # an id column (a Photos ZUUID) names its file through the model;
+        # with no file found the id itself is drawn as text (B-102)
+        found = index.data(MEDIA_PATH_ROLE)
+        ui_path = (index.data(Qt.ItemDataRole.DisplayRole) or '') if found is None else found
+        id_text = (index.data(Qt.ItemDataRole.DisplayRole) or '') if found is not None else ''
         painter.save()
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         bg = option.palette.highlight() if selected else option.palette.base()
@@ -280,8 +285,9 @@ class MediaThumbnailDelegate(QStyledItemDelegate):
             painter.drawRect(x, y, THUMB_CELL_SIZE, THUMB_CELL_SIZE)
             x += THUMB_CELL_SIZE + _PAD
 
-        if ui_path and self.show_filename:
-            name = ui_path.rsplit('/', 1)[-1]
+        if (ui_path and self.show_filename) or id_text:
+            # an id column keeps showing its id (the value the header names)
+            name = id_text or ui_path.rsplit('/', 1)[-1]
             avail = option.rect.right() - x - _PAD
             if avail > 16:
                 painter.setPen(fg)

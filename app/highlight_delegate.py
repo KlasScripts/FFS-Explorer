@@ -13,6 +13,9 @@ from PySide6.QtCore import QRect, QRectF, Qt
 # Bookmarks cell. Any table without them paints as before.
 LANDED_ROLE = Qt.ItemDataRole.UserRole + 60
 BOOKMARK_COLORS_ROLE = Qt.ItemDataRole.UserRole + 61
+# A report cell's picture when the cell holds an id, not a path (a Photos
+# ZUUID, photo_uuid_fields): the file to show, '' for none (B-102).
+MEDIA_PATH_ROLE = Qt.ItemDataRole.UserRole + 62
 LANDED_COLOR = QColor("#d35400")      # an outline, never a fill: fills are bookmark colours
 
 

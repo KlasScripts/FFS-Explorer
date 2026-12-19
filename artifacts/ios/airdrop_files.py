@@ -56,6 +56,9 @@ timeline_skip = {
     "segb_timestamp": "Biome event time is included in the common Timestamp",
 }
 link_fields = ["media_path", "source_path"]
+# A Biome share names the asset only by its ZUUID: linked through Photos
+# Metadata as well (B-102).
+photo_uuid_fields = ["asset_uuid"]
 
 _LEGACY_STREAM = "_DKEvent.Photos.Share.Airdrop"
 _MODERN_STREAM = "Photos.Share"

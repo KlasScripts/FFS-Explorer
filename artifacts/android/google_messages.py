@@ -332,6 +332,8 @@ deleted_tables = [{'script': 'google_messages_deleted',
              'key': '_id',
              'report': 'google_messages_deleted_conversation_rows'}]},
  {'script': 'google_messages_deleted_parts',
+  # the cached attachment, when still there, as the main report finds it (B-102)
+  'stored_paths': {'local_cache_path': {'after_marker': 'com.google.android.apps.messaging/'}},
   'name': 'Google Messages — Deleted & Changed Parts',
   'description': 'Deleted and changed Google Messages parts records from bugle_db (table '
                  "parts: a message's text and each of its attachments is a parts row). Live "

@@ -46,6 +46,7 @@ import validation_store
 import parser_validation
 import parser_versions
 import off_window
+import photo_assets
 import app_icons
 
 
@@ -160,7 +161,7 @@ class _ReportSortWorker(QThread):
 # landed on, outlined until another report or chat is opened or another jump
 # is made (never saved).
 BOOKMARKS_HEADER = "Bookmarks"
-from highlight_delegate import BOOKMARK_COLORS_ROLE, LANDED_ROLE  # noqa: E402  (painted there)
+from highlight_delegate import BOOKMARK_COLORS_ROLE, LANDED_ROLE, MEDIA_PATH_ROLE  # noqa: E402  (painted there)
 _ROW_TINT_ALPHA = 70          # of 255: the row's tint; the Bookmarks cell is full colour
 
 
@@ -409,7 +410,26 @@ class ArtifactTableModel(QAbstractTableModel):
         names = set(col_names) if col_names else set()
         self._media_cols = {vis_i for vis_i, real_i in enumerate(self._visible_idx)
                             if self._columns[real_i] in names}
+        self._media_resolvers = {}
         self.layoutChanged.emit()
+
+    def set_media_id_columns(self, col_names, resolve) -> None:
+        """Columns holding an id whose file is found by *resolve(value) ->
+        ui_path or ''* (a Photos ZUUID, photo_uuid_fields, B-102): painted
+        as thumbnails like media columns, the value itself unchanged for
+        sorting, filtering and export. Call after set_media_columns()."""
+        names = set(col_names) if col_names else set()
+        cols = {vis_i for vis_i, real_i in enumerate(self._visible_idx)
+                if self._columns[real_i] in names}
+        self._media_resolvers = dict.fromkeys(cols, resolve)
+        self._media_cols |= cols
+        self.layoutChanged.emit()
+
+    def refresh_media_ids(self) -> None:
+        """Repaint the id columns (their lookup has arrived)."""
+        for col in getattr(self, '_media_resolvers', {}):
+            if self.rowCount():
+                self.dataChanged.emit(self.index(0, col), self.index(self.rowCount() - 1, col))
 
     def media_columns(self) -> set:
         return set(self._media_cols)
@@ -595,9 +615,17 @@ class ArtifactTableModel(QAbstractTableModel):
         return str(val)
 
     def _extra_data(self, index, role):
-        """Bookmark colours and the landed row, by rowid."""
+        """Bookmark colours and the landed row, by rowid; an id column's file."""
         if index.row() >= len(self._rowids):
             return None
+        resolve = getattr(self, '_media_resolvers', {}).get(index.column())
+        if role == MEDIA_PATH_ROLE:
+            return resolve(self.data(index)) if resolve else None
+        if role == Qt.ItemDataRole.ToolTipRole and resolve:
+            found = resolve(self.data(index))
+            return (f"{self.data(index)}\nPhoto: {found} (by ZUUID, from Photos Metadata)" if found
+                    else f"{self.data(index)}\nNo file for this asset (Photos Metadata not run, "
+                         "or the file is not in this extraction)")
         rowid = self._rowids[index.row()]
         if role == LANDED_ROLE:
             return self._landed is not None and rowid == self._landed
@@ -1563,7 +1591,8 @@ class ArtifactRunnerWorker(QThread):
             link_fields = getattr(module, 'link_fields', None)
             if link_fields is None:
                 link_fields = getattr(module, 'media_fields', None)
-            links = build_attachment_links(script_name, rows, link_fields, label)
+            links = build_attachment_links(script_name, rows, link_fields, label,
+                                           getattr(module, 'photo_uuid_fields', None))
             save_attachment_links(case_conn, script_name, links)
             if links:
                 self.log.emit(f"  Linked {len(links)} attachment(s) to this report.")
@@ -4583,6 +4612,10 @@ class ArtifactViewerMixin:
         # (MediaThumbnailDelegate in artifact_media.py, _on_art_thumbs_wanted).
         self._art_media_delegate.show_filename = True
         self._art_table_model.set_media_columns(media_fields)
+        uuid_fields = [c for c in (getattr(mod, 'photo_uuid_fields', ()) if mod else ()) if c in cols]
+        if uuid_fields:
+            self._art_table_model.set_media_id_columns(uuid_fields, self._art_photo_file)
+            self._art_load_photo_files()
         self._art_hex_media_field = None   # see _art_resolve_row_attachment
         media_col_idx = self._art_table_model.media_columns()
         for col in range(self._art_table_model.columnCount()):
@@ -4650,6 +4683,36 @@ class ArtifactViewerMixin:
         if worker is not None:
             self._retire_worker(worker)
             self._art_media_thumb_worker = None
+
+    def _art_load_photo_files(self) -> None:
+        """The Photos ZUUID -> files lookup (photo_assets, from the Photos
+        Metadata report) for a report's photo_uuid_fields pictures, read
+        off the window, then those cells repaint (B-102)."""
+        case_dir = self._case_dir
+        if not case_dir:
+            return
+
+        def read(case_dir):
+            with closing(_open_results_db(case_dir)) as conn:
+                return photo_assets.zuuid_files(conn) or {}
+
+        def done(files):
+            self._art_zuuid_files = (case_dir, files)
+            self._art_table_model.refresh_media_ids()
+        off_window.run('report photo files', read, case_dir, done=done,
+                       still_valid=lambda: self._case_dir == case_dir)
+
+    def _art_photo_file(self, zuuid) -> str:
+        """The asset's own file in this extraction, or '' (none found, or
+        the lookup not read yet)."""
+        held = getattr(self, '_art_zuuid_files', None)
+        if not held or held[0] != self._case_dir or not zuuid:
+            return ''
+        files = getattr(self, 'full_metadata', None) or {}
+        for path, note in held[1].get(str(zuuid).strip().upper(), ()):
+            if not note and path in files:
+                return path
+        return ''
 
     def _on_art_thumbs_wanted(self, paths: list) -> None:
         """Make the thumbnails of the cells on screen, one batch at a time,

@@ -10,7 +10,7 @@ have images/video but they are always going to be icon or some such
 thing that will never be of use... i would like a [list] of sqlite db
 that are not worth looking at."
 
-Same architecture as research_store.py/photo_flags.json/parser_versions.json
+Same architecture as photo_flags.json/parser_versions.json
 — a hand-editable JSON file, GLOBAL (cross-case, since "this database is
 always noise" is a property of the app/database itself, not one specific
 case — the same map_cache.db is exactly as uninteresting on every other
@@ -80,7 +80,7 @@ def _check_platform(platform: str) -> str:
 def store_path(platform: str) -> str:
     """Location of embedded_media_skip_list_<platform>.json (next to the
     exe when frozen, else config/ — same dev/frozen-path convention as
-    research_store.py/photo_flags.json). One file per platform — see the
+    photo_flags.json). One file per platform — see the
     module's own docstring for why."""
     _check_platform(platform)
     name = f"embedded_media_skip_list_{platform}.json"

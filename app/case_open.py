@@ -292,9 +292,6 @@ class CaseOpenMixin:
         self.folder_map = folder_map
         # parsed LevelDB folders from the snapshot (None: work them out)
         self._stored_leveldb_dirs = extras.get('leveldb_dirs')
-        # New case: research colors depend on this device's iOS version
-        self._research_row_cache = {}
-        self._research_ios_cache = None
         self.guid_to_bundle = guid_map
         self.zip_names = zip_names
         self._adapter = ffs_adapter

@@ -15,7 +15,7 @@ script_name is just the .py stem), so platform must be part of the key or
 the two would silently collide.
 
 Global JSON file, shared across all cases, hand-editable — same
-dev-vs-frozen path convention as research_store.py (next to the exe when
+dev-vs-frozen path convention as parser_versions.py (next to the exe when
 frozen, else config/ beside the source), and the same load/write shape.
 """
 

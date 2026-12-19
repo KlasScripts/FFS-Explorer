@@ -38,8 +38,8 @@ class SelectionTicksMixin:
         # 2026-10-02 alongside the folder-checkbox 2/3-click cycle
         # below. This still correctly catches the real, confirmed bug
         # found 2026-10-01 (any unrelated data-role change — e.g.
-        # _refresh_research_styling restyling the synthetic "Selected
-        # Only" root item — fires itemChanged too, not just a real
+        # restyling the synthetic "Selected Only" root item, as the
+        # retired research colouring did — fires itemChanged too, not just a real
         # click): if Qt's reported checkState already matches what
         # _tree_check_state_for says it should be, nothing real
         # changed, so there's nothing to do. Any genuine disagreement
@@ -1151,7 +1151,6 @@ class SelectionTicksMixin:
             if child_path in self.folder_map:
                 child.setCheckable(True)
                 child.setCheckState(self._tree_check_state_for(child_path))
-                self._research_tree_style(child, child_path)
             if child_path in full_expand or (
                     child_path in chain and not (opens and opens(child_path))):
                 placeholder = QStandardItem()

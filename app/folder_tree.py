@@ -188,7 +188,6 @@ class FolderTreeMixin:
         item.setEditable(False)
         item.setCheckable(True)
         item.setCheckState(check_state)
-        self._research_tree_style(item, ui_path)
         if self.folder_map.get(ui_path):
             placeholder = QStandardItem()
             placeholder.setData(_TREE_PLACEHOLDER, Qt.ItemDataRole.UserRole)
@@ -583,7 +582,6 @@ class FolderTreeMixin:
             self._bookmark_submenu(
                 menu, partial(self._collect_bookmark_paths, folder_path))
             self._bm_add_insitu_jumps(menu, folder_path)
-            self._research_menu_action(menu, folder_path)
             menu.addSeparator()
             # Offered whenever this folder either still looks like a real,
             # undecoded LevelDB directory (folder_map still shows its own
@@ -888,7 +886,6 @@ class FolderTreeMixin:
                 item.setEditable(False)
                 item.setCheckable(True)
                 item.setCheckState(self._tree_check_state_for(p))
-                self._research_tree_style(item, p)
                 try:
                     parent_item.appendRow(item)
                     if self.folder_map.get(p):

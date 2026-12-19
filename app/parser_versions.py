@@ -12,7 +12,7 @@ changelog entry means exactly that: the script changed and nobody
 recorded why, surfaced honestly rather than guessed at.
 
 Global (cross-case) JSON store, same dev/frozen-path convention and
-mtime+size load cache as research_store.py, keyed "{platform}:{script_name}"
+mtime+size load cache as the other config stores, keyed "{platform}:{script_name}"
 (matching validation_store.py, since e.g. ios:whatsapp/android:whatsapp
 are different parsers sharing a filename).
 """

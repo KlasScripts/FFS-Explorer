@@ -141,8 +141,6 @@ class FileTableModel(QAbstractTableModel):
 
     # Research-status styling callbacks (ui_path -> QColor|None / str|None),
     # injected by _set_file_model so every model construction site gets them.
-    _research_fg  = None
-    _research_tip = None
     # A nested archive's DOS-only time (nested_archive.MDATE_LOCAL): local,
     # zone unknown. Shown orange with a tooltip, sorted after real times.
     _local_time_tip = None
@@ -306,10 +304,6 @@ class FileTableModel(QAbstractTableModel):
             if real_col < len(cols) and isinstance(cols[real_col], str) \
                     and cols[real_col].endswith(nested_archive.MDATE_LOCAL):
                 return self._LOCAL_TIME_COLOR
-            if self._research_fg is not None:
-                c = self._research_fg(row[1])
-                if c is not None:
-                    return c
             return self._GREY_COLOR if row[4] else None
         if role == Qt.ItemDataRole.BackgroundRole and real_col == 0 and self._bookmark_colors:
             colors = self._bookmark_colors.get(row[1])
@@ -339,7 +333,7 @@ class FileTableModel(QAbstractTableModel):
                     and isinstance(cols[real_col], str)
                     and cols[real_col].endswith(nested_archive.MDATE_LOCAL)):
                 return self._local_time_tip(row[1])
-            return self._research_tip(row[1]) if self._research_tip else None
+            return None
         if role == Qt.ItemDataRole.FontRole:
             if row[3]:
                 return self._BOLD_ITALIC_FONT if (len(row) > 5 and row[5]) else self._BOLD_FONT

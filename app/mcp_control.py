@@ -13,7 +13,7 @@ with a stale credential. **Developer-mode persisted credentials** (opt-in,
 external MCP client config (e.g. `claude mcp add`) only has to be entered
 once instead of after every app restart, since port+token stay constant.
 Written in plaintext to `dev_mcp_credentials.json` (same dev/frozen-path
-convention as `research_store.py`) — never enable on a shared or untrusted
+convention as `parser_versions.py`) — never enable on a shared or untrusted
 machine. Gated behind the "Developer mode" checkbox in Preferences (off by
 default, own warning text there); this module itself doesn't judge, it just
 does what the caller asks.
@@ -30,7 +30,7 @@ import time
 
 def dev_credentials_path() -> str:
     """Location of dev_mcp_credentials.json (next to exe when frozen, else
-    config/) — same convention as research_store.store_path()."""
+    config/) — same convention as parser_versions.store_path()."""
     if getattr(sys, "frozen", False):
         return os.path.join(os.path.dirname(sys.executable),
                              "dev_mcp_credentials.json")

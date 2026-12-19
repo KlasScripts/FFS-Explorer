@@ -107,7 +107,6 @@ from bookmark_panel import BookmarkPanelMixin  # noqa: E402
 import startup_log
 from dialog_helpers import (FlowLayout, button_row, error_label, note_label, show_item_checkboxes,
                             WARNING_STYLE, NOTE_STYLE, ACTIVE_COLOR, ERROR_COLOR)
-import research_store as _research
 from artifact_db import load_artifact_results
 from zip_reader import read_nested_entry
 from zip_cd_cache import (CachedZipView, is_valid as _cd_cache_valid,
@@ -4027,70 +4026,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
 
 
 
-    # ── Artifact research status (global knowledge base) ──────────────────────
-
-    def _research_key_for(self, ui_path):
-        """Research key for a path, or None if not markable."""
-        if not ui_path:
-            return None
-        return _research.key_for_path(ui_path, ui_path in self.folder_map)
-
-    def _research_row_style(self, ui_path):
-        """(QColor|None, tooltip|None) for a tree/table row, memoized.
-
-        Only the stream folder node carries a stream mark's color — the segb
-        files inside stay uncolored (their numeric names differ per
-        extraction, so the mark belongs to the stream, not the file).
-        """
-        cache = getattr(self, '_research_row_cache', None)
-        if cache is None:
-            cache = self._research_row_cache = {}
-        hit = cache.get(ui_path)
-        if hit is not None:
-            return hit
-        color = tip = None
-        is_folder = ui_path in self.folder_map
-        key = rec = None
-        if is_folder:
-            if _research.is_stream_dir(ui_path):
-                key = self._research_key_for(ui_path)
-        elif not _research.stream_key(ui_path):
-            key = self._research_key_for(ui_path)
-        if key:
-            rec = _research.get(key)
-        if rec:
-            dev_ios = self._research_device_ios()
-            c = _research.effective_color(rec, dev_ios)
-            if c:
-                color = QColor(c)
-            tip = _research.tooltip_for(key, rec, dev_ios)
-        cache[ui_path] = (color, tip)
-        return color, tip
-
-    def _research_device_ios(self):
-        """This case's iOS version ('' if unknown), cached per case folder.
-
-        Read from device_info in caseresults.db (written asynchronously after
-        archive load); the cache is invalidated when the case changes or the
-        device-info worker completes.
-        """
-        cd = self._case_dir
-        cached = getattr(self, '_research_ios_cache', None)
-        if cached is not None and cached[0] == cd:
-            return cached[1]
-        ver = ''
-        if cd:
-            try:
-                with closing(_open_results_db(cd)) as db:
-                    rows = load_device_info(db)
-                ver = next((data for f, data, _s in rows if f == 'iOS Version'), '')
-            except Exception:
-                ver = ''
-        self._research_ios_cache = (cd, ver)
-        return ver
-
-    def _research_fg_for_row(self, ui_path):
-        return self._research_row_style(ui_path)[0]
 
     def _nested_archive_times_text(self, archive: str) -> str:
         """The unpacked archive's own file-system times, as the case's
@@ -4138,181 +4073,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             f"{self._nested_archive_times_text(archive)}.")
         note.setVisible(True)
 
-    def _research_tip_for_row(self, ui_path):
-        return self._research_row_style(ui_path)[1]
-
-    def _research_tree_style(self, item, path):
-        """Apply (or clear) research color + tooltip on a tree item."""
-        color, tip = self._research_row_style(path)
-        item.setData(color, Qt.ItemDataRole.ForegroundRole)
-        item.setData(tip, Qt.ItemDataRole.ToolTipRole)
-
-    def _refresh_research_styling(self):
-        """Restyle everything after a mark is saved/cleared — no reload."""
-        self._research_row_cache = {}
-        self._research_ios_cache = None
-        if hasattr(self, 'file_view'):
-            self.file_view.viewport().update()
-        model = getattr(self, 'tree_model', None)
-        if model is None:
-            return
-        stack = [model.invisibleRootItem()]
-        while stack:
-            it = stack.pop()
-            for r in range(it.rowCount()):
-                child = it.child(r)
-                if child is None:
-                    continue
-                p = child.data(Qt.ItemDataRole.UserRole)
-                if p and p != _TREE_PLACEHOLDER:
-                    self._research_tree_style(child, p)
-                    stack.append(child)
-
-    def _research_menu_action(self, menu, ui_path):
-        """Append a 'Research Status…' action to *menu* if the path is markable."""
-        key = self._research_key_for(ui_path)
-        if not key:
-            return
-        rec = _research.get(key)
-        if not rec:
-            label = "🧪 Research Status…"
-        else:
-            outcome = _research.OUTCOME_LABELS.get(rec.get('outcome'), '?')
-            if _research.staleness(rec, self._research_device_ios()):
-                outcome += " — review needed"
-            label = f"🧪 Research Status ({outcome})…"
-        act = QAction(label, self)
-        act.triggered.connect(partial(self._research_status_dialog, ui_path))
-        menu.addSeparator()
-        menu.addAction(act)
-
-    def _research_status_dialog(self, ui_path):
-        """Record research about an artifact: outcome + dated required reason."""
-        key = self._research_key_for(ui_path)
-        if not key:
-            return
-        rec = _research.get(key)
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Research Status")
-        dlg.setModal(True)
-        dlg.setMinimumWidth(460)
-        layout = QVBoxLayout(dlg)
-        target = QLabel(f"<b>{_research.key_display(key)}</b>")
-        layout.addWidget(target)
-        scope = QLabel("Applies to every file of this Biome stream, in all cases."
-                       if key.startswith("stream:") else
-                       "Applies to every file with this name, in all cases.")
-        scope.setStyleSheet("color: #888;")
-        layout.addWidget(scope)
-        remind = note_label("⚠ " + _research.GOSPEL_NOTE + " " + _research.AGEING_NOTE,
-                            style=WARNING_STYLE)
-        layout.addWidget(remind)
-        if rec:
-            assessed = _research.age_text(rec.get('assessed', ''))
-            age_col = '#b8860b' if _research.is_stale(rec.get('assessed', '')) else '#666'
-            extra = ""
-            if rec.get('published'):
-                extra += f" · published {rec['published']}"
-            if rec.get('ios_versions'):
-                extra += f" · tested iOS {rec['ios_versions']}"
-            cur = QLabel(
-                f"Currently: <b>{_research.OUTCOME_LABELS.get(rec.get('outcome'), '?')}</b>"
-                f" — assessed <span style='color:{age_col}'>{assessed}</span>{extra}")
-            cur.setWordWrap(True)
-            layout.addWidget(cur)
-            stale = _research.staleness(rec, self._research_device_ios())
-            if stale:
-                warn = QLabel("<b>⚠ REVIEW NEEDED for this case:</b><br>• "
-                              + "<br>• ".join(stale)
-                              + "<br>This mark may no longer apply — do your own "
-                                "review before dismissing or relying on this artifact.")
-                warn.setWordWrap(True)
-                warn.setStyleSheet(
-                    "color: #b8860b; border: 1px solid #b8860b; "
-                    "border-radius: 4px; padding: 6px;")
-                layout.addWidget(warn)
-        layout.addWidget(QLabel("Outcome:"))
-        radios = {}
-        radio_row = QHBoxLayout()
-        for oc in _research.OUTCOMES:
-            rb = QRadioButton(_research.OUTCOME_LABELS[oc])
-            radios[oc] = rb
-            radio_row.addWidget(rb)
-        radio_row.addStretch()
-        layout.addLayout(radio_row)
-        initial = rec.get('outcome') if rec else None
-        radios.get(initial, radios['unknown']).setChecked(True)
-        layout.addWidget(QLabel("Why (required — cite the research or source):"))
-        reason_edit = QTextEdit()
-        reason_edit.setFixedHeight(80)
-        reason_edit.setPlaceholderText(
-            "e.g. Covered by <paper/blog>: values only mirror data already in X…")
-        if rec:
-            reason_edit.setPlainText(rec.get('reason', ''))
-        layout.addWidget(reason_edit)
-        detail_row = QHBoxLayout()
-        ios_col = QVBoxLayout()
-        ios_col.addWidget(QLabel("iOS versions the research covered:"))
-        ios_edit = QLineEdit()
-        ios_edit.setPlaceholderText("e.g. 15, 16–17.2")
-        if rec:
-            ios_edit.setText(rec.get('ios_versions', ''))
-        ios_col.addWidget(ios_edit)
-        detail_row.addLayout(ios_col)
-        pub_col = QVBoxLayout()
-        pub_col.addWidget(QLabel("Research published (date):"))
-        pub_edit = QLineEdit()
-        pub_edit.setPlaceholderText("e.g. 2024-11")
-        if rec:
-            pub_edit.setText(rec.get('published', ''))
-        pub_col.addWidget(pub_edit)
-        detail_row.addLayout(pub_col)
-        layout.addLayout(detail_row)
-        err_label = error_label()
-        layout.addWidget(err_label)
-        btn_row = QHBoxLayout()
-        btn_row.addStretch()
-        save_btn = QPushButton("Save")
-        save_btn.setDefault(True)
-        btn_row.addWidget(save_btn)
-        if rec:
-            clear_btn = QPushButton("Clear Mark")
-
-            def _clear():
-                _research.remove(key)
-                dlg.accept()
-                self.status_bar.showMessage(
-                    f"Research mark cleared — {_research.key_display(key)}", 4000)
-                self._refresh_research_styling()
-            clear_btn.clicked.connect(_clear)
-            btn_row.addWidget(clear_btn)
-        cancel_btn = QPushButton("Cancel")
-        cancel_btn.clicked.connect(dlg.reject)
-        btn_row.addWidget(cancel_btn)
-        layout.addLayout(btn_row)
-
-        def _try_save():
-            reason = reason_edit.toPlainText().strip()
-            if not reason:
-                err_label.setText("Reason cannot be blank — record why for future you.")
-                return
-            outcome = next(oc for oc, rb in radios.items() if rb.isChecked())
-            try:
-                _research.upsert(key, outcome, reason,
-                                 ios_versions=ios_edit.text(),
-                                 published=pub_edit.text())
-            except Exception as e:
-                err_label.setText(str(e))
-                return
-            dlg.accept()
-            self.status_bar.showMessage(
-                f"Research saved: {_research.OUTCOME_LABELS[outcome]} — "
-                f"{_research.key_display(key)}", 4000)
-            self._refresh_research_styling()
-        save_btn.clicked.connect(_try_save)
-        dlg.exec()
-
-    # ── End research status ────────────────────────────────────────────────────
 
 
 
@@ -4527,8 +4287,6 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
             entry['label'] = label
             self._save_ffs_archives()
             self.update_dropdown_ui()
-        # iOS version may only now be known — recheck research staleness colors
-        self._refresh_research_styling()
         if case_dir == self._case_dir:
             self._update_os_coverage_banner(fields if fields else None)
 

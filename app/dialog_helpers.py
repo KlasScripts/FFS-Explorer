@@ -5,7 +5,7 @@ repeatedly across the app: a button-row (QHBoxLayout + stretch +
 Cancel/OK) at 25+ call sites, an explanatory note QLabel (wordWrap + a
 note/warning style) at 24+, and FOUR different ad-hoc "something's wrong"
 colors (`red`, `#c62828`, `#b00020`, `#b8860b`) used inconsistently
-instead of one. WARNING_COLOR/ERROR_COLOR below reuse research_store.py's
+instead of one. WARNING_COLOR/ERROR_COLOR below keep the retired research colouring's
 existing `#b8860b`/`#c62828` rather than inventing new ones, so the whole
 app converges on the same two colors, not a third and fourth.
 
@@ -16,8 +16,8 @@ anywhere in the app can use these with no dependency on case state.
 from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLayout, QPushButton, QSizePolicy, QStyleFactory
 
-WARNING_COLOR = "#b8860b"   # amber — matches research_store.py's REVIEW_COLOR
-ERROR_COLOR   = "#c62828"   # red — matches research_store.py's OUTCOME_COLORS["no_value"]
+WARNING_COLOR = "#b8860b"   # amber
+ERROR_COLOR   = "#c62828"   # red
 ACTIVE_COLOR  = "#1a73e8"   # blue — "this preset/mode is the one currently active"
 
 NOTE_STYLE    = "color: grey; font-size: 11px;"

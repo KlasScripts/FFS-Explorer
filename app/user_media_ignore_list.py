@@ -79,7 +79,7 @@ always one platform anyway. Each entry matches three ways:
     (Android's own reserved density-bucket resource folder naming).
 
 Deliberately checked into the project (not gitignored, same as
-research_status.json/parser_versions.json/embedded_media_skip_list_*.json
+parser_versions.json/embedded_media_skip_list_*.json
 — see .gitignore, which only excludes the genuinely per-installation
 files like ffs_archives.json) — direct request: "i want these selected
 to be shared to github," so an examiner's own additions travel with the
@@ -194,7 +194,7 @@ def display_label(entry: str) -> str:
 def store_path() -> str:
     """Location of user_media_ignore_list.json (next to the exe when
     frozen, else config/ — same dev/frozen-path convention as
-    research_store.py/embedded_media_skip_list.py)."""
+    embedded_media_skip_list.py)."""
     if getattr(sys, "frozen", False):
         return os.path.join(os.path.dirname(sys.executable), "user_media_ignore_list.json")
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -99,8 +99,6 @@ class FileViewMixin:
         # Media flag per row as rows are added, so switching to the Media
         # Browser only reads it (MediaViewerMixin._install_media_flagger).
         self._install_media_flagger(model)
-        model._research_fg  = self._research_fg_for_row
-        model._research_tip = self._research_tip_for_row
         model._local_time_tip = self._local_time_tip_for_row
         # Loaded fresh on every model swap (folder navigation, aggregate
         # rebuild, bookmark view) — same "read straight from
@@ -1816,10 +1814,6 @@ class FileViewMixin:
                 remove_ignore_act.triggered.connect(
                     partial(self._remove_from_user_media_ignore_list, already_on_list))
                 menu.addAction(remove_ignore_act)
-
-        # Research status — single-target only (a mark applies to one artifact)
-        if count == 1 and ui_path:
-            self._research_menu_action(menu, ui_path)
 
         menu.exec(self.file_view.viewport().mapToGlobal(point))
 

@@ -3,8 +3,7 @@
 Phase-1 surface (see also mcp_control.py for the GUI-side lifecycle):
 
   Tier 1 — processed content: artifact tables (sms_messages, whatsapp,
-           photos_metadata, …), saved search results, bookmarks, device info,
-           research-status notes.
+           photos_metadata, …), saved search results, bookmarks, device info.
   Tier 2 — file tree as *queryable metadata*: list_folder / find_paths /
            get_file_metadata return paths, sizes, timestamps and detected
            types — never file contents.
@@ -44,7 +43,6 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from typing import Callable
 
-import research_store as _research
 import app_intelligence
 from db_utils import (_open_cache_db, save_app_intelligence, load_app_intelligence,
                       load_blob, save_blob, load_app_registry)
@@ -193,7 +191,7 @@ def build_server(ctx: CaseContext):
     @tool
     def get_case_overview() -> dict:
         """Case orientation: device info, artifact tables with row counts,
-        bookmark groups, saved search terms, and research-note count.
+        bookmark groups and saved search terms.
         Call this first in a session."""
         out: dict = {'archive': os.path.basename(ctx.zip_path or '') or None}
         with _open_ro(ctx.case_dir, 'caseresults.db') as db:
@@ -213,7 +211,6 @@ def build_server(ctx: CaseContext):
             out['saved_searches'] = [r[0] for r in db.execute(
                 'SELECT keyword FROM search_index ORDER BY used_at DESC')]
         out['files_indexed'] = len(ctx.get_ui_metadata())
-        out['research_notes'] = len(_research.load())
         return out
 
     @tool
@@ -280,24 +277,6 @@ def build_server(ctx: CaseContext):
                          'SELECT ui_path FROM bookmark_entries WHERE group_id=? '
                          'ORDER BY bookmarked_at', (g[0],))]}
                     for g in groups]
-
-    @tool
-    def get_research_notes(name: str = '') -> list:
-        """Curated cross-case knowledge about artifact value ('indicative
-        behaviour'): per Biome stream / filename — outcome (of_value /
-        no_value / unknown), reason with citation, iOS versions covered, and
-        assessment date.  Use it to prioritise streams and avoid known noise;
-        treat marks assessed on older iOS versions as needing re-verification.
-        Optional `name` substring-filters the keys."""
-        marks = _research.load()
-        out = []
-        for key, rec in marks.items():
-            if name and name.lower() not in key.lower():
-                continue
-            out.append({'key': key, **{k: rec.get(k) for k in
-                        ('outcome', 'reason', 'ios_versions', 'published',
-                         'assessed')}})
-        return out[:MAX_ROWS]
 
     # ── Tier 2: file tree as metadata ────────────────────────────────────────
 
@@ -869,10 +848,7 @@ def build_server(ctx: CaseContext):
             "2. Call list_app_containers and cross-reference against the "
             "artifact tables: list apps holding significant data that have "
             "NO parser output (coverage gaps), largest first.\n"
-            "3. Call get_research_notes and note which known artifacts on "
-            "this device are marked of-value vs known-noise, flagging any "
-            "marks whose tested iOS versions don't cover this device.\n"
-            "4. Call list_bookmarks and summarise what the examiner has "
+            "3. Call list_bookmarks and summarise what the examiner has "
             "already flagged.\n"
             f"{_VERIFY}")
 

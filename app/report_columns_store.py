@@ -1,6 +1,6 @@
 """report_columns_store.py — per-report column ORDER and VISIBILITY state
 for the Artifact Viewer's Report table (added 2026-08-30), keyed by bare
-script_name (same convention as research_store.py/parser_versions.py —
+script_name (same convention as parser_versions.py —
 a script's own name, no platform prefix, since a report is addressed the
 same way everywhere in this app).
 
@@ -10,7 +10,7 @@ instruction — this is not an oversight, don't "fix" it into one shape:
   - Column ORDER is a genuine, permanent preference — "for that artifact
     type for all uses of the application" — written to
     report_columns.json (global/cross-case, same dev/frozen-path
-    convention as research_store.py) and restored on every future run,
+    convention as parser_versions.py) and restored on every future run,
     same as this project's other persisted display settings.
 
   - Column VISIBILITY (which columns are shown/hidden) is SESSION-ONLY —
@@ -47,7 +47,7 @@ _session_visible: dict[str, list] = {}
 
 def store_path() -> str:
     """Location of report_columns.json (next to exe when frozen, else
-    config/) — same convention as research_store.py.
+    config/) — same convention as parser_versions.py.
     Holds column ORDER only — see the module docstring for why visibility
     is intentionally not part of this file."""
     if getattr(sys, "frozen", False):
@@ -58,7 +58,7 @@ def store_path() -> str:
 
 def load() -> dict:
     """Return the whole settings dict; cached by file mtime+size, same
-    pattern as research_store.load()."""
+    pattern as parser_versions._load()."""
     path = store_path()
     try:
         st = os.stat(path)
@@ -227,7 +227,7 @@ def columns_for_this_view(chosen, populated, one_chat=False, direct=False) -> li
 def get_visible_columns(script_name: str, all_columns: list):
     """The CURRENT-SESSION visible-column list for *script_name*,
     filtered to only names still present in *all_columns* (drops a stale
-    name the same way research_store keys its entries — a
+    name the same way across cases — a
     parser's own columns can change between versions). Returns None
     (meaning "never customized THIS session") if the examiner hasn't
     picked All/Core/None/a custom subset for this report since the app

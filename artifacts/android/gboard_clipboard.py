@@ -36,8 +36,10 @@ timestamp_fields = {"timestamp": "ms"}
 media_fields = ["image_path"]
 core_fields = ["timestamp", "text", "uri", "image_path"]
 record_source = [
-    {"label": "Gboard clipboard", "ui_path_field": "raw_ui_path"},
+    {"label": "Gboard clipboard", "file_key": "clipboard_db", "table": "clips",
+     "rowid_fields": ["raw_rowid"]},
 ]
+hidden_fields = ["raw_rowid"]
 
 # Written together, in one second, the first time the clipboard screen is
 # opened. They are Gboard's own help text, not something the user copied.
@@ -64,14 +66,13 @@ def run(paths):
     conn = open_db_readonly(paths["clipboard_db"])
     try:
         rows = conn.execute(
-            "SELECT _id, timestamp, text, html_text, uri, item_type, entity_type "
+            "SELECT rowid AS raw_rowid, _id, timestamp, text, html_text, uri, item_type, entity_type "
             "FROM clips ORDER BY timestamp, _id"
         ).fetchall()
     finally:
         conn.close()
 
     app_base = paths["_app_base_ui_path"]
-    ui_path = f"{app_base}/databases/gboard_clipboard.db"
     out = []
     for row in rows:
         text = row["text"] or ""
@@ -90,7 +91,7 @@ def run(paths):
             "image_missing": "" if present or not expected else f"not in extraction: {expected}",
             "item_type": row["item_type"],
             "entity_type": row["entity_type"],
-            "raw_ui_path": ui_path,
+            "raw_rowid": row["raw_rowid"],
         })
     return out
 

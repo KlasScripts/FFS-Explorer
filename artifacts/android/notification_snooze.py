@@ -18,19 +18,11 @@ files = {
 }
 timestamp_fields = {"reminder_time": "ms"}
 core_fields = ["reminder_time", "notification_key", "element"]
+# Record hex: the snoozed notification's own element in the file.
 record_source = [
     {"label": "Notification policy", "ui_path_field": "raw_ui_path"},
 ]
-
-
-def _xml_root(raw: bytes):
-    import xml.etree.ElementTree as ET
-
-    import ccl_abx
-
-    if ccl_abx.is_abx(raw):
-        return ccl_abx.abx_bytes_to_xml_root(raw)
-    return ET.fromstring(raw)
+hidden_fields = ["raw_offset", "raw_length"]
 
 
 def _ms(value):
@@ -46,7 +38,8 @@ def run(paths):
     with open(paths["notification_policy"], "rb") as handle:
         raw = handle.read()
     try:
-        root = _xml_root(raw)
+        from xml_spans import parse_with_spans, span_fields
+        root, spans = parse_with_spans(raw)
     except Exception as exc:
         from artifact_runner import log_note
         log_note(f"{paths['notification_policy']} could not be parsed ({exc}); nothing read from it")
@@ -67,5 +60,6 @@ def run(paths):
                 "element": child.tag,
                 "other_attributes": other,
                 "raw_ui_path": ui_path,
+                **span_fields(spans, child),
             })
     return rows

@@ -27,7 +27,7 @@ the row.
 
 from urllib.parse import unquote
 from artifact_runner import sibling_parser
-from protobuf_fields import fields as _pb_fields
+from protobuf_fields import fields as _pb_fields, fields_at as _pb_fields_at
 
 name = "Recent Message Notifications (Experimental)"
 warning = (
@@ -64,9 +64,11 @@ timeline_fields = {
 }
 core_fields = ["posted_time", "app", "conversation_id",
                "seconds_after_first_unlock", "chats_same_second"]
+# Record hex: the posted event's own bytes in its file (field 1, key included).
 record_source = [
     {"label": "People recent events", "ui_path_field": "source_path"},
 ]
+hidden_fields = ["raw_offset", "raw_length"]
 
 _POSTED = 2
 _MERGE_MS = 1000
@@ -106,7 +108,7 @@ def _conversation(ui: str) -> tuple[str, str] | None:
 
 def _posted(data: bytes, app: str, conversation_id: str, source_path: str) -> list[dict]:
     rows = []
-    for field, value in _fields(data):
+    for field, value, offset, length in _pb_fields_at(data):
         if field != 1 or not isinstance(value, (bytes, bytearray)):
             continue
         event_type = None
@@ -122,6 +124,8 @@ def _posted(data: bytes, app: str, conversation_id: str, source_path: str) -> li
                 "app": app,
                 "conversation_id": conversation_id,
                 "source_path": source_path,
+                "raw_offset": offset,
+                "raw_length": length,
             })
     return rows
 

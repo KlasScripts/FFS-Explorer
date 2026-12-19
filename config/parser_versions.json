@@ -303,10 +303,11 @@
     },
     "android:gboard_clipboard": {
       "changelog": {
-        "3": "Image Path is given only when that clipboard image is in the extraction. Otherwise the new Image Missing column names the expected path."
+        "3": "Image Path is given only when that clipboard image is in the extraction. Otherwise the new Image Missing column names the expected path.",
+        "6": "Record hex opens the clip's row in gboard_clipboard.db (it said no record-location data) (B-103)."
       },
-      "hash": "6aca56cba07c0442",
-      "version": 5
+      "hash": "8a678579119a3e53",
+      "version": 6
     },
     "android:gboard_clipboard_deleted": {
       "changelog": {},
@@ -426,24 +427,27 @@
       "changelog": {
         "3": "A history file that cannot be read is now named in the run log instead of being skipped silently. Rows are unchanged.",
         "4": "Declares what Posted Time means for the Timeline; File Time is marked as not an event. Report output unchanged.",
-        "5": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). No test image has notification history files; the shared reader gave the same fields as the old code on 3,000 generated messages, damaged ones included."
+        "5": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). No test image has notification history files; the shared reader gave the same fields as the old code on 3,000 generated messages, damaged ones included.",
+        "6": "Record hex opens each notification's own bytes in its history file (B-103)."
       },
-      "hash": "d1e77fd933496ba1",
-      "version": 5
+      "hash": "0cd6a6c5d7b5a920",
+      "version": 6
     },
     "android:notification_history_setting": {
       "changelog": {
-        "2": "A settings file that cannot be parsed is now named in the run log instead of returning nothing silently."
+        "2": "A settings file that cannot be parsed is now named in the run log instead of returning nothing silently.",
+        "3": "Record hex opens the notification_history_enabled setting's element (B-103)."
       },
-      "hash": "717db01295a1fce8",
-      "version": 2
+      "hash": "83ef49723889e37c",
+      "version": 3
     },
     "android:notification_snooze": {
       "changelog": {
-        "2": "A notification policy file that cannot be parsed is now named in the run log instead of returning nothing silently."
+        "2": "A notification policy file that cannot be parsed is now named in the run log instead of returning nothing silently.",
+        "3": "Record hex opens each snoozed notification's element in notification_policy.xml (B-103)."
       },
-      "hash": "c385476249c16bdd",
-      "version": 2
+      "hash": "abb82361283f17c2",
+      "version": 3
     },
     "android:opened_files_deleted": {
       "changelog": {},
@@ -458,10 +462,11 @@
         "4": "Marked experimental and lead only: the name says (Experimental) and the Notes page opens with a red warning. A row is not evidence that a message arrived.",
         "5": "An event file that cannot be read or decoded, and a Usage Stats read failure, are now named in the run log instead of being skipped silently. Rows are unchanged.",
         "6": "Declares what Posted Time means for the Timeline, with the lead-only caution. Report output unchanged.",
-        "7": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Usage Stats is loaded with the shared sibling_parser helper. Rows unchanged on the Android 15 (50), Android 14 (44) and CTF26 (7) images."
+        "7": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Usage Stats is loaded with the shared sibling_parser helper. Rows unchanged on the Android 15 (50), Android 14 (44) and CTF26 (7) images.",
+        "8": "Record hex opens each posted event's own bytes in its file (B-103)."
       },
-      "hash": "9633b8cbc8d6fc39",
-      "version": 7
+      "hash": "9ac9139d99d9761d",
+      "version": 8
     },
     "android:safe_folder_deleted": {
       "changelog": {},
@@ -496,10 +501,11 @@
     },
     "android:settings_secure": {
       "changelog": {
-        "1": "New parser -- exercises app/ccl_abx.py's ABX decoder (including this session's own two real correctness fixes) against a real shipped parser, the ABX counterpart to ios/wifi_known_networks.py's bplist demonstration. Modeled on ALEAPP's own settingsSecure.py (android_id/bluetooth_name/bluetooth_address/mock_location), reshaped into named columns matching this project's own convention. settings_secure.xml is real ABX on all three of this project's own Android archives, and is one of the exact files that failed outright before this session's own multi-root fix. Verified: real values on all three archives; the decoded Bluetooth MAC on Android 14 JoshHickman matches that archive's own documented ground truth bt_mac exactly."
+        "1": "New parser -- exercises app/ccl_abx.py's ABX decoder (including this session's own two real correctness fixes) against a real shipped parser, the ABX counterpart to ios/wifi_known_networks.py's bplist demonstration. Modeled on ALEAPP's own settingsSecure.py (android_id/bluetooth_name/bluetooth_address/mock_location), reshaped into named columns matching this project's own convention. settings_secure.xml is real ABX on all three of this project's own Android archives, and is one of the exact files that failed outright before this session's own multi-root fix. Verified: real values on all three archives; the decoded Bluetooth MAC on Android 14 JoshHickman matches that archive's own documented ground truth bt_mac exactly.",
+        "2": "Record hex opens each value's own setting element; pick which beside Record (B-103)."
       },
-      "hash": "ae402b221ee5d235",
-      "version": 1
+      "hash": "656a2f3e7af16779",
+      "version": 2
     },
     "android:timezone_report": {
       "changelog": {},
@@ -512,10 +518,11 @@
         "3": "Description warns that DEVICE_SHUTDOWN is not the moment the phone went off, and that the last minutes before a shutdown or seizure can be missing.",
         "4": "An event stored with a negative offset (AOSP keeps events up to an hour before the interval start) is now the interval start minus that offset, as Android reads it. It was shown as a 1970 time. A file or mappings list that cannot be read is now named in the run log instead of being skipped silently.",
         "5": "Declares what Event Time means for the Timeline, with the clock-change and shutdown caution. Report output unchanged.",
-        "6": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Rows unchanged on the Android 15 (8,747), Android 14 (29,109) and CTF26 (1,325) images."
+        "6": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Rows unchanged on the Android 15 (8,747), Android 14 (29,109) and CTF26 (1,325) images.",
+        "7": "Record hex opens each event's own bytes, protobuf or XML/ABX (B-103)."
       },
-      "hash": "9123ef43f636702b",
-      "version": 6
+      "hash": "55e19735fd920a42",
+      "version": 7
     },
     "android:viber": {
       "changelog": {
@@ -861,10 +868,11 @@
       "changelog": {
         "2": "New parser -- every WiFi network this device has joined, from private/var/preferences/com.apple.wifi.known-networks.plist. Built specifically to exercise artifact_runner.decode_plist_blob against a real, WHOLE plist FILE in a shipped parser (every prior caller only fed it a BLOB column). Modeled on iLEAPP's own appleWifiPlist.py, with two deliberate differences documented in this module's own docstring. Verified against the real IOS17 JoshHickman archive: 17 real network rows, exactly matching iLEAPP's own documented sample_data count for its 'iphone11_ios17' test archive (the same iPhone 11 / iOS 17.3 device) -- a real cross-tool number check, not just 'the code ran'.",
         "3": "Report Notes (description) now documents the real research done on the un-surfaced 'Moving' field, at direct user request following a discussion of it: checked two dedicated public write-ups on this exact plist (neither mentions it), then found a real cross-archive pattern by building .zcd caches for this project's other two real iOS archives -- Moving=True on exactly 2 of 67 real entries total, both SSIDs naming a mobile device's own hotspot (a car, a GoPro camera). Two competing hypotheses (restored via Cloud Sync; iOS WiFi Password Sharing) were tested directly against the same real data and neither held up. Stated as a documented hypothesis for a future re-check, not surfaced as a report column or claimed as fact -- no output/behavior change, description text only.",
-        "5": "Added password_modified_at (__OSSpecific__.WiFiNetworkPasswordModificationDate) -- Tier 2/3 addition per direct research discussion: forensafe.com independently names this field for this exact plist (name-corroborated), and this project's own direct check across all 29 real occurrences on two archives found a clean, 100% pattern -- it lands within a fraction of a second of added_at for every locally-added network, and diverges for EVERY SINGLE Cloud-Sync-added one, no exceptions. Held off on the BSSList report (per-access-point geolocation) -- its own field set is iLEAPP-confirmed, but what the Latitude/Longitude actually represent (this device's own position vs. a crowd-sourced AP reference position) is unresolved even in the public forensics community (a Forensic Focus forum thread asks this exact question, unanswered) -- not shipping a location-bearing report on an unverified evidentiary claim."
+        "5": "Added password_modified_at (__OSSpecific__.WiFiNetworkPasswordModificationDate) -- Tier 2/3 addition per direct research discussion: forensafe.com independently names this field for this exact plist (name-corroborated), and this project's own direct check across all 29 real occurrences on two archives found a clean, 100% pattern -- it lands within a fraction of a second of added_at for every locally-added network, and diverges for EVERY SINGLE Cloud-Sync-added one, no exceptions. Held off on the BSSList report (per-access-point geolocation) -- its own field set is iLEAPP-confirmed, but what the Latitude/Longitude actually represent (this device's own position vs. a crowd-sourced AP reference position) is unresolved even in the public forensics community (a Forensic Focus forum thread asks this exact question, unanswered) -- not shipping a location-bearing report on an unverified evidentiary claim.",
+        "6": "Record hex opens the network's entry in the plist and the decoded plist at its key (B-103)."
       },
-      "hash": "bb9f86c252a69479",
-      "version": 5
+      "hash": "f618c0af24204c08",
+      "version": 6
     }
   }
 }

@@ -49,6 +49,8 @@ def test_a_second_post_within_a_second_keeps_the_later_time():
         "app": "com.whatsapp",
         "conversation_id": "15551234567@s.whatsapp.net",
         "source_path": path[len("Dump/"):],
+        "raw_offset": 11,          # the later event, the file's second (B-103)
+        "raw_length": 11,
         "seconds_after_first_unlock": None,
         "chats_same_second": 1,
     }]

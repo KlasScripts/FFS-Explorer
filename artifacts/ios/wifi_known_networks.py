@@ -168,8 +168,11 @@ byte_fields = ["network_usage_bytes"]
 core_fields = ["ssid", "bssid", "joined_by_user_at", "last_discovered_at",
                "hidden", "add_reason"]
 hidden_fields = ["raw_ui_path"]
+# Record hex: the network's entry in the plist, found by its top-level key
+# (plist_key_field: the viewer does it for any plist report).
 record_source = [
-    {"label": "WiFi Known Network", "ui_path_field": "raw_ui_path"},
+    {"label": "WiFi Known Network", "ui_path_field": "raw_ui_path",
+     "plist_key_field": "network_key"},
 ]
 
 

@@ -2417,6 +2417,7 @@ class ArtifactViewerMixin:
         panel, so this can't be done inline in _setup_artifact_tab."""
         self._hex_source_btn_group.buttonClicked.connect(self._on_art_hex_source_toggled)
         self._hex_record_source_combo.currentIndexChanged.connect(self._on_art_hex_source_toggled)
+        self._hex_record_part_combo.currentIndexChanged.connect(self._on_art_record_part_chosen)
 
     def _on_art_hex_source_toggled(self, *_args) -> None:
         """Re-load hex for whatever row is currently selected under the
@@ -2426,6 +2427,7 @@ class ArtifactViewerMixin:
         *_args so it can be connected to either buttonClicked (passes the
         button) or currentIndexChanged (passes an int) without a wrapper
         per signal."""
+        self._art_set_record_parts([])      # set again by a Record load
         idx = self._art_report_view.currentIndex()
         if idx.isValid():
             self._on_art_report_row_selected(idx, idx)
@@ -2457,6 +2459,7 @@ class ArtifactViewerMixin:
         self._art_current_record_sources = []
         self._art_record_source_sticky = {}
         self._hex_record_source_combo.setVisible(False)
+        self._hex_record_part_combo.setVisible(False)
         # {tree role: report module}: which items get an app icon
         # (_art_set_icons). Names only: an item object kept here outlives
         # the model's clear() and was freed twice (a crash in Keyword
@@ -2919,6 +2922,7 @@ class ArtifactViewerMixin:
             return
         self._clear_hex_preview()
         self._art_hex_active = False
+        self._art_set_record_parts([])
 
     def _show_art_hex_message(self, message: str) -> None:
         """Explanatory placeholder in the Hex panel (e.g. "Record location
@@ -2928,6 +2932,11 @@ class ArtifactViewerMixin:
         resets it the same as real hex content would."""
         self._clear_hex_preview(message)
         self._art_hex_active = True
+        # The status bar still named the previous row's file and offset
+        # (e.g. a WAL offset shown for a Wi-Fi row): clear a location line.
+        sb = getattr(self, 'status_bar', None)
+        if sb is not None and '  —  offset: ' in sb.currentMessage():
+            sb.clearMessage()
 
     def _on_art_report_row_selected(self, current, previous):
         """Single-click / keyboard row selection: loads hex for the row
@@ -3075,6 +3084,45 @@ class ArtifactViewerMixin:
                 items.append((field, val, data))
         return items
 
+    def _art_plist_entry_hex(self, data: bytes, ui_path: str, key) -> None:
+        """A row built from one top-level entry of a plist (record_source
+        `plist_key_field`, any plist report, no offsets stored by the
+        parser): the hex view at that entry (plist_spans), and the Text tab
+        with the decoded plist at its key, since in a binary plist the
+        entry's values are separate objects around the file (B-103)."""
+        import plist_spans
+        span = plist_spans.top_level_spans(data).get(key) if key else None
+        if span is None:
+            self._show_art_hex_message(f"No top-level entry {key!r} in {ui_path}")
+            return
+        self._load_hex_preview_from_bytes_at(data, ui_path, span[0], span[1])
+        self._art_hex_active = True
+        self.status_bar.showMessage(
+            f"{ui_path}  —  offset: {span[0]:,}  (plist entry {key}; decoded in the Text tab)")
+        self._art_text_at_key(data, ui_path, key)
+
+    def _art_text_at_key(self, data: bytes, ui_path: str, key) -> None:
+        """The Text tab holds the decoded plist, scrolled to the row's
+        top-level key. Labelled as decoded, not the file's bytes."""
+        import json
+        text = self._render_as_text(data, ui_path) if key else None
+        if not text:
+            return
+        self.text_label.setText(f"{ui_path}  (decoded plist, not the file's bytes)  at {key}")
+        self.text_view.setPlainText(text)
+        # a top-level key: json.dumps(indent=2) puts it two spaces in
+        needle = '\n  ' + json.dumps(key, ensure_ascii=False) + ': '
+        at = text.find(needle)
+        if at < 0:
+            return
+        at += 3
+        from PySide6.QtGui import QTextCursor
+        cursor = self.text_view.textCursor()
+        cursor.setPosition(at)
+        cursor.movePosition(QTextCursor.MoveOperation.EndOfLine, QTextCursor.MoveMode.KeepAnchor)
+        self.text_view.setTextCursor(cursor)
+        self.text_view.centerCursor()
+
     def _art_record_sources_for_row(self, row: dict) -> list:
         """Narrow the parser's full record_source declaration down to just
         the entries relevant to the QUERY that actually produced this row
@@ -3153,6 +3201,7 @@ class ArtifactViewerMixin:
         possibly differently-sourced row happened to have selected."""
         mod     = self._art_current_mod
         entries = self._art_current_record_sources
+        self._art_set_record_parts([])
         if not entries:
             self._hex_record_source_combo.setVisible(False)
             self._show_art_hex_message("Record location not available for this parser yet")
@@ -3169,7 +3218,11 @@ class ArtifactViewerMixin:
         # query-scoping below — a carved row's own location never depends
         # on which joined table the examiner has picked, only on where the
         # carving pass actually found it.
-        if row.get('recovered') and row.get('raw_offset') is not None:
+        # row_dict hands every column back as text: 'False' is a string,
+        # truthy, so a live deletion-log row in a deleted report went down
+        # this carved path and failed on its empty offset (B-103)
+        recovered = str(row.get('recovered')).strip().lower() in ('true', '1')
+        if recovered and row.get('raw_offset') not in (None, ''):
             if reset_source_combo:
                 # A carved row has no join to pick — its own location
                 # never depends on the combo (see above) — but the combo
@@ -3344,10 +3397,17 @@ class ArtifactViewerMixin:
             if data is None:
                 self._show_art_hex_message(f"Not found in archive: {ui_path}")
                 return
+            if 'plist_key_field' in rs:
+                self._art_plist_entry_hex(data, ui_path, row.get(rs['plist_key_field']))
+                return
             try:
                 offset = int(row.get(rs.get('offset_field', 'raw_offset')))
             except (TypeError, ValueError):
-                self._show_art_hex_message("No record-location data on this row")
+                # plist, XML and protobuf reports record the row's place in
+                # its file since 2026-12-19 (B-103); an older run did not
+                self._show_art_hex_message(
+                    f"This row's position inside {ui_path} is not recorded. "
+                    "Run the report again to record it.")
                 return
             try:
                 length = int(row.get(rs.get('length_field', 'raw_length')) or 0)
@@ -3390,6 +3450,7 @@ class ArtifactViewerMixin:
         # main file was searched: a row only in the WAL was "not found", and
         # a row the WAL changed was shown at its stale bytes.
         wal = self._read_zip_bytes(ui_path + '-wal')
+        main, main_path = data, ui_path
         if wal:
             import sqlite_recovery
             loc = sqlite_recovery.locate_committed_row(data, wal, str(table), rowid_int)
@@ -3410,8 +3471,47 @@ class ArtifactViewerMixin:
         # on-page portion, never guessed past it, but the rest of this
         # row's own content genuinely continues on a page this view
         # doesn't show; said explicitly rather than implying completeness.
-        overflow_note = "  (record continues on an overflow page, not shown)" if loc.get('overflows') else ""
+        overflow_note = ""
+        if loc.get('overflows'):
+            # B-08: the overflow pages, each its own part (main file or WAL)
+            import sqlite_recovery
+            parts, status = sqlite_recovery.overflow_parts(
+                main, wal, loc.get('file', 'main'), loc['abs_offset'])
+            files = {'main': (main, main_path), 'wal': (wal, main_path + '-wal')}
+            choices = [(f"Record cell ({os.path.basename(ui_path)})",
+                        (data, ui_path, loc['abs_offset'], loc['length']))]
+            for i, part in enumerate(parts, 1):
+                buf, path = files[part['file']]
+                choices.append((f"Overflow {i} of {len(parts)}: page {part['page']}"
+                                f"{' (WAL)' if part['file'] == 'wal' else ''}",
+                                (buf, path, part['abs_offset'], part['length'])))
+            self._art_set_record_parts(choices)
+            overflow_note = (f"  (record continues on {len(parts)} overflow page"
+                             f"{'s' if len(parts) != 1 else ''}: choose them beside Record"
+                             f"{'' if status == 'complete' else f'; chain stopped: {status}'})")
         self.status_bar.showMessage(f"{ui_path}  —  offset: {loc['abs_offset']:,}{overflow_note}")
+
+    def _art_set_record_parts(self, choices: list) -> None:
+        """Fill (or hide, for none) the Part chooser: [(label, (data,
+        ui_path, offset, length))], the first being the record's cell."""
+        combo = self._hex_record_part_combo
+        combo.blockSignals(True)
+        combo.clear()
+        for label, where in choices:
+            combo.addItem(label, where)
+        combo.setCurrentIndex(0 if choices else -1)
+        combo.blockSignals(False)
+        combo.setVisible(bool(choices))
+
+    def _on_art_record_part_chosen(self, index: int) -> None:
+        where = self._hex_record_part_combo.itemData(index)
+        if not where:
+            return
+        data, ui_path, offset, length = where
+        self._load_hex_preview_from_bytes_at(data, ui_path, offset, length)
+        self._art_hex_active = True
+        self.status_bar.showMessage(
+            f"{ui_path}  —  offset: {offset:,}  ({self._hex_record_part_combo.itemText(index)})")
 
     def _art_chat_groups(self, script_name: str, decl: dict) -> list:
         """The Chat Groups summary of a messaging report (report_extras.

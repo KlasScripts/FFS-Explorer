@@ -221,6 +221,12 @@ class HexViewerMixin:
         # toggle container so it shares that container's tab-visibility.
         self._hex_record_source_combo = QComboBox()
         self._hex_record_source_combo.setVisible(False)
+        # A live SQLite row that continues on overflow pages (B-08): its
+        # cell, then each overflow page, shown one at a time.
+        self._hex_record_part_combo = QComboBox()
+        self._hex_record_part_combo.setVisible(False)
+        self._hex_record_part_combo.setToolTip(
+            "This record continues on overflow pages: pick a part to show its bytes")
 
         self._hex_source_toggle = QWidget()
         toggle_layout = QHBoxLayout(self._hex_source_toggle)
@@ -229,6 +235,7 @@ class HexViewerMixin:
         toggle_layout.addWidget(self._hex_source_attach_btn)
         toggle_layout.addWidget(self._hex_source_record_btn)
         toggle_layout.addWidget(self._hex_record_source_combo)
+        toggle_layout.addWidget(self._hex_record_part_combo)
         self._hex_source_toggle.setVisible(False)
 
         # Keyword Search's Table layout shows one row per file: this steps

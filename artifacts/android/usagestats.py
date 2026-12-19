@@ -24,7 +24,7 @@ Google Messages it is conversations._id, the id Recent Message
 Notifications shows. A notification row stores no chat id.
 """
 
-from protobuf_fields import fields as _pb_fields
+from protobuf_fields import fields as _pb_fields, fields_at as _pb_fields_at
 
 name = "Usage Stats"
 description = (
@@ -70,6 +70,7 @@ core_fields = [
 record_source = [
     {"label": "Usage stats", "ui_path_field": "source_path"},
 ]
+hidden_fields = ["raw_offset", "raw_length"]
 
 _INTERVAL_RANK = {"daily": 0, "weekly": 1, "monthly": 2, "yearly": 3}
 _EVENT_TYPES = {
@@ -192,7 +193,7 @@ def _event_time(stored: int, interval_begin: int) -> int:
 
 def _events_from_proto(data: bytes, interval_begin: int, packages: dict[int, list[str]]) -> list[dict]:
     rows = []
-    for field, value in _fields(data):
+    for field, value, offset, length in _pb_fields_at(data):
         if field != 22 or not isinstance(value, bytes):
             continue
         event = {sub: raw for sub, raw in _fields(value) if isinstance(raw, int)}
@@ -209,16 +210,16 @@ def _events_from_proto(data: bytes, interval_begin: int, packages: dict[int, lis
             "class_name": _extra_text(packages, package_token, event.get(2, 0)),
             "notification_channel": _extra_text(
                 packages, package_token, event.get(9, 0)),
+            "raw_offset": offset,
+            "raw_length": length,
         })
     return rows
 
 
 def _events_from_xml(raw: bytes, interval_begin: int) -> list[dict]:
-    import xml.etree.ElementTree as ET
+    from xml_spans import parse_with_spans, span_fields
 
-    import ccl_abx
-
-    root = ccl_abx.abx_bytes_to_xml_root(raw) if ccl_abx.is_abx(raw) else ET.fromstring(raw)
+    root, spans = parse_with_spans(raw)
     rows = []
     for node in root.iter("event-log"):
         for event in list(node):
@@ -232,6 +233,7 @@ def _events_from_xml(raw: bytes, interval_begin: int) -> list[dict]:
                 "conversation_id": event.get("shortcutId") or "",
                 "class_name": event.get("class") or "",
                 "notification_channel": event.get("notificationChannel") or "",
+                **span_fields(spans, event),
             })
     return rows
 

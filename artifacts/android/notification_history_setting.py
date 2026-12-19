@@ -19,35 +19,30 @@ files = {
     "settings_secure": "settings_secure.xml",
 }
 core_fields = ["user", "stored_value", "status"]
+# Record hex: the notification_history_enabled setting's own element.
 record_source = [
     {"label": "Settings Secure", "ui_path_field": "raw_ui_path"},
 ]
-
-
-def _xml_root(raw: bytes):
-    import xml.etree.ElementTree as ET
-
-    import ccl_abx
-
-    if ccl_abx.is_abx(raw):
-        return ccl_abx.abx_bytes_to_xml_root(raw)
-    return ET.fromstring(raw)
+hidden_fields = ["raw_offset", "raw_length"]
 
 
 def run(paths):
     with open(paths["settings_secure"], "rb") as handle:
         raw = handle.read()
     try:
-        root = _xml_root(raw)
+        from xml_spans import parse_with_spans, span_fields
+        root, spans = parse_with_spans(raw)
     except Exception as exc:
         from artifact_runner import log_note
         log_note(f"{paths['settings_secure']} could not be parsed ({exc}); nothing read from it")
         return []
 
     stored = None
+    where = {"raw_offset": "", "raw_length": ""}
     for setting in root.iter("setting"):
         if setting.get("name") == "notification_history_enabled":
             stored = setting.get("value", "")
+            where = span_fields(spans, setting)
             break
 
     if stored is None:
@@ -66,4 +61,5 @@ def run(paths):
         "stored_value": stored,
         "status": status,
         "raw_ui_path": f"{paths['_app_base_ui_path']}/settings_secure.xml",
+        **where,
     }]

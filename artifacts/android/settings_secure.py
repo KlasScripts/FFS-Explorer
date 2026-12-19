@@ -91,9 +91,15 @@ description = (
 )
 core_fields = ["android_id", "bluetooth_name", "bluetooth_address",
                "mock_location_enabled"]
-hidden_fields = ["raw_ui_path"]
+# Record hex: each value's own <setting> element (one row holds four).
+_SOURCES = (("android_id", "android_id"), ("bluetooth_name", "bluetooth_name"),
+            ("bluetooth_address", "bluetooth_address"), ("mock_location", "mock_location_enabled"))
+hidden_fields = ["raw_ui_path"] + [f"{col}_{k}" for _n, col in _SOURCES for k in ("offset", "length")]
 record_source = [
-    {"label": "Settings Secure", "ui_path_field": "raw_ui_path"},
+    {"label": f"Setting {name}", "ui_path_field": "raw_ui_path",
+     "offset_field": f"{col}_offset", "length_field": f"{col}_length",
+     "presence_fields": [f"{col}_offset"]}
+    for name, col in _SOURCES
 ]
 
 _WANTED = {"android_id", "bluetooth_name", "bluetooth_address", "mock_location"}
@@ -101,7 +107,7 @@ _WANTED = {"android_id", "bluetooth_name", "bluetooth_address", "mock_location"}
 
 def run(paths):
     import ccl_abx
-    import xml.etree.ElementTree as ET
+    from xml_spans import parse_with_spans
 
     with open(paths["settings_secure"], "rb") as f:
         raw = f.read()
@@ -113,20 +119,21 @@ def run(paths):
     # old genuinely isn't, and this doesn't cost anything to check.
     if ccl_abx.is_abx(raw):
         try:
-            root = ccl_abx.abx_bytes_to_xml_root(raw)
+            root, spans = parse_with_spans(raw)
         except Exception:
             return []
     else:
         try:
-            root = ET.fromstring(raw)
-        except ET.ParseError:
+            root, spans = parse_with_spans(raw)
+        except Exception:
             return []
 
-    found = {}
+    found, where = {}, {}
     for setting in root.iter("setting"):
         name = setting.get("name")
         if name in _WANTED:
             found[name] = setting.get("value", "")
+            where[name] = spans.get(id(setting))
 
     ui_path = f"{paths['_app_base_ui_path']}/settings_secure.xml"
 
@@ -136,4 +143,6 @@ def run(paths):
         "bluetooth_address": found.get("bluetooth_address", ""),
         "mock_location_enabled": found.get("mock_location", ""),
         "raw_ui_path": ui_path,
+        **{f"{col}_{k}": (where[name][i] if where.get(name) else "")
+           for name, col in _SOURCES for i, k in enumerate(("offset", "length"))},
     }]

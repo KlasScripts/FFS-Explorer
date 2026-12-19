@@ -2472,9 +2472,17 @@ def _recovered_records_rows(module, paths, rows, seen_values, carvers) -> list[d
 
 def _recovered_records_record_source(module) -> list[dict]:
     """record_source for the Hex panel's Record mode (raw offset jump)."""
-    return [{'label': s.get('label', s['table']), 'file_key': s['file_key'],
-             'table': s['table'], 'rowid_fields': ['row_id']}
-            for s in getattr(module, 'recovered_records', ())]
+    out = []
+    for s in getattr(module, 'recovered_records', ()):
+        out.append({'label': s.get('label', s['table']), 'file_key': s['file_key'],
+                    'table': s['table'], 'rowid_fields': ['row_id']})
+        dlog = s.get('deletion_log')
+        if dlog:
+            # a live row of the app's own deletion log (B-103)
+            out.append({'label': f"{dlog['table']} (deletion record)", 'file_key': s['file_key'],
+                        'table': dlog['table'], 'rowid_fields': ['raw_rowid'],
+                        'source_match': [f"Live — {dlog['table']} (deletion record)"]})
+    return out
 
 
 # ── Running ───────────────────────────────────────────────────────────────────

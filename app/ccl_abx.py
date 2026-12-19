@@ -75,6 +75,11 @@ this project's own standing practice:
    avoids injecting a fabricated top-level element into every
    already-single-rooted file's rendered XML, which would be a real,
    misleading structural change an examiner didn't ask for.
+3. **Element byte spans (FFS Explorer, 2026-12-19, B-103)** — optional
+   `spans` dict given to `AbxReader`: each element's (offset, length) from
+   its START_TAG token to the end of its END_TAG token, keyed by
+   id(element), for Record hex. Nothing is recorded without it; decoding
+   is unchanged.
 
 See TODO.md / CLAUDE.md's own Conventions entry for the full write-up,
 including exact before/after counts across all three archives.
@@ -215,9 +220,10 @@ class AbxReader:
             value = self._interned_strings[reference]
         return value
 
-    def __init__(self, stream: typing.BinaryIO):
+    def __init__(self, stream: typing.BinaryIO, spans: dict | None = None):
         self._interned_strings = []
         self._stream = stream
+        self._spans = spans        # FFS Explorer: id(element) -> (offset, length)
 
     def read(self, *, is_multi_root=False):
         """
@@ -290,6 +296,8 @@ class AbxReader:
                 else:
                     element = etree.SubElement(element_stack[-1], tag_name)
                     element_stack.append(element)
+                if self._spans is not None:
+                    self._spans[id(element)] = data_start_offset - 1
 
             elif xml_type == XmlType.END_TAG:
                 if token & 0xf0 != DataType.TYPE_STRING_INTERNED:
@@ -304,6 +312,9 @@ class AbxReader:
                         f"Expected: {element_stack[-1].tag}; got: {tag_name}")
 
                 last = element_stack.pop()
+                if self._spans is not None and isinstance(self._spans.get(id(last)), int):
+                    begin = self._spans[id(last)]
+                    self._spans[id(last)] = (begin, self._stream.tell() - begin)
                 if len(element_stack) == 0:
                     root_closed = True
                     root = last
@@ -435,3 +446,15 @@ def abx_bytes_to_xml_root(data: bytes, multi_root: bool | None = None) -> etree.
     except AbxDecodeError:
         reader = AbxReader(io.BytesIO(data))
         return reader.read(is_multi_root=True).getroot()
+
+
+def abx_bytes_to_xml_root_with_spans(data: bytes):
+    """abx_bytes_to_xml_root(data), plus {id(element): (offset, length)}
+    for every element (fix 3), the same multi-root retry."""
+    spans = {}
+    try:
+        root = AbxReader(io.BytesIO(data), spans).read(is_multi_root=False).getroot()
+    except AbxDecodeError:
+        spans = {}
+        root = AbxReader(io.BytesIO(data), spans).read(is_multi_root=True).getroot()
+    return root, {k: v for k, v in spans.items() if isinstance(v, tuple)}

@@ -108,6 +108,7 @@ def test_refresh_nests_deleted_reports_under_their_report(monkeypatch):
         _cancel_art_filter_worker=lambda: None, _art_reset_thumbnails=lambda pages: None,
         _clear_art_hex=lambda: None,
         _hex_record_source_combo=types.SimpleNamespace(setVisible=lambda _v: None),
+        _hex_record_part_combo=types.SimpleNamespace(setVisible=lambda _v: None),
         _art_table_model=types.SimpleNamespace(clear=lambda: None),
         _art_stack=types.SimpleNamespace(setCurrentIndex=lambda _i: None),
         _is_android_archive=lambda: False, _art_extra=lambda *a, **k: None,

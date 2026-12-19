@@ -13,7 +13,7 @@ posted time in milliseconds. That number is reported only when the whole
 filename is digits.
 """
 
-from protobuf_fields import fields as _pb_fields, first as _one, grouped as _pb_grouped
+from protobuf_fields import fields as _pb_fields, fields_at as _pb_fields_at, first as _one, grouped as _pb_grouped
 
 name = "Notification History"
 description = (
@@ -41,9 +41,12 @@ timeline_skip = {
     "file_time": "the history file's name, not an event",
 }
 core_fields = ["posted_time", "package", "title", "text", "channel_name", "conversation_id"]
+# Record hex: each notification's own bytes in its history file (the
+# NotificationHistoryProto field 3 entry, key included).
 record_source = [
     {"label": "Notification history", "ui_path_field": "source_path"},
 ]
+hidden_fields = ["raw_offset", "raw_length"]
 
 
 def _fields(data: bytes) -> list[tuple[int, object]]:
@@ -98,8 +101,8 @@ def _rows_from_proto(data: bytes, source_path: str) -> list[dict]:
     file_name = source_path.rstrip("/").rsplit("/", 1)[-1]
     file_time = int(file_name) if file_name.isdigit() else ""
     rows = []
-    for raw in history.get(3) or []:
-        if not isinstance(raw, bytes):
+    for field, raw, offset, length in _pb_fields_at(data):
+        if field != 3 or not isinstance(raw, bytes):
             continue
         note = _grouped(raw)
         posted = _one(note, 9)
@@ -120,6 +123,8 @@ def _rows_from_proto(data: bytes, source_path: str) -> list[dict]:
             "major_version": major if isinstance(major, int) else "",
             "source_path": source_path,
             "file_time": file_time,
+            "raw_offset": offset,
+            "raw_length": length,
         })
     return rows
 

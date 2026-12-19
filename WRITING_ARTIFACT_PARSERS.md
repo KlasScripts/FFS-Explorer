@@ -572,6 +572,32 @@ SQL-backed entries above; `presence_fields` falls back to
 nothing at that field (nothing decoded for it) is dropped from the
 picker the same way a missed SQL JOIN is.
 
+**The span is required, not optional** (B-103, 2026-12-19): a
+`ui_path_field` row with no offset can only show "this row's position is
+not recorded". `tests/test_record_hex_file_sources.py` fails for a report
+that names a file but no position. Use the shared helpers, never your own
+parsing, for the common formats:
+
+- **Protobuf**: `protobuf_fields.fields_at(data)` gives `(field, value,
+  offset, length)` for each top-level field; store the offset and length
+  of the field the row came from (`artifacts/android/notification_history.py`).
+- **Android XML (text or ABX)**: `xml_spans.parse_with_spans(raw)` gives
+  the ElementTree root plus each element's bytes; put
+  `**xml_spans.span_fields(spans, element)` in the row
+  (`artifacts/android/notification_snooze.py`). One row built from several
+  elements: one `record_source` entry per element, each with its own
+  `offset_field`/`length_field` and `presence_fields`
+  (`artifacts/android/settings_secure.py`).
+- **Plist, one row per top-level entry**: store nothing; declare
+  `"plist_key_field": "<field holding the entry's key>"` and the viewer
+  finds the entry (`plist_spans`, binary or XML plist) and opens the
+  decoded plist at that key in the Text tab
+  (`artifacts/ios/wifi_known_networks.py`). Works for rows already run.
+- **A database**: not `ui_path_field` at all; use `file_key`/`table`/
+  `rowid_fields` above (select `rowid AS raw_rowid` if the table's id is
+  not its rowid). Live rows that continue on overflow pages get a Part
+  chooser beside Record (B-08) with nothing to declare.
+
 ### Deleted and changed records: their own report, never mixed in
 
 A main report holds live rows only (ASSUMPTIONS.md A-95, 2026-11-21).

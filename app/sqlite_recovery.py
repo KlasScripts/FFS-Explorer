@@ -1988,3 +1988,48 @@ def locate_committed_row(main: bytes, wal: bytes | None, table: str, rowid: int)
                         'length': c1 + c2 + local + (4 if overflows else 0),
                         'overflows': overflows}
     return None
+
+
+def overflow_parts(main: bytes, wal: bytes | None, file: str, abs_offset: int) -> tuple[list, str]:
+    """The overflow pages of the record whose cell starts at *abs_offset* in
+    *file* ('main' or 'wal'), as located by locate_committed_row or
+    sqlite_carve.locate_live_row (B-08): ([{'file', 'page', 'abs_offset',
+    'length'}], status). Each part is one overflow page's used bytes: its
+    4-byte next-page pointer and the payload bytes on it. A page the WAL
+    replaced is read from the WAL, as for the cell. *status* is
+    follow_overflow_chain's ('complete', or why the chain stopped); ([],
+    'no overflow') for a record that fits on its page."""
+    try:
+        header = sc.parse_db_header(main)
+    except ValueError:
+        return [], 'not a database'
+    page_size = header['page_size']
+    usable = page_size - (header.get('reserved_bytes', 0) or 0)
+    images = committed_wal_images(main, wal) if wal else {}
+    buf = wal if file == 'wal' else main
+    try:
+        plen, c1 = sc.read_varint(buf, abs_offset)
+        _rid, c2 = sc.read_varint(buf, abs_offset + c1)
+    except (ValueError, IndexError):
+        return [], 'cell not readable'
+    local, overflows = sc._cell_local_payload_size(plen, usable)
+    if not overflows:
+        return [], 'no overflow'
+    at = abs_offset + c1 + c2 + local
+    first = struct.unpack('>I', buf[at:at + 4])[0]
+    n_pages = max([len(main) // page_size] + list(images))
+
+    def place(pno):
+        if pno in images:
+            return images[pno][0], 'wal', images[pno][1]
+        return sc._page_bytes(main, page_size, pno), 'main', (pno - 1) * page_size
+
+    _data, status, pages = sc.follow_overflow_chain(
+        lambda p: place(p)[0], first, plen - local, usable, n_pages, None)
+    parts, remaining = [], plen - local
+    for pno in pages:
+        _img, where, base = place(pno)
+        used = min(usable - 4, remaining)
+        remaining -= used
+        parts.append({'file': where, 'page': pno, 'abs_offset': base, 'length': 4 + used})
+    return parts, status

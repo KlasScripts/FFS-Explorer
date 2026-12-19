@@ -61,6 +61,7 @@ DECLARATIONS = {
     'sql_query': "The SELECT (its columns are the report's), or a list tried in order for older schemas.",
     'sql_table': "The main table, for Record hex (the query selects rowid AS raw_rowid).",
     'sql_labels': "{column: (source column, {value: label, '*': other-value text})} a readable column.",
+    'sql_paths': "{column: (source column, how)} the archive file a stored path names (archive_path_of).",
     # messaging
     'chat_groups': "How rows group into chats (see CHAT_GROUPS_KEYS).",
     # deleted and changed records

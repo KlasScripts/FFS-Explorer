@@ -2019,6 +2019,27 @@ def stored_path_column(field: str) -> str:
     return f"{field}_file"
 
 
+def archive_path_of(paths: dict, value, how: dict) -> str:
+    """The archive ui_path a stored path names, by *how*: {"base": a ui path
+    the stored relative path sits under}, {"after_marker": text after which
+    it is relative to the app's folder (resolve_path_after_marker)}, or
+    {"device_path": True} (device_path_to_ui_path); '' when it names none.
+    With "present_only" (default) also '' when that file is not in the
+    extraction: never a guessed path. Shared by stored_paths (deleted
+    records) and the SQLite recipe's sql_paths."""
+    value = str(value or '').strip()
+    ui = ''
+    if value and how.get('base'):
+        ui = f"{how['base'].rstrip('/')}/{value.lstrip('/')}"
+    elif value and how.get('after_marker'):
+        ui = resolve_path_after_marker(paths.get('_app_base_ui_path', ''), value, how['after_marker'])
+    elif value and how.get('device_path'):
+        ui = device_path_to_ui_path(value)
+    if ui and how.get('present_only', True) and not archive_has(paths, ui):
+        return ''
+    return ui
+
+
 def _link_stored_paths(module, paths: dict, rows: list) -> list:
     """`stored_paths` in a deleted_tables entry, {report field: how}: a
     deleted or changed record can name a file (an attachment) that is still
@@ -2035,17 +2056,7 @@ def _link_stored_paths(module, paths: dict, rows: list) -> list:
             for r in rows:
                 if col in r or r.get('source_table') not in (None, spec['table']):
                     continue
-                value = str(r.get(field) or '').strip()
-                ui = ''
-                if value and how.get('base'):
-                    base = how['base']
-                    ui = f"{base.rstrip('/')}/{value.lstrip('/')}"
-                elif value and how.get('after_marker'):
-                    ui = resolve_path_after_marker(paths.get('_app_base_ui_path', ''),
-                                                   value, how['after_marker'])
-                elif value and how.get('device_path'):
-                    ui = device_path_to_ui_path(value)
-                r[col] = ui if ui and archive_has(paths, ui) else ''
+                r[col] = archive_path_of(paths, r.get(field), how)
     return rows
 
 

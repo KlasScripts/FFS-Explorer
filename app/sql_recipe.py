@@ -13,6 +13,13 @@ record_source. The declarations (app/report_api.py):
     sql_labels  {column: (source column, {value: label})}: a readable column
                 made from another; '*' in the labels is the text for any
                 other value ('{}' is the value), else it is shown as stored
+    sql_paths   {column: (source column, how)}: the archive file a stored path
+                names (artifact_runner.archive_path_of: "base", "after_marker"
+                or "device_path"; "present_only": False keeps a path to a
+                file the extraction lacks), '' when none
+
+When a query fails only because its table is not in the database, the run
+log says so and the report has no rows (an app version without it).
 
 A column whose name starts with '_' is a working value (a label's source):
 it is dropped from the rows of a report with no run() of its own.
@@ -49,6 +56,7 @@ def sql_report_rows(paths, decl) -> list:
     queries = _decl(decl, 'sql_query')
     queries = [queries] if isinstance(queries, str) else list(queries)
     labels = _decl(decl, 'sql_labels', {})
+    linked = _decl(decl, 'sql_paths', {})
     conn = open_db_readonly(paths[key])
     try:
         last = None
@@ -63,9 +71,16 @@ def sql_report_rows(paths, decl) -> list:
             if len(queries) > 1:
                 log_note(f"{key}: used query {i} of {len(queries)}"
                          + (f" (the earlier ones failed: {last})" if last else ""))
+            if linked:
+                from artifact_runner import archive_path_of
             for row in rows:
                 apply_labels(row, labels)
+                for col, (source, how) in linked.items():
+                    row[col] = archive_path_of(paths, row.get(source), how)
             return rows
+        if last is not None and 'no such table' in str(last):
+            log_note(f"{key}: {last}; nothing read (an app version without that table)")
+            return []
         raise sqlite3.OperationalError(f"no query of this report runs on this database: {last}")
     finally:
         conn.close()

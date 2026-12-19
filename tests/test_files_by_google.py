@@ -16,10 +16,9 @@ CACHE = f"{APP_BASE}/cache/image_manager_disk_cache"
 
 
 def _parser(name):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, "artifacts", "android", f"{name}.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    """The report as the app loads it (a recipe report gets run() there)."""
+    from artifact_runner import load_artifacts
+    return dict(load_artifacts("android")[0])[name]
 
 
 def _master(path):

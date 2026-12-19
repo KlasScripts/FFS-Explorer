@@ -49,42 +49,6 @@ record_source = {
 }
 
 
-def run(paths):
-    from artifact_runner import archive_has, device_path_to_ui_path, log_note, open_db_readonly
-
-    conn = open_db_readonly(paths["master"])
-    try:
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "file_open_info_table" not in tables:
-            log_note("files_master_database has no file_open_info_table; nothing read")
-            return []
-        rows = []
-        for r in conn.execute(
-                "SELECT o.file_id, o.file_open_time_stamp_ms, m.id AS master_id, m.root_path, "
-                "m.root_relative_file_path, m.mime_type, m.size FROM file_open_info_table o "
-                "LEFT JOIN files_master_table m ON m.id = o.file_id ORDER BY o.file_open_time_stamp_ms"):
-            if r["master_id"] is None:
-                path = f"[no index row — file_id={r['file_id']}]"
-                ui = ""
-            else:
-                root = (r["root_path"] or "").rstrip("/")
-                rel = (r["root_relative_file_path"] or "").lstrip("/")
-                path = f"{root}/{rel}" if root else rel
-                ui = device_path_to_ui_path(path)
-            rows.append({
-                "opened": r["file_open_time_stamp_ms"],
-                "path": path,
-                "mime_type": r["mime_type"] or "",
-                "size": r["size"],
-                "file_id": r["file_id"],
-                "file_link": ui if ui and archive_has(paths, ui) else "",
-                "raw_file_id": r["master_id"],
-            })
-    finally:
-        conn.close()
-    return rows
-
-
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
 # declared here, 2026-11-27). Each entry is its own report, named by
 # "script", made by artifact_runner._deleted_table_module and run
@@ -110,7 +74,7 @@ deleted_tables = [{'script': 'opened_files_deleted',
                  'no code is turned into a word here unless it was checked against a test '
                  'image.\n'
                  '\n'
-                 'file_open_time_stamp_ms is Unix milliseconds, as in Opened Files.\n'
+                 'opened (file_open_time_stamp_ms) is Unix milliseconds, named as in Opened Files.\n'
                  '\n'
                  "This table has no id column of its own: SQLite's row id is used, and can be "
                  'handed to a new row, so a record is tied to a live row by its file and time '
@@ -125,8 +89,8 @@ deleted_tables = [{'script': 'opened_files_deleted',
                  'recovered open can name a file that is gone.\n'
                  '\n'
                  'Checked 2026-11-28 on the Josh Hickman Android 14 and CTF25 Android 15 images: no deleted open record (4 and 43 live).',
-  'timestamp_fields': {'file_open_time_stamp_ms': 'ms'},
-  'timeline_fields': {'file_open_time_stamp_ms': {'meaning': 'file_open_time_stamp_ms of a deleted '
+  'timestamp_fields': {'opened': 'ms'},
+  'timeline_fields': {'opened': {'meaning': 'file_open_time_stamp_ms of a deleted '
                                                              'or older file_open_info_table record '
                                                              '(File open)',
                                                   'event': 'status',
@@ -135,7 +99,7 @@ deleted_tables = [{'script': 'opened_files_deleted',
                                                              'and How Found. What the column '
                                                              'records is as in the main report.'}},
   'core_fields': ['status',
-                  'file_open_time_stamp_ms',
+                  'opened',
                   'file_id',
                   'linked_file',
                   'how_found',
@@ -143,7 +107,7 @@ deleted_tables = [{'script': 'opened_files_deleted',
   'file_key': 'master',
   'table': 'file_open_info_table',
   'label': 'File open',
-  'fields': {'file_id': 'file_id', 'file_open_time_stamp_ms': 'file_open_time_stamp_ms'},
+  'fields': {'file_id': 'file_id', 'file_open_time_stamp_ms': 'opened'},
   'identity': ['file_id', 'file_open_time_stamp_ms'],
   'stable_id': ['file_id', 'file_open_time_stamp_ms'],
   'version_fields': ['file_id', 'file_open_time_stamp_ms'],
@@ -152,3 +116,19 @@ deleted_tables = [{'script': 'opened_files_deleted',
              'column': 'file_id',
              'table': 'files_master_table',
              'key': 'id'}]}]
+
+# The SQLite recipe (sql_recipe): the shared code runs this query; an open
+# whose file has no index row says so in Path.
+sql_file = "master"
+sql_query = """
+    SELECT o.file_open_time_stamp_ms AS opened,
+           CASE WHEN m.id IS NULL THEN '[no index row — file_id=' || o.file_id || ']'
+                WHEN rtrim(COALESCE(m.root_path, ''), '/') <> ''
+                     THEN rtrim(m.root_path, '/') || '/' || ltrim(COALESCE(m.root_relative_file_path, ''), '/')
+                ELSE ltrim(COALESCE(m.root_relative_file_path, ''), '/') END AS path,
+           COALESCE(m.mime_type, '') AS mime_type, m.size AS size, o.file_id AS file_id,
+           m.id AS raw_file_id
+    FROM file_open_info_table o LEFT JOIN files_master_table m ON m.id = o.file_id
+    ORDER BY o.file_open_time_stamp_ms
+"""
+sql_paths = {"file_link": ("path", {"device_path": True})}

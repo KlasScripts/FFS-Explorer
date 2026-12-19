@@ -84,45 +84,16 @@ record_source = {
     "rowid_fields": ["offline_id"],
 }
 
-
-def run(paths):
-    from artifact_runner import open_db_readonly
-
-    conn = open_db_readonly(paths["metadata_db"])
-    rows = conn.execute("""
-        SELECT offline_id, title, online_url, original_url, file_path,
-               file_size, creation_time, last_access_time, access_count,
-               client_namespace, client_id, request_origin, file_missing_time
-        FROM offlinepages_v1
-    """).fetchall()
-    conn.close()
-
-    base = paths.get("_app_base_ui_path", "")
-    out = []
-    for r in rows:
-        # The db stores the device's own /data/user/0/com.android.chrome/...
-        # path, not this archive's data/data/... ui_path convention --
-        # rebuild relative to this app's own container base (see
-        # description above for the verification this was checked
-        # against, not assumed).
-        fp = r["file_path"] or ""
-        marker = "com.android.chrome/"
-        archive_ui_path = f"{base}/{fp.split(marker, 1)[1]}" if marker in fp else ""
-
-        out.append({
-            "title": r["title"],
-            "online_url": r["online_url"],
-            "original_url": r["original_url"],
-            "archive_ui_path": archive_ui_path,
-            "file_path": fp,
-            "file_size": r["file_size"],
-            "creation_time": r["creation_time"],
-            "last_access_time": r["last_access_time"],
-            "access_count": r["access_count"],
-            "client_namespace": r["client_namespace"],
-            "client_id": r["client_id"],
-            "request_origin": r["request_origin"],
-            "file_missing_time": r["file_missing_time"],
-            "offline_id": r["offline_id"],
-        })
-    return out
+# The SQLite recipe (sql_recipe): the shared code runs this query. The db
+# stores the device's own /data/user/0/com.android.chrome/... path: the
+# archive path is rebuilt under this app's folder (kept even when the file
+# is not in the extraction, as before).
+sql_file = "metadata_db"
+sql_query = """
+    SELECT title, online_url, original_url, COALESCE(file_path, '') AS file_path,
+           file_size, creation_time, last_access_time, access_count,
+           client_namespace, client_id, request_origin, file_missing_time, offline_id
+    FROM offlinepages_v1
+"""
+sql_paths = {"archive_ui_path": ("file_path", {"after_marker": "com.android.chrome/",
+                                               "present_only": False})}

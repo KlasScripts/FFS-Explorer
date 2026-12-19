@@ -85,33 +85,23 @@ def _login_type(blacklisted, federation_url, has_password) -> str:
         return "Saved password"
     return "Saved login (no password stored)"
 
+# The SQLite recipe (sql_recipe): the shared code runs this query; the
+# login type is worked out below from three of its values.
+sql_file = "login_data"
+sql_query = """
+    SELECT origin_url, signon_realm, username_value, federation_url,
+           COALESCE(length(password_value), 0) > 0 AS has_password, scheme AS _scheme,
+           blacklisted_by_user AS _blacklisted, times_used, date_created, date_last_used,
+           date_password_modified, rowid AS raw_rowid, id
+    FROM logins
+"""
+sql_labels = {"has_password": ("has_password", {0: False, 1: True}),
+              "scheme_label": ("_scheme", {**_SCHEME_LABELS, "*": "[unknown scheme: {}]"})}
+
 
 def run(paths):
-    import chrome_shared
-
-    rows = chrome_shared.query_rows(paths["login_data"], """
-        SELECT rowid AS rid, id, origin_url, signon_realm, username_value,
-               federation_url, blacklisted_by_user, scheme, times_used,
-               date_created, date_last_used, date_password_modified,
-               length(password_value) AS pwlen
-        FROM logins
-    """)
-    out = []
+    from sql_recipe import sql_report_rows, without_working_columns
+    rows = sql_report_rows(paths, globals())
     for r in rows:
-        has_password = bool(r["pwlen"])
-        out.append({
-            "login_type": _login_type(r["blacklisted_by_user"], r["federation_url"], has_password),
-            "origin_url": r["origin_url"],
-            "signon_realm": r["signon_realm"],
-            "username_value": r["username_value"],
-            "federation_url": r["federation_url"],
-            "has_password": has_password,
-            "scheme_label": _SCHEME_LABELS.get(r["scheme"], f"[unknown scheme: {r['scheme']}]"),
-            "times_used": r["times_used"],
-            "date_created": r["date_created"],
-            "date_last_used": r["date_last_used"],
-            "date_password_modified": r["date_password_modified"],
-            "raw_rowid": r["rid"],
-            "id": r["id"],
-        })
-    return out
+        r["login_type"] = _login_type(r["_blacklisted"], r["federation_url"], r["has_password"])
+    return without_working_columns(rows)

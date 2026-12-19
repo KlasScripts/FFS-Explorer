@@ -77,3 +77,23 @@ def test_recipe_reports_get_run_and_record_hex():
     assert callable(m.run)
     assert m.record_source == [{'label': 'cookies', 'file_key': 'cookies_db', 'table': 'cookies',
                                 'rowid_fields': ['raw_rowid']}]
+
+
+def test_paths_and_missing_table(tmp_path, monkeypatch):
+    import artifact_runner
+    monkeypatch.setattr(artifact_runner, 'archive_has', lambda paths, ui: ui.endswith('there.jpg'))
+    p = tmp_path / 'p.db'
+    c = sqlite3.connect(p)
+    c.execute('CREATE TABLE f (path TEXT)')
+    c.executemany('INSERT INTO f VALUES (?)', [('media/there.jpg',), ('media/gone.jpg',), (None,)])
+    c.commit(); c.close()
+    paths = {'db': str(p)}
+    rows = sql_recipe.sql_report_rows(paths, {
+        'sql_file': 'db', 'sql_query': 'SELECT path FROM f ORDER BY rowid',
+        'sql_paths': {'link': ('path', {'base': 'data/app'}),
+                      'kept': ('path', {'base': 'data/app', 'present_only': False})}})
+    assert [r['link'] for r in rows] == ['data/app/media/there.jpg', '', '']
+    assert [r['kept'] for r in rows] == ['data/app/media/there.jpg', 'data/app/media/gone.jpg', '']
+    take_open_notes()
+    assert sql_recipe.sql_report_rows(paths, {'sql_file': 'db', 'sql_query': 'SELECT x FROM nope'}) == []
+    assert any('no such table' in n for n in take_open_notes())

@@ -42,13 +42,6 @@ optional_files = {
 
 core_fields = ["user_text", "url", "number_of_hits", "number_of_misses"]
 
-record_source = {
-    "label": "Network Action Predictor Entry",
-    "file_key": "nap_db",
-    "table": "network_action_predictor",
-    "rowid_fields": ["raw_rowid"],
-}
-
 
 def _drop_redundant_hit_prefixes(rows: list) -> list:
     """A hit row is redundant when its own user_text is a strict prefix
@@ -76,20 +69,16 @@ def _drop_redundant_hit_prefixes(rows: list) -> list:
     }
     return [r for r in rows if r["raw_rowid"] not in redundant_rowids]
 
+# The SQLite recipe (sql_recipe): the shared code runs this query; the
+# redundant prefixes are left out below.
+sql_file = "nap_db"
+sql_table = "network_action_predictor"
+sql_query = """
+    SELECT user_text, url, number_of_hits, number_of_misses, rowid AS raw_rowid, id
+    FROM network_action_predictor
+"""
+
 
 def run(paths):
-    import chrome_shared
-
-    db_rows = chrome_shared.query_rows(paths["nap_db"], """
-        SELECT rowid AS rid, id, user_text, url, number_of_hits, number_of_misses
-        FROM network_action_predictor
-    """)
-    rows = [{
-        "user_text": r["user_text"],
-        "url": r["url"],
-        "number_of_hits": r["number_of_hits"],
-        "number_of_misses": r["number_of_misses"],
-        "raw_rowid": r["rid"],
-        "id": r["id"],
-    } for r in db_rows]
-    return _drop_redundant_hit_prefixes(rows)
+    from sql_recipe import sql_report_rows
+    return _drop_redundant_hit_prefixes(sql_report_rows(paths, globals()))

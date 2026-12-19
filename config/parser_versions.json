@@ -178,23 +178,27 @@
     },
     "android:chrome_login_data": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on all six test images."
       },
-      "hash": "f474205e37705a04",
-      "version": 3
+      "hash": "2f9985d9169c635d",
+      "version": 4
     },
     "android:chrome_network_action_predictor": {
-      "changelog": {},
-      "hash": "e9273df38d3367d9",
-      "version": 2
+      "changelog": {
+        "3": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on all six test images."
+      },
+      "hash": "7bd812a4de597245",
+      "version": 3
     },
     "android:chrome_offline_pages": {
       "changelog": {
         "5": "record_source gained an explicit label ('Offline Page'), same reason as chrome_autofill.py.",
-        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "8": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on all six test images."
       },
-      "hash": "db44cb0ea275fd9e",
-      "version": 7
+      "hash": "f3a63dc0b56b4106",
+      "version": 8
     },
     "android:chrome_omnibox_shortcuts": {
       "changelog": {
@@ -295,13 +299,14 @@
     "android:files_by_google_opens": {
       "changelog": {
         "1": "Adds Files by Google - Opened Files: each open in Files by Google's viewer (file_open_info_table) with its file from the index. Lab: the stored time is 0.4-0.6 s after the viewer screen appears; Safe folder moves delete the open records (ON DELETE CASCADE).",
+        "10": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on all six test images.",
         "2": "Nests under Google Files parent; short display name Opened Files.",
         "3": "Warning and notes point to Full-screen Views when Safe folder moves delete open records.",
         "4": "Declares what Opened means for the Timeline. Report output unchanged.",
         "8": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "7048fc92c868b750",
-      "version": 8
+      "hash": "73ae403f43f373a7",
+      "version": 10
     },
     "android:files_by_google_safe_folder": {
       "changelog": {
@@ -523,10 +528,11 @@
     },
     "android:opened_files_deleted": {
       "changelog": {
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "The open time column is now 'opened', named as in Opened Files (was file_open_time_stamp_ms); a saved column layout for it needs redoing."
       },
-      "hash": "688d29d1d4febf8d",
-      "version": 4
+      "hash": "2f52b2323512f9bb",
+      "version": 5
     },
     "android:people_recent_notifications": {
       "changelog": {

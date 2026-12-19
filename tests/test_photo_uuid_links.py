@@ -142,6 +142,9 @@ def test_every_path_column_is_linked_or_has_a_reason():
         except Exception:
             continue
         declared = set()
+        # sql_paths columns are linked by the SQLite recipe; "device_path" is
+        # one of its (and stored_paths') rules, not a column
+        declared |= set(getattr(mod, 'sql_paths', None) or ()) | {'device_path'}
         for attr in ('media_fields', 'link_fields', 'photo_uuid_fields'):
             declared |= set(getattr(mod, attr, None) or ())
         rs = getattr(mod, 'record_source', None) or []

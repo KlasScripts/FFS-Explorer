@@ -1477,6 +1477,10 @@ def _make_zip_entry_opener(zip_path: str, zip_obj: zipfile.ZipFile | None):
         if zip_obj is None:
             raise OSError("Acquisition is unavailable")
         return ZipEntry(zip_path, physical_path, zip_obj.getinfo(physical_path)).open()
+    # For a reader that reads entries in place by offset (the Unified Log
+    # helper, unified_log_case._log_input): the archive and each entry's info.
+    _open.zip_path = zip_path
+    _open.info = zip_obj.getinfo if zip_obj is not None else None
     return _open
 
 

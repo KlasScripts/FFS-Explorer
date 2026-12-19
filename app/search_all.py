@@ -626,7 +626,7 @@ class SearchAllMixin:
     def _sa_keep(self, total):
         """Keep the finished search for Recent: what each part ended as,
         the content search's key (its hits are kept by Keyword Search) and
-        the Unified Log search's term and Decode all (kept by that mode)."""
+        the Unified Log search's term and whether it was Quick (kept by that mode)."""
         case_dir = getattr(self, "_case_dir", None)
         if not case_dir or not any(self._sa_state.get(p) in ("done", "stopped") for p in PARTS):
             return
@@ -634,7 +634,7 @@ class SearchAllMixin:
         content_key = self._current_search_db_key if self._sa_state.get("content") in ("done", "stopped") else None
         scope = _decode_search_key(content_key)[1] if content_key else ""
         detail = {"content_key": content_key, "states": dict(self._sa_state), "total": total,
-                  "ul_exact": bool(self.search_ul_exact.isChecked()),
+                  "ul_exact": not self.search_ul_quick.isChecked(),
                   "names_found": self._sa_names_found, "reports_rows": len(self._rs_hits)}
         parts = {}
         if self._sa_state.get("names") in ("done", "stopped"):

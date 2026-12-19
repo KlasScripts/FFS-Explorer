@@ -23,7 +23,7 @@ use macos_unifiedlogs::chunks::oversize::RawOversize;
 use std::collections::HashSet;
 use regex::Regex;
 use regex::bytes::Regex as BytesRegex;
-use std::path::{Path, PathBuf};
+use crate::archive::Archive;
 use std::thread;
 
 const APOSTROPHES: [char; 3] = ['\'', '\u{2019}', '\u{2018}'];
@@ -146,25 +146,15 @@ impl Search {
     }
 
     /// True when the term occurs in a format-string file (uuidtext or dsc).
-    pub fn in_wording(&self, archive: &Path, workers: usize) -> bool {
-        let mut files = Vec::new();
-        let Ok(entries) = std::fs::read_dir(archive) else { return true };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let is_uuidtext = name.len() == 2 && name.chars().all(|c| c.is_ascii_hexdigit());
-            if (is_uuidtext || name == "dsc") && entry.path().is_dir() {
-                if let Ok(inner) = std::fs::read_dir(entry.path()) {
-                    files.extend(inner.flatten().map(|f| f.path()).filter(|p| p.is_file()));
-                }
-            }
-        }
-        self.any_file(&files, workers, |data| self.wording.is_match(data))
+    pub fn in_wording(&self, archive: &Archive, workers: usize) -> bool {
+        let files = archive.support_paths();
+        self.any_file(archive, &files, workers, |data| self.wording.is_match(data))
     }
 
     /// The trace files that may hold the term, scanned on *workers* threads,
     /// and how many were added because they point to a matching oversize record.
-    pub fn prescan(&self, files: &[PathBuf], workers: usize) -> (Vec<PathBuf>, usize) {
-        let results = parallel(files, workers, |file| match std::fs::read(file) {
+    pub fn prescan(&self, archive: &Archive, files: &[String], workers: usize) -> (Vec<String>, usize) {
+        let results = parallel(files, workers, |file| match archive.read(file) {
             Ok(data) => self.scan_file(&data),
             Err(_) => (true, Vec::new()),
         });
@@ -178,9 +168,9 @@ impl Search {
         }
         let mut linked = 0;
         if !keys.is_empty() {
-            let rest: Vec<PathBuf> = files.iter().filter(|f| !hits.contains(*f)).cloned().collect();
+            let rest: Vec<String> = files.iter().filter(|f| !hits.contains(*f)).cloned().collect();
             let refs = parallel(&rest, workers, |file| {
-                std::fs::read(file).map_or(true, |data| points_to(&data, &keys))
+                archive.read(file).map_or(true, |data| points_to(&data, &keys))
             });
             for (file, yes) in rest.into_iter().zip(refs) {
                 if yes {
@@ -189,19 +179,19 @@ impl Search {
                 }
             }
         }
-        let mut hits: Vec<PathBuf> = hits.into_iter().collect();
+        let mut hits: Vec<String> = hits.into_iter().collect();
         hits.sort();
         (hits, linked)
     }
 
-    fn any_file(&self, files: &[PathBuf], workers: usize, test: impl Fn(&[u8]) -> bool + Sync) -> bool {
+    fn any_file(&self, archive: &Archive, files: &[String], workers: usize, test: impl Fn(&[u8]) -> bool + Sync) -> bool {
         let workers = workers.max(1).min(files.len().max(1));
         let test = &test;
         thread::scope(|scope| {
             let jobs: Vec<_> = (0..workers).map(|worker| {
                 scope.spawn(move || {
                     files.iter().skip(worker).step_by(workers)
-                        .any(|file| std::fs::read(file).map_or(false, |data| test(&data)))
+                        .any(|file| archive.read(file).map_or(false, |data| test(&data)))
                 })
             }).collect();
             jobs.into_iter().any(|job| job.join().unwrap_or(true))
@@ -237,7 +227,7 @@ fn points_to(data: &[u8], keys: &HashSet<OversizeKey>) -> bool {
 }
 
 /// *test* applied to each file on *workers* threads, results in file order.
-fn parallel<T: Send>(files: &[PathBuf], workers: usize, test: impl Fn(&PathBuf) -> T + Sync) -> Vec<T> {
+fn parallel<T: Send>(files: &[String], workers: usize, test: impl Fn(&String) -> T + Sync) -> Vec<T> {
     let workers = workers.max(1).min(files.len().max(1));
     let test = &test;
     let mut out: Vec<Option<T>> = (0..files.len()).map(|_| None).collect();

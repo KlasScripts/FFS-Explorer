@@ -1,12 +1,15 @@
 """Keyword Search ▸ "Unified Log" mode (F-185): search the decoded Unified Log
 messages, one of the three ways into the log (known-value reports, around a
 time, message search). The search runs in the native helper
-(`unified_log_case.search_records`): a pre-scan of the decompressed trace
-blocks picks the files that may hold the term and only those are decoded,
-so the result equals a full decode for a term inside one value or inside the
-fixed wording. "Decode all" decodes every file (for a term that spans
-wording and a value). Results are a table of records; double-click shows
-the whole record, the menu opens the Timeline around it or the trace file.
+(`unified_log_case.search_records`), which reads the log files in place in
+the case archive and decodes every trace file, so a value written as a
+number, hash, address or time (text only once decoded) is found. "Quick"
+decodes only the files whose raw bytes hold the term: faster, but it misses
+those values and a term that spans a message's wording and a value, and the
+status says so. A dialog shows the steps, files decoded, records found and
+the time left (`UnifiedLogSearchDialog`). Results are a table of records;
+double-click shows the whole record, the menu opens the Timeline around it
+or the trace file.
 
 Every search is kept in the case's caseresults.db (unified_log_searches,
 unified_log_search_hits) and listed under Recent in this mode, so it can be
@@ -21,9 +24,10 @@ from datetime import datetime, timezone
 
 from PySide6.QtCore import QSortFilterProxyModel, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QStandardItem, QStandardItemModel
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QMenu,
-    QPlainTextEdit, QTableView, QVBoxLayout,
+    QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout,
+    QLabel, QMenu, QPlainTextEdit, QProgressBar, QPushButton, QTableView, QVBoxLayout,
 )
 
 COLUMNS = ("Time (UTC)", "Process", "PID", "Type", "Subsystem", "Category", "Message", "Trace File")
@@ -85,12 +89,19 @@ def load_search(case_dir, search_id):
     return dict(meta), records
 
 
+QUICK_CAUTION = ("quick check: values written as numbers, hashes, addresses or times "
+                 "are missed, run it again without Quick")
+
+
 def summary_text(meta):
-    """The status line for a search: live or kept (same wording)."""
+    """The status line for a search: live or kept (same wording). A search
+    without "exact" used the quick check (the only mode before 2026-12-18)."""
     count, term = meta["record_count"], meta["term"]
     parts = [f"{count:,} log record{'' if count == 1 else 's'} for “{term}”"]
     if meta.get("trace_files"):
         parts.append(f"decoded {meta.get('decoded_files') or 0:,} of {meta['trace_files']:,} trace files")
+    if not meta.get("exact", True):
+        parts.append(QUICK_CAUTION)
     if meta.get("in_format_strings"):
         parts.append("the term is also in message templates, so every file was decoded")
     if meta["saved_count"] < count:
@@ -126,9 +137,122 @@ def record_type(record):
     return f"{kind} {level}".strip() if level and level != kind else kind
 
 
+def eta_text(seconds):
+    if seconds < 60:
+        return f"about {max(1, round(seconds))} s left"
+    return f"about {round(seconds / 60)} min left"
+
+
+class UnifiedLogSearchDialog(QDialog):
+    """Progress of one Unified Log search, laid out as Keyword Search's
+    (term, step log, count line, bar, Cancel → Close); not modal, so the
+    results can be read while it runs. The time left comes from the bytes
+    decoded so far and is shown once there is enough to go on."""
+
+    cancelled = Signal()
+
+    def __init__(self, term, quick, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Unified Log Search")
+        self.setModal(False)
+        self.setMinimumWidth(520)
+        self._finished = False
+        self._started = None          # (monotonic time, bytes done) when decoding began
+        self._records = 0
+        self._last = None
+        layout = QVBoxLayout(self)
+        layout.setSpacing(8)
+        title = QLabel()
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setText(f"Searching the Unified Log for: {term}"
+                      + ("  (Quick: text values only)" if quick else ""))
+        layout.addWidget(title)
+        self._log = QPlainTextEdit()
+        self._log.setReadOnly(True)
+        self._log.setFixedHeight(100)
+        self._log.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
+        layout.addWidget(self._log)
+        self._label = QLabel("Starting…")
+        self._label.setWordWrap(True)
+        layout.addWidget(self._label)
+        self._bar = QProgressBar()
+        self._bar.setRange(0, 0)
+        layout.addWidget(self._bar)
+        row = QHBoxLayout()
+        row.addStretch()
+        self._button = QPushButton("Cancel")
+        self._button.clicked.connect(self._on_button)
+        row.addWidget(self._button)
+        layout.addLayout(row)
+
+    def add_step(self, text):
+        self._log.appendPlainText(text)
+        self._log.verticalScrollBar().setValue(self._log.verticalScrollBar().maximum())
+        if self._last is None:
+            self._label.setText(text)
+
+    def set_records(self, count):
+        if self._finished:
+            return
+        self._records = count
+        if self._last is not None:
+            self._show(*self._last)
+
+    def update_progress(self, capture, captures, info):
+        if self._finished:
+            return
+        self._last = (capture, captures, info)
+        self._show(capture, captures, info)
+
+    def _show(self, capture, captures, info):
+        done, total = info.get("bytes_done", 0), info.get("bytes_total", 0)
+        files, files_total = info.get("files_done", 0), info.get("files_total", 0)
+        if self._started is None or self._started[2] != capture:
+            self._started = (time.monotonic(), done, capture)
+        if total:
+            self._bar.setRange(0, 1000)
+            self._bar.setValue(int(1000 * done / total))
+        parts = []
+        if captures > 1:
+            parts.append(f"Capture {capture} of {captures}")
+        parts.append(f"Decoded {files:,} / {files_total:,} trace files")
+        parts.append(f"{self._records:,} record{'' if self._records == 1 else 's'} found")
+        began, at_start, _ = self._started
+        elapsed, gained = time.monotonic() - began, done - at_start
+        if total and done < total and elapsed >= 1.5 and gained > 0:
+            parts.append(eta_text((total - done) * elapsed / gained)
+                         + (" in this capture" if captures > 1 else ""))
+        self._label.setText("  ·  ".join(parts))
+
+    def is_finished(self):
+        return self._finished
+
+    def finish(self, text, complete=True):
+        self._finished = True
+        self._bar.setRange(0, 1)
+        self._bar.setValue(1 if complete else 0)
+        self._label.setText(text)
+        self._log.appendPlainText(text)
+        self._button.setText("Close")
+
+    def _on_button(self):
+        if self._finished:
+            self.close()
+        else:
+            self._button.setEnabled(False)
+            self._label.setText("Stopping…")
+            self.cancelled.emit()
+
+    def closeEvent(self, event):
+        if not self._finished:
+            self.cancelled.emit()       # closing it stops the search, as Cancel does
+        super().closeEvent(event)
+
+
 class UnifiedLogSearchWorker(QThread):
     rows_found = Signal(list)
     stage = Signal(str)
+    progress = Signal(int, int, dict)   # capture number, captures, the helper's progress
     done = Signal(int, str, list, bool, float, str)  # count, error, summaries, stopped, seconds, save note
 
     def __init__(self, zip_path, case_dir, adapter, term, exact, parent=None):
@@ -154,7 +278,8 @@ class UnifiedLogSearchWorker(QThread):
                     zip_path, case_dir, adapter, term, exact=exact,
                     cancelled=lambda: self._stopped,
                     on_summary=lambda _source, info: summaries.append(info),
-                    on_stage=self.stage.emit):
+                    on_stage=self.stage.emit,
+                    on_progress=self.progress.emit):
                 count += 1
                 if count <= SHOW_LIMIT:
                     batch.append(record)
@@ -181,12 +306,14 @@ class UnifiedLogSearchMixin:
     """The Unified Log mode's widgets and run; KeywordSearchMixin calls the hooks."""
 
     def _ul_build_widgets(self, search_ctrl, layout):
-        self.search_ul_exact = QCheckBox("Decode all")
-        self.search_ul_exact.setToolTip(
-            "Decode every trace file instead of only those whose blocks hold the term. "
-            "Slower; finds a term that spans a message's fixed wording and a value.")
-        self.search_ul_exact.setVisible(False)
-        search_ctrl.insertWidget(search_ctrl.indexOf(self.search_mode_combo) + 1, self.search_ul_exact)
+        self.search_ul_quick = QCheckBox("Quick")
+        self.search_ul_quick.setToolTip(
+            "Decode only the trace files whose raw bytes hold the term. Faster, but it misses "
+            "values written as numbers, hashes, IP addresses or times (they are text only once "
+            "decoded) and a term that runs from a message's wording into a value. Off: every "
+            "trace file is decoded and every record is found.")
+        self.search_ul_quick.setVisible(False)
+        search_ctrl.insertWidget(search_ctrl.indexOf(self.search_mode_combo) + 1, self.search_ul_quick)
         self._ul_model = QStandardItemModel(0, len(COLUMNS))
         self._ul_model.setHorizontalHeaderLabels(COLUMNS)
         self._ul_proxy = QSortFilterProxyModel(self)
@@ -215,9 +342,11 @@ class UnifiedLogSearchMixin:
         self._ul_cleanup = {}
         self._ul_term = ""
         self._ul_feed = []
+        self._ul_dialog = None
+        self._ul_exact = True
 
     def _ul_mode_changed(self, active):
-        self.search_ul_exact.setVisible(active)
+        self.search_ul_quick.setVisible(active)
         self._ul_view.setVisible(active)
         self.search_results_view.setVisible(not active)
         self.search_scope_combo.setVisible(not active)
@@ -234,11 +363,16 @@ class UnifiedLogSearchMixin:
         self._ul_reset_request()
         self._ul_model.removeRows(0, self._ul_model.rowCount())
         self._ul_term = term
-        exact = self.search_ul_exact.isChecked()
+        exact = not self.search_ul_quick.isChecked()
+        self._ul_exact = exact
         worker = UnifiedLogSearchWorker(self.zip_path, case_dir, self._adapter, term, exact, parent=self)
         self._ul_worker = worker
+        self._ul_open_dialog(term, exact)
         worker.rows_found.connect(lambda rows: self._ul_add_rows(rows) if worker is self._ul_worker else None)
-        worker.stage.connect(lambda text: self.search_status.setText(text) if worker is self._ul_worker else None)
+        worker.stage.connect(lambda text: self._ul_stage(text) if worker is self._ul_worker else None)
+        worker.progress.connect(
+            lambda *info: self._ul_dialog.update_progress(*info)
+            if worker is self._ul_worker and self._ul_dialog is not None else None)
         worker.done.connect(lambda *result: self._ul_done(*result) if worker is self._ul_worker else None)
         cleanup = partial(self._ul_release_thread, worker)
         self._ul_cleanup[worker] = cleanup
@@ -248,6 +382,33 @@ class UnifiedLogSearchMixin:
         self.search_stop_btn.setEnabled(True)
         self.search_status.setText("Unified Log: preparing…")
         worker.start()
+
+    def _ul_open_dialog(self, term, exact):
+        """The progress dialog, in Unified Log mode only: Search All shows
+        its own progress for every part."""
+        self._ul_close_dialog()
+        if getattr(self, "_sa_active", lambda: False)():
+            return
+        # Kept (not deleted on close) until the next search replaces it: a
+        # Python callback on a deleted dialog crashed the test run.
+        dialog = UnifiedLogSearchDialog(term, quick=not exact, parent=self)
+        dialog.cancelled.connect(self._ul_stop)
+        self._ul_dialog = dialog
+        dialog.add_step("Reading the log files in place in the case archive.")
+        dialog.show()
+
+    def _ul_close_dialog(self):
+        dialog, self._ul_dialog = getattr(self, "_ul_dialog", None), None
+        if dialog is not None:
+            if not dialog.is_finished():
+                dialog.finish("Replaced by a new search.", complete=False)
+            dialog.close()
+            dialog.deleteLater()
+
+    def _ul_stage(self, text):
+        self.search_status.setText(text)
+        if self._ul_dialog is not None:
+            self._ul_dialog.add_step(text)
 
     def _ul_release_thread(self, worker):
         # finished can arrive before Qt has completed thread teardown.
@@ -273,6 +434,7 @@ class UnifiedLogSearchMixin:
         worker, self._ul_worker = self._ul_worker, None
         if worker is not None:
             worker.discard()
+            self._ul_close_dialog()
         self._ul_feed = []
         self.search_btn.setEnabled(True)
         self.search_stop_btn.setEnabled(False)
@@ -313,6 +475,8 @@ class UnifiedLogSearchMixin:
             row[6].setToolTip(message[:2000])
             self._ul_model.appendRow(row)
         self.search_status.setText(f"Unified Log: {self._ul_model.rowCount():,} records so far…")
+        if getattr(self, "_ul_dialog", None) is not None:
+            self._ul_dialog.set_records(self._ul_model.rowCount())
 
     def _ul_done(self, count, error, summaries, stopped, seconds, save_note=""):
         self._ul_found = count
@@ -320,16 +484,21 @@ class UnifiedLogSearchMixin:
         self._ul_view.setSortingEnabled(True)
         self.search_btn.setEnabled(True)
         self.search_stop_btn.setEnabled(False)
+        dialog = getattr(self, "_ul_dialog", None)
         if error:
             self.search_status.setText(f"Unified Log search failed: {error}")
+            if dialog is not None:
+                dialog.finish(f"Search failed: {error}", complete=False)
             return
         meta = {"term": self._ul_term, "record_count": count, "saved_count": min(count, SHOW_LIMIT),
-                "complete": not stopped, "seconds": seconds,
+                "complete": not stopped, "seconds": seconds, "exact": self._ul_exact,
                 "decoded_files": sum(s.get("decoded_files", 0) for s in summaries),
                 "trace_files": sum(s.get("trace_files", 0) for s in summaries),
                 "in_format_strings": any(s.get("in_format_strings") for s in summaries)}
         text = summary_text(meta)
         self.search_status.setText(f"{text} · {save_note}" if save_note else text)
+        if dialog is not None:
+            dialog.finish(f"{text} · {save_note}" if save_note else text, complete=not stopped)
         if hasattr(self, "_refresh_search_recent_combo"):
             self._refresh_search_recent_combo()
 
@@ -350,7 +519,7 @@ class UnifiedLogSearchMixin:
             first = combo.model().item(0)
             first.setFlags(first.flags() & ~(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled))
             for search in searches:
-                label = f"{search['term']}{' · Decode all' if search['exact'] else ''} · {search['record_count']:,}"
+                label = f"{search['term']}{'' if search['exact'] else ' · Quick'} · {search['record_count']:,}"
                 combo.addItem(label, userData=("unified_log", search["id"]))
             combo.blockSignals(False)
 
@@ -416,7 +585,7 @@ class UnifiedLogSearchMixin:
         self._ul_found = meta["record_count"]
         self._ul_term = meta["term"]
         self.search_field.setText(meta["term"])
-        self.search_ul_exact.setChecked(bool(meta["exact"]))
+        self.search_ul_quick.setChecked(not meta["exact"])
         run_at = datetime.fromtimestamp(meta["run_at"]).astimezone()
         note = (f"Kept search, run {run_at.strftime('%Y-%m-%d %H:%M')} "
                 f"(this computer's time, UTC{run_at.strftime('%z')[:3]}:{run_at.strftime('%z')[3:]}): "

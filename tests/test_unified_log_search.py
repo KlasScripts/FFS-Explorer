@@ -1,8 +1,10 @@
 """Keyword Search ▸ Unified Log (F-185): launcher, record times, results table.
 
-The native search itself (pre-scan, oversize links, equality with a full
-decode) is tested in native/unified_log (cargo test) and was compared record
-for record against a full decode on Josh Hickman iOS 17.3 and CTF23 iOS 16.5.
+The native search itself is tested in native/unified_log (cargo test). The
+quick check (pre-scan) misses values that are text only once decoded
+(numbers, hashes, addresses, times): on CTF23 iOS 16.5, "4484797/2255126"
+found 0 records quick and 1,648 with every file decoded, so a full decode is
+the default since 2026-12-18 (tests/test_unified_log_in_place.py).
 """
 import json
 import os
@@ -76,7 +78,7 @@ def test_results_table_sorts_by_time_and_keeps_the_record(monkeypatch):
     host = Host()
     host._ul_mode_changed(True)
     assert not host._ul_view.isHidden() and host.search_results_view.isHidden()
-    assert host.search_scope_combo.isHidden() and not host.search_ul_exact.isHidden()
+    assert host.search_scope_combo.isHidden() and not host.search_ul_quick.isHidden()
     later = {"timestamp": "2024-08-02T20:20:35.746Z", "process": "/usr/libexec/rapportd", "pid": 94,
              "event_type": "Statedump", "message": "RPDaemon State\nBob’s iPhone", "source_path": "a/b.tracev3"}
     earlier = dict(later, timestamp="2024-08-01T10:00:00Z", pid=7, message="first")

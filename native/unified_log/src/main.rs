@@ -1,10 +1,14 @@
+mod archive;
 mod candidate;
 mod json_rules;
 mod search;
 
 use chrono::SecondsFormat;
-use macos_unifiedlogs::filesystem::{LogarchiveProvider, collect_tracev3_paths};
-use macos_unifiedlogs::logarchive::{load_timesync_data, visit_logarchive_tracev3_files};
+use macos_unifiedlogs::cache::{StringCatalog, StringStorage};
+use macos_unifiedlogs::log_entry::LogEntry;
+use macos_unifiedlogs::logarchive::load_timesync_data;
+use macos_unifiedlogs::timesync::TimestampResolver;
+use macos_unifiedlogs::tracev3::{OversizeCache, visit_tracev3};
 use regex::bytes::Regex;
 use rusqlite::{Connection, ffi, params};
 use serde_json::json;
@@ -12,6 +16,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::error::Error;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 use std::sync::mpsc::channel;
 use std::thread;
 
@@ -37,6 +44,50 @@ const SHARED_RULES: [&str; 3] = [
     include_str!("../rules/app_launches.json"),
     include_str!("../rules/url_opens.json"),
 ];
+
+/// Decode *files* (layout paths) of *archive* in order. Oversize payloads
+/// and format strings are read from the whole archive. *done* is told each
+/// file's size once it is decoded.
+fn visit_files(
+    archive: &archive::Archive,
+    files: &[String],
+    mut done: impl FnMut(u64),
+    mut callback: impl for<'a, 'b> FnMut(LogEntry<'a, 'b>) -> std::ops::ControlFlow<()>,
+) -> io::Result<()> {
+    let resolver = TimestampResolver::new(load_timesync_data(archive)?);
+    let storage = StringStorage::new(archive);
+    let strings = StringCatalog::new(&storage);
+    let oversize_cache = OversizeCache::with_provider(archive);
+    for file in files {
+        let data = archive.read(file)?;
+        let size = data.len() as u64;
+        if visit_tracev3(&data, &resolver, &strings, &oversize_cache,
+                         Rc::new(PathBuf::from(file)), &mut callback).is_break() {
+            return Ok(());
+        }
+        done(size);
+    }
+    Ok(())
+}
+
+/// Progress lines on stderr while the trace files are decoded, about four a
+/// second: {"progress": {"files_done", "files_total", "bytes_done", "bytes_total"}}.
+struct Progress {
+    files_done: AtomicU64,
+    bytes_done: AtomicU64,
+    files_total: u64,
+    bytes_total: u64,
+    finished: AtomicBool,
+}
+
+impl Progress {
+    fn report(&self) {
+        eprintln!("{}", json!({"progress": {
+            "files_done": self.files_done.load(Ordering::Relaxed), "files_total": self.files_total,
+            "bytes_done": self.bytes_done.load(Ordering::Relaxed), "bytes_total": self.bytes_total,
+        }}));
+    }
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().collect();
@@ -90,31 +141,29 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         None
     };
-    let archive = Path::new(&args[1]).canonicalize()?;
-    let timesync = load_timesync_data(&LogarchiveProvider::new(&archive))?;
-    let mut files = collect_tracev3_paths(&archive);
+    let archive = archive::Archive::open(Path::new(&args[1]))?;
+    let timesync = load_timesync_data(&archive)?;
+    let mut files = archive.tracev3_paths();
     if let Some(exclusions) = args.get(6) {
-        let excluded: HashSet<PathBuf> = serde_json::from_reader(std::fs::File::open(exclusions)?)?;
-        files.retain(|file| {
-            file.strip_prefix(&archive).map_or(true, |relative| !excluded.contains(relative))
-        });
+        let excluded: HashSet<String> = serde_json::from_reader(std::fs::File::open(exclusions)?)?;
+        files.retain(|file| !excluded.contains(file));
         if files.is_empty() {
             return Ok(());
         }
     }
     let requested_workers = args[2].to_string_lossy().parse::<usize>()?;
-    let mut value_files: Option<HashSet<PathBuf>> = None;
+    let mut value_files: Option<HashSet<String>> = None;
     if let Some((term, exact)) = &search {
         let started = std::time::Instant::now();
         let total = files.len();
         let wording = !exact && term.in_wording(&archive, requested_workers);
         let mut linked = 0;
         if !exact && !wording {
-            (files, linked) = term.prescan(&files, requested_workers);
+            (files, linked) = term.prescan(&archive, &files, requested_workers);
         } else if wording {
             // Every file is decoded, but a message is built only where the file
             // holds the term as a value or the record's template contains it.
-            let (hits, _) = term.prescan(&files, requested_workers);
+            let (hits, _) = term.prescan(&archive, &files, requested_workers);
             value_files = Some(hits.into_iter().collect());
         }
         eprintln!("{}", json!({"search": {
@@ -136,15 +185,36 @@ fn main() -> Result<(), Box<dyn Error>> {
         None
     };
     let mut files_by_size = files;
-    files_by_size.sort_by_cached_key(|file| {
-        std::cmp::Reverse(file.metadata().map(|metadata| metadata.len()).unwrap_or(0))
-    });
+    files_by_size.sort_by_cached_key(|file| std::cmp::Reverse(archive.size(file)));
+    let progress = Progress {
+        files_done: AtomicU64::new(0),
+        bytes_done: AtomicU64::new(0),
+        files_total: files_by_size.len() as u64,
+        bytes_total: files_by_size.iter().map(|file| archive.size(file)).sum(),
+        finished: AtomicBool::new(false),
+    };
+    let progress = &progress;
     let mut batches = vec![Vec::new(); workers];
     for (index, file) in files_by_size.into_iter().enumerate() {
         batches[index % workers].push(file);
     }
     let mut stdout = BufWriter::new(io::stdout().lock());
     let ranges = thread::scope(|scope| -> io::Result<TraceRanges> {
+        struct Finish<'a>(&'a Progress);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                self.0.finished.store(true, Ordering::Relaxed);
+            }
+        }
+        let _finish = Finish(progress);
+        if search.is_some() {
+            scope.spawn(move || {
+                while !progress.finished.load(Ordering::Relaxed) {
+                    progress.report();
+                    thread::park_timeout(Duration::from_millis(250));
+                }
+            });
+        }
         let jobs: Vec<_> = batches.iter().map(|files| {
             let archive = &archive;
             let pattern = &pattern;
@@ -169,16 +239,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                 // The entry's file, worked out once per file, not per entry:
                 // strip_prefix and hashing a Path walk its components, and
                 // did so for every entry (a fifth of a broad search's time).
-                let mut file: Option<(std::ffi::OsString, PathBuf, bool)> = None;
+                let mut file: Option<(Rc<PathBuf>, bool)> = None;
                 // Each worker can resolve oversize payloads anywhere in the archive.
-                visit_logarchive_tracev3_files(archive, files, |_, entry| {
-                    if file.as_ref().is_none_or(|(path, _, _)| path.as_os_str() != entry.evidence.as_os_str()) {
-                        let relative = entry.evidence.strip_prefix(archive).unwrap_or(entry.evidence.as_path());
-                        let has_values = value_files.as_ref()
-                            .is_some_and(|values| values.contains(entry.evidence.as_path()));
-                        file = Some((entry.evidence.as_os_str().to_os_string(), relative.to_path_buf(), has_values));
+                let done = |size| {
+                    progress.files_done.fetch_add(1, Ordering::Relaxed);
+                    progress.bytes_done.fetch_add(size, Ordering::Relaxed);
+                };
+                visit_files(archive, files, done, |entry| {
+                    if file.as_ref().is_none_or(|(path, _)| !Rc::ptr_eq(path, &entry.evidence)) {
+                        let has_values = value_files.as_ref().is_some_and(|values| {
+                            entry.evidence.to_str().is_some_and(|path| values.contains(path))
+                        });
+                        file = Some((Rc::clone(&entry.evidence), has_values));
                     }
-                    let (_, relative, has_values) = file.as_ref().expect("set above");
+                    let (relative, has_values) = file.as_ref().expect("set above");
                     let (relative, has_values) = (relative.as_path(), *has_values);
                     let timestamp = ((window.is_some() || search.is_some() || range_index.is_some())
                         && timesync.contains_key(&entry.boot_uuid)).then(|| entry.timestamp());
@@ -288,6 +362,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         stdout.flush()?;
         Ok(ranges)
     })?;
+    if search.is_some() {
+        progress.report();
+    }
     if let Some(path) = range_index {
         serde_json::to_writer(std::fs::File::create(path)?, &ranges)?;
     }

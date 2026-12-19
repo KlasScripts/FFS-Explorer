@@ -127,13 +127,44 @@ def _stage_capture(source, entries, open_entry, folder, cancelled=lambda: False)
     return True
 
 
+def _write_manifest(entries, open_entry, path):
+    """Describe a capture's files in the case archive for the helper, which
+    then reads them in place by offset (no copy). False when the opener
+    cannot give each entry's place (the capture is then copied instead)."""
+    info = getattr(open_entry, "info", None)
+    zip_path = getattr(open_entry, "zip_path", None)
+    if entries is None or info is None or not zip_path:
+        return False
+    rows = []
+    for relative, name in entries.items():
+        entry = info(name)
+        if entry.compress_type not in (0, 8) or entry.flag_bits & 1:
+            return False        # the helper reads stored and deflated entries only
+        rows.append([relative, entry.header_offset, entry.compress_size, entry.file_size,
+                     entry.compress_type, entry.CRC])
+    Path(path).write_text(json.dumps({"zip": str(zip_path), "files": rows}), encoding="utf-8")
+    return True
+
+
+def _log_input(temporary, source, entries, open_entry, cancelled=lambda: False):
+    """What the helper reads for one capture: a manifest of the archive's
+    entries (read in place), else the capture copied into *temporary*
+    (a sysdiagnose .tar.gz). None when the copy was stopped or failed."""
+    manifest = Path(temporary) / "capture.json"
+    if _write_manifest(entries, open_entry, manifest):
+        return manifest
+    folder = Path(temporary) / "capture"
+    folder.mkdir()
+    return folder if _stage_capture(source, entries, open_entry, folder, cancelled) else None
+
+
 def _scan(db, binary, capture, source, entries, open_entry, rule="airdrop"):
     with TemporaryDirectory(prefix="ffs-unified-") as temporary:
-        folder = Path(temporary)
-        if not _stage_capture(source, entries, open_entry, folder):
+        folder = _log_input(temporary, source, entries, open_entry)
+        if folder is None:
             return False
         workers = min(8, os.cpu_count() or 1)
-        options = {"index_path": folder / "ranges.json"} if rule == "shared" else {}
+        options = {"index_path": Path(temporary) / "ranges.json"} if rule == "shared" else {}
         with closing(iter_logarchive(binary, folder, workers=workers, rule=rule, **options)) as records:
             save_log_rows(records, db, capture, rule, prefiltered=True)
         if options:
@@ -207,15 +238,15 @@ def window_records(zip_path, case_dir, adapter, start_ms, end_ms, cancelled=lamb
             found = True
             continue
         cached = _capture_cache_path(case_dir, source)
-        cached_ready = (cached / ".complete").is_file()
+        cached_ready = entries is None and (cached / ".complete").is_file()
         workspace = (TemporaryDirectory(prefix="ffs-unified-window-")
                      if excluded or not cached_ready else nullcontext())
         with workspace as temporary:
             if cached_ready:
                 folder = cached
             else:
-                folder = Path(temporary)
-                if not _stage_capture(source, entries, open_entry, folder, cancelled):
+                folder = _log_input(temporary, source, entries, open_entry, cancelled)
+                if folder is None:
                     if cancelled():
                         return
                     continue
@@ -263,12 +294,17 @@ def _kept_capture(case_dir, source, entries, open_entry, cancelled):
     return root
 
 
-def search_records(zip_path, case_dir, adapter, term, exact=False, cancelled=lambda: False,
-                   on_summary=None, on_stage=None):
+def search_records(zip_path, case_dir, adapter, term, exact=True, cancelled=lambda: False,
+                   on_summary=None, on_stage=None, on_progress=None):
     """Records whose decoded message contains *term*, from every capture in the
-    archive (F-185). The helper pre-scans the trace blocks and decodes only the
-    files that may hold the term; *exact* decodes every file. *on_summary* gets
-    the helper's summary per capture, *on_stage* a short status text."""
+    archive (F-185). *exact* (the default) decodes every trace file; without
+    it the helper's quick check decodes only the files whose raw bytes hold
+    the term, which misses values written as numbers, hashes, addresses or
+    times (they are text only once decoded). The archive's log files are
+    read in place; only a sysdiagnose capture is copied (once, kept in the
+    case folder). *on_summary* gets the helper's summary per capture,
+    *on_stage* a short status text, *on_progress* (capture number, capture
+    count, the helper's progress dict) while trace files are decoded."""
     from artifact_runner import _make_zip_entry_opener
     from zip_cd_cache import CachedZipView, load
 
@@ -286,32 +322,39 @@ def search_records(zip_path, case_dir, adapter, term, exact=False, cancelled=lam
     for number, (source, entries) in enumerate(sorted(captures.items()), 1):
         if cancelled():
             return
-        if on_stage:
-            on_stage(f"Preparing log capture {number} of {len(captures)}…")
-        folder = _kept_capture(case_dir, source, entries, open_entry, cancelled)
-        if cancelled():
-            return
-        if folder is None:
-            continue
-        found = True
-        if on_stage:
-            on_stage(f"Searching log capture {number} of {len(captures)}…")
+        with TemporaryDirectory(prefix="ffs-unified-search-") as temporary:
+            if entries is None:
+                if on_stage and not (_capture_cache_path(case_dir, source) / ".complete").is_file():
+                    on_stage(f"Copying log capture {number} of {len(captures)} out of its "
+                             "sysdiagnose archive (first search only)…")
+                folder = _kept_capture(case_dir, source, entries, open_entry, cancelled)
+            else:
+                folder = _log_input(temporary, source, entries, open_entry, cancelled)
+            if cancelled():
+                return
+            if folder is None:
+                continue
+            found = True
+            if on_stage:
+                on_stage(f"Searching log capture {number} of {len(captures)}…")
 
-        def summary(line, source=source):
-            if on_summary and line.startswith('{"search"'):
-                on_summary(source, json.loads(line)["search"])
+            def helper_line(line, source=source, number=number):
+                if on_summary and line.startswith('{"search"'):
+                    on_summary(source, json.loads(line)["search"])
+                elif on_progress and line.startswith('{"progress"'):
+                    on_progress(number, len(captures), json.loads(line)["progress"])
 
-        with closing(iter_logarchive(
-            binary, folder, workers=workers, rule="search",
-            arguments=[term, "exact"] if exact else [term],
-            cancelled=cancelled, on_stderr=summary,
-        )) as records:
-            for record in records:
-                trace = record.get("evidence", "").replace("\\", "/")
-                physical = source if entries is None else entries.get(trace)
-                record["source_path"] = adapter.ui_path_from_physical(physical) if physical else None
-                record["capture"] = source
-                yield record
+            with closing(iter_logarchive(
+                binary, folder, workers=workers, rule="search",
+                arguments=[term, "exact"] if exact else [term],
+                cancelled=cancelled, on_stderr=helper_line,
+            )) as records:
+                for record in records:
+                    trace = record.get("evidence", "").replace("\\", "/")
+                    physical = source if entries is None else entries.get(trace)
+                    record["source_path"] = adapter.ui_path_from_physical(physical) if physical else None
+                    record["capture"] = source
+                    yield record
     if not found:
         raise ValueError("No readable Unified Log capture was found")
 

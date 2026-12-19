@@ -289,3 +289,10 @@ def _count_selected_files_steps(checked_folders, checked_files, folder_map: dict
             yield
     seen.update(checked_files)
     return len(seen)
+
+
+# The folder tree's marker values (UserRole data), moved from ffs-explorer.py
+# (step 2g) and imported back there under the same names.
+_TREE_PLACEHOLDER  = "__placeholder__"
+_BM_ROOT           = "__bookmarks__"
+_SELECTED_ROOT_MARKER = "__selected_only_root__"   # UserRole data for the "Selected Only" synthetic tree root

@@ -39,6 +39,20 @@ optional_files = {
 # own fields (no carving/recoverable_tables involved here at all — see
 # description above), Unix epoch milliseconds.
 timestamp_fields = {"first_audit_event": "ms", "last_audit_event": "ms"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'first_audit_event': {'meaning': 'First audit record of a conversation that is '
+                                                    'no longer in the database',
+                                         'event_name': 'Deleted conversation: first audit record',
+                                         'app_name': 'Google Messages',
+                                         'detail': ['conversation_with', 'message_content'],
+                                         'caution': "From the app's own audit log; what each audit "
+                                                    'record marks is described in the report '
+                                                    'notes.'},
+                   'last_audit_event': {'meaning': 'Last audit record of a conversation that is no '
+                                                   'longer in the database',
+                                        'event_name': 'Deleted conversation: last audit record',
+                                        'app_name': 'Google Messages',
+                                        'detail': ['conversation_with', 'message_content']}}
 
 # Checked directly against the real schema before declaring this (PRAGMA
 # table_info), not assumed: conversation_to_participants_audit_log._id is

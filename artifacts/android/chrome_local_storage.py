@@ -73,6 +73,12 @@ existence_check_paths = ["app_chrome/Default/Local Storage/leveldb/CURRENT"]
 
 core_fields = ["record_type", "origin", "key", "value", "committed_at", "record_state"]
 timestamp_fields = {"committed_at": "webkit_us"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'committed_at': {'meaning': 'Site storage written (Local Storage META committed '
+                                               'time)',
+                                    'event_name': 'Site storage written',
+                                    'app_name': 'Chrome',
+                                    'detail': ['origin', 'key']}}
 byte_fields = ["committed_data_size"]
 
 

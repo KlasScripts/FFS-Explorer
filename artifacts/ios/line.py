@@ -45,6 +45,20 @@ files = {
 # The -wal and -journal are extracted beside it by the runner (A-96).
 
 timestamp_fields = {"timestamp": "ms", "call_started": "ms"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp': {'meaning': 'Message time (LINE ZMESSAGE.ZTIMESTAMP)',
+                                 'event': 'direction',
+                                 'app_name': 'LINE',
+                                 'detail': ['conversation', 'sender', 'message', 'event'],
+                                 'caution': "For a call row this is the call's stored time (its "
+                                            'end, see Call started).'},
+                   'call_started': {'meaning': "Call started: the call row's time minus its stored "
+                                               'duration (LINE)',
+                                    'event_name': 'LINE call started',
+                                    'app_name': 'LINE',
+                                    'detail': ['conversation', 'sender', 'event'],
+                                    'caution': 'Worked out from the stored time and DURATION; not '
+                                               'stored as a start time.'}}
 media_fields = ["attachment_path"]
 
 record_source = [
@@ -265,6 +279,12 @@ deleted_tables = [{'script': 'line_deleted_messages',
                     'source',
                     'copy_locations'],
   'timestamp_fields': {'timestamp': 'ms'},
+  'timeline_fields': {'timestamp': {'meaning': 'ZTIMESTAMP of a deleted or older ZMESSAGE record '
+                                               '(Message)',
+                                    'event': 'status',
+                                    'app_name': 'LINE',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'}},
   'file_key': 'line',
   'table': 'ZMESSAGE',
   'label': 'Message',

@@ -57,6 +57,15 @@ optional_files = {
 }
 
 timestamp_fields = {"timestamp": "webkit_us", "visit_time": "webkit_us", "last_timestamp": "webkit_us"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp': {'meaning': 'Page visit (History visits.visit_time)',
+                                 'event': 'transition_type',
+                                 'app_name': 'Chrome',
+                                 'detail': ['title', 'url']}}
+timeline_skip = {'visit_time': 'an older name for this value (deleted-records reports use it); not '
+                               'a column of this report',
+                 'last_timestamp': 'an older name for this value (deleted-records reports use it); '
+                                   'not a column of this report'}
 # Drives the Report table's "Columns > Core Columns" preset (see
 # WRITING_ARTIFACT_PARSERS.md) -- when, what, and what it was called are
 # the essentials of a browsing-activity row; transition_type and source
@@ -243,6 +252,13 @@ deleted_tables = [{'script': 'chrome_deleted_history',
                   'how_found',
                   'copies'],
   'timestamp_fields': {'visit_time': 'webkit_us'},
+  'timeline_fields': {'visit_time': {'meaning': 'visit_time of a deleted or older visits record '
+                                                '(Visit (History))',
+                                     'event': 'status',
+                                     'app_name': 'Chrome',
+                                     'caution': 'A recovered record: see its Status and How Found. '
+                                                'What the column records is as in the main '
+                                                'report.'}},
   'file_key': 'history',
   'table': 'visits',
   'label': 'Visit (History)',
@@ -305,6 +321,13 @@ deleted_tables = [{'script': 'chrome_deleted_history',
                   'how_found',
                   'copies'],
   'timestamp_fields': {'last_visit_time': 'webkit_us'},
+  'timeline_fields': {'last_visit_time': {'meaning': 'last_visit_time of a deleted or older urls '
+                                                     'record (URL (History))',
+                                          'event': 'status',
+                                          'app_name': 'Chrome',
+                                          'caution': 'A recovered record: see its Status and How '
+                                                     'Found. What the column records is as in the '
+                                                     'main report.'}},
   'file_key': 'history',
   'table': 'urls',
   'label': 'URL (History)',
@@ -358,6 +381,13 @@ deleted_tables = [{'script': 'chrome_deleted_history',
                   'how_found',
                   'copies'],
   'timestamp_fields': {'last_timestamp': 'webkit_us'},
+  'timeline_fields': {'last_timestamp': {'meaning': 'last_timestamp of a deleted or older urls '
+                                                    'record (URL (Segmentation Platform))',
+                                         'event': 'status',
+                                         'app_name': 'Chrome',
+                                         'caution': 'A recovered record: see its Status and How '
+                                                    'Found. What the column records is as in the '
+                                                    'main report.'}},
   'file_key': 'ukm_db',
   'table': 'urls',
   'label': 'URL (Segmentation Platform)',

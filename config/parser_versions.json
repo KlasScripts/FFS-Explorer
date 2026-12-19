@@ -13,48 +13,58 @@
       "changelog": {
         "12": "Message is DbMessage.text exactly as stored. Calls (Call, and the stored state) and media are named in a new Event column, and the media URL is its own column. Chat Groups counts calls from Event and media from the media columns, not from text. Re-run: the message column changes on those rows.",
         "15": "No change to this report's rows: its file changed for its deleted-records report (Burner MessageEntity and DbMessage now compare the message id).",
+        "16": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "2": "Added record_source: single-table Record-mode hex jump into DbMessage (the parser's live-query table) \u2014 the first non-WhatsApp parser wired for this feature.",
         "3": "Use shared missing_ref_label() instead of inline f-string for the no-burner-record fallback (no output change).",
         "4": "record_source gained an explicit label ('Burner Message'), same reason as chrome_autofill.py -- the combo no longer hides for a single entry."
       },
-      "hash": "ccc2ca23739e58e6",
-      "version": 15
+      "hash": "9a184c242555813a",
+      "version": 16
     },
     "android:burner_deleted_dbmessage": {
       "changelog": {
-        "2": "A record whose row id SQLite gave to another message (id differs) is now Deleted, not Changed (stable_id: id)."
+        "2": "A record whose row id SQLite gave to another message (id differs) is now Deleted, not Changed (stable_id: id).",
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "d198f064cc6e941e",
-      "version": 2
+      "hash": "be9c6d479cd1699e",
+      "version": 3
     },
     "android:burner_messageentity": {
       "changelog": {
-        "4": "A record whose row id SQLite gave to another message is now Deleted, not Changed (stable_id: id). On the Hickman Android 14 image a deleted call (abc6...) showed as Changed under the row of a later text; it is now one Deleted row with 6 copies."
+        "4": "A record whose row id SQLite gave to another message is now Deleted, not Changed (stable_id: id). On the Hickman Android 14 image a deleted call (abc6...) showed as Changed under the row of a later text; it is now one Deleted row with 6 copies.",
+        "5": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "206b1fcb7c1833cb",
-      "version": 4
+      "hash": "0d2a37330201cd0e",
+      "version": 5
     },
     "android:chrome_app_tabs": {
-      "changelog": {},
-      "hash": "c736b47bcd1a5fb6",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "3e96f9a80f8ba4f7",
+      "version": 3
     },
     "android:chrome_autofill": {
       "changelog": {
-        "3": "record_source gained an explicit label ('Autofill Entry') -- the Hex panel's joined-record combo is now always visible even for a single entry, so an undeclared label would otherwise surface as a bare '?'."
+        "3": "record_source gained an explicit label ('Autofill Entry') -- the Hex panel's joined-record combo is now always visible even for a single entry, so an undeclared label would otherwise surface as a bare '?'.",
+        "9": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "f70fa3d0e9a5486f",
-      "version": 8
+      "hash": "6eb32b4cc435e842",
+      "version": 9
     },
     "android:chrome_autofill_deleted": {
-      "changelog": {},
-      "hash": "e358c93f111cdf2c",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "1ffb22418bc2bb27",
+      "version": 3
     },
     "android:chrome_bookmarks": {
-      "changelog": {},
-      "hash": "442e9cb026ae0f19",
-      "version": 3
+      "changelog": {
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "9d0f1a9577fe176c",
+      "version": 4
     },
     "android:chrome_cache": {
       "changelog": {
@@ -64,58 +74,76 @@
       "version": 4
     },
     "android:chrome_cache_media": {
-      "changelog": {},
-      "hash": "b49d45a6fe5fdf2b",
-      "version": 4
-    },
-    "android:chrome_cache_pages": {
-      "changelog": {},
-      "hash": "3205ec1652891f69",
-      "version": 8
-    },
-    "android:chrome_cookies": {
-      "changelog": {},
-      "hash": "8ed131bd89ac792b",
+      "changelog": {
+        "5": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "d9dd0f911a6490c1",
       "version": 5
     },
+    "android:chrome_cache_pages": {
+      "changelog": {
+        "9": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "43b6335a2daef1e9",
+      "version": 9
+    },
+    "android:chrome_cookies": {
+      "changelog": {
+        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "681720b2a13098e2",
+      "version": 6
+    },
     "android:chrome_cookies_deleted": {
-      "changelog": {},
-      "hash": "c2c7f8db3ab7e67f",
-      "version": 3
+      "changelog": {
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "54964d5c9a3a77a8",
+      "version": 4
     },
     "android:chrome_deleted_history": {
-      "changelog": {},
-      "hash": "fae848be18853410",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "a33d02c5b5652989",
+      "version": 3
     },
     "android:chrome_deleted_history_urls": {
-      "changelog": {},
-      "hash": "da84dabb2067bbc5",
-      "version": 1
+      "changelog": {
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "60fbc43c69c45982",
+      "version": 2
     },
     "android:chrome_deleted_ukm_urls": {
       "changelog": {
-        "2": "url_id is not AUTOINCREMENT: a record whose id SQLite gave to another URL is now Deleted, not Changed (stable_id: url)."
+        "2": "url_id is not AUTOINCREMENT: a record whose id SQLite gave to another URL is now Deleted, not Changed (stable_id: url).",
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "5b31b58d5e73b047",
-      "version": 2
+      "hash": "172cba029108dbcd",
+      "version": 3
     },
     "android:chrome_downloads": {
       "changelog": {
+        "11": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "6": "record_source gained an explicit label ('Download'), same reason as chrome_autofill.py."
       },
-      "hash": "0f29032225256a4b",
-      "version": 10
+      "hash": "ad5aaf44ad22c559",
+      "version": 11
     },
     "android:chrome_downloads_deleted": {
-      "changelog": {},
-      "hash": "6566fb5e51d40713",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "e9b77512d34e2ead",
+      "version": 3
     },
     "android:chrome_favicons": {
-      "changelog": {},
-      "hash": "277cd3fb0b091ca4",
-      "version": 6
+      "changelog": {
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "c3ed64562636a4cb",
+      "version": 7
     },
     "android:chrome_history": {
       "changelog": {},
@@ -141,15 +169,18 @@
       "changelog": {
         "2": "Refactored to call the new artifact_runner.open_leveldb shared helper instead of its own hand-rolled extract-then-open code -- pure refactor, not a behavior change: verified the original and refactored code produce byte-for-byte identical output (440 rows) against the real Android 14 JoshHickman archive. Also gains open_leveldb's skip-if-already-extracted behavior (the original inline version re-wrote every file on every run).",
         "3": "_parse_key is now a thin wrapper around artifact_runner.parse_chromium_dom_storage_key -- promoted there 2026-09-19 as a second real caller emerged (leveldb_viewer.py's own record-to-filename decode for the new in-browser LevelDB feature). Pure refactor, not a behavior change: verified byte-identical output (440 rows) against the real Android 14 JoshHickman archive before and after.",
-        "4": "META:<origin> records -- Chrome's own per-origin commit bookkeeping, previously skipped entirely -- are now decoded and reported as their own 'commit_metadata' rows (record_type field distinguishes them from real 'data' rows). A small, fixed 2-field protobuf, decoded with a purpose-built varint reader: field 1 = commit timestamp (Chromium's own base::Time/webkit_us epoch, using this project's existing timestamp_fields unit code), field 2 = committed byte size. Confirmed against CCL Solutions Group's own published research and directly verified byte-by-byte against three real values (dates land in 2024-01/2024-07, before this archive's own July 2024 acquisition; sizes are small and plausible). Also corrected _decode_value's tag=0x01 case from UTF-8 to Latin-1, per the same CCL research -- confirmed zero effect on this archive's own 335 real tag=0x01 values (all pure ASCII, byte-identical under either encoding) but strictly safer (Latin-1 never raises) and matches Chromium's own actual convention."
+        "4": "META:<origin> records -- Chrome's own per-origin commit bookkeeping, previously skipped entirely -- are now decoded and reported as their own 'commit_metadata' rows (record_type field distinguishes them from real 'data' rows). A small, fixed 2-field protobuf, decoded with a purpose-built varint reader: field 1 = commit timestamp (Chromium's own base::Time/webkit_us epoch, using this project's existing timestamp_fields unit code), field 2 = committed byte size. Confirmed against CCL Solutions Group's own published research and directly verified byte-by-byte against three real values (dates land in 2024-01/2024-07, before this archive's own July 2024 acquisition; sizes are small and plausible). Also corrected _decode_value's tag=0x01 case from UTF-8 to Latin-1, per the same CCL research -- confirmed zero effect on this archive's own 335 real tag=0x01 values (all pure ASCII, byte-identical under either encoding) but strictly safer (Latin-1 never raises) and matches Chromium's own actual convention.",
+        "5": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "313a2c6b4fe33d31",
-      "version": 4
+      "hash": "6e8329e8c1dcb80f",
+      "version": 5
     },
     "android:chrome_login_data": {
-      "changelog": {},
-      "hash": "76af59d432ed0f4e",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "f474205e37705a04",
+      "version": 3
     },
     "android:chrome_network_action_predictor": {
       "changelog": {},
@@ -158,15 +189,18 @@
     },
     "android:chrome_offline_pages": {
       "changelog": {
-        "5": "record_source gained an explicit label ('Offline Page'), same reason as chrome_autofill.py."
+        "5": "record_source gained an explicit label ('Offline Page'), same reason as chrome_autofill.py.",
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "e1d0710574f443bd",
-      "version": 6
+      "hash": "db44cb0ea275fd9e",
+      "version": 7
     },
     "android:chrome_omnibox_shortcuts": {
-      "changelog": {},
-      "hash": "90a4342e16892fd4",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "43b9c04f76bf0ba0",
+      "version": 3
     },
     "android:chrome_overview": {
       "changelog": {},
@@ -180,10 +214,11 @@
     },
     "android:chrome_search": {
       "changelog": {
-        "4": "record_source gained an explicit label ('Search URL'), same reason as chrome_autofill.py."
+        "4": "record_source gained an explicit label ('Search URL'), same reason as chrome_autofill.py.",
+        "8": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "fa2f8a280a9fc20a",
-      "version": 7
+      "hash": "8e403f3046e4d2a7",
+      "version": 8
     },
     "android:chrome_search_deleted": {
       "changelog": {},
@@ -201,14 +236,18 @@
       "version": 1
     },
     "android:chrome_sessions": {
-      "changelog": {},
-      "hash": "9d43e707485aa2bc",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "7ce49708a2f6910d",
+      "version": 3
     },
     "android:chrome_site_settings": {
-      "changelog": {},
-      "hash": "84aa81250ce3d006",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "a4986f5c2d97de52",
+      "version": 3
     },
     "android:chrome_top_sites": {
       "changelog": {},
@@ -218,11 +257,12 @@
     "android:chrome_web_history": {
       "changelog": {
         "14": "No change to this report's rows: its file changed for its deleted-records report (Segmentation Platform URLs now compare the URL).",
+        "15": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "7": "Carved rows now self-label their source (recovery_source_labels: \"Chrome History (visits table)\" / \"Segmentation Platform (UKM, urls table)\"), flagged \"(unverified match)\" for a header_signature carve -- fixes a blank Source column on recovered rows (core_fields includes source, but a carved row never runs through run() to set it). Generic mechanism added to artifact_runner.py's recoverable_tables loop, reusable by any parser.",
         "9": "Chrome History live rows now populate raw_url_id (was hardcoded None) and record_source gained a third entry, 'Chrome History URL' (History's own urls table -- the actual URL/title text join target, previously undeclared entirely), listed FIRST so it's the default Record-mode jump -- 'Chrome History Visit' (visits, an integer-FK table, never text) is second, reachable via the dropdown. Both entries and the ukm_db one gained source_match so the Hex panel's combo only ever offers the entries relevant to the query that built the selected row."
       },
-      "hash": "60206b3bfed64aee",
-      "version": 14
+      "hash": "bc26edbce62efaa7",
+      "version": 15
     },
     "android:chrome_web_visits": {
       "changelog": {},
@@ -253,20 +293,22 @@
         "1": "Adds Files by Google - Opened Files: each open in Files by Google's viewer (file_open_info_table) with its file from the index. Lab: the stored time is 0.4-0.6 s after the viewer screen appears; Safe folder moves delete the open records (ON DELETE CASCADE).",
         "2": "Nests under Google Files parent; short display name Opened Files.",
         "3": "Warning and notes point to Full-screen Views when Safe folder moves delete open records.",
-        "4": "Declares what Opened means for the Timeline. Report output unchanged."
+        "4": "Declares what Opened means for the Timeline. Report output unchanged.",
+        "8": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "3001caabd292b043",
-      "version": 7
+      "hash": "7048fc92c868b750",
+      "version": 8
     },
     "android:files_by_google_safe_folder": {
       "changelog": {
         "1": "Adds Files by Google - Safe Folder: safe_folder_metadata_table with original path, Safe folder path, and whether the copy is in the extraction. Lab: copies are unencrypted originals (Files 1.13157).",
         "2": "Nests under Google Files parent; short display name Safe Folder.",
         "3": "Sort key under Google Files; notes note that Glide thumbnails can remain after a move (Thumbnail Cache / Full-screen Views).",
-        "4": "Sort key 4 under Google Files (after Likely Full-screen Views)."
+        "4": "Sort key 4 under Google Files (after Likely Full-screen Views).",
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "70959f1e5f93b0e9",
-      "version": 6
+      "hash": "d42badb4f5c6d41b",
+      "version": 7
     },
     "android:files_by_google_sessions": {
       "changelog": {
@@ -304,15 +346,18 @@
     "android:gboard_clipboard": {
       "changelog": {
         "3": "Image Path is given only when that clipboard image is in the extraction. Otherwise the new Image Missing column names the expected path.",
-        "6": "Record hex opens the clip's row in gboard_clipboard.db (it said no record-location data) (B-103)."
+        "6": "Record hex opens the clip's row in gboard_clipboard.db (it said no record-location data) (B-103).",
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "8a678579119a3e53",
-      "version": 6
+      "hash": "fecc47a898c36269",
+      "version": 7
     },
     "android:gboard_clipboard_deleted": {
-      "changelog": {},
-      "hash": "34ca137646f52824",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "ed2bfeb48acec312",
+      "version": 3
     },
     "android:google_digital_wellbeing": {
       "changelog": {
@@ -320,17 +365,19 @@
         "2": "Declares what Event Time means for the Timeline, with the sync caution. Report output unchanged.",
         "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged.",
         "6": "No change to this report's rows: its file changed for its deleted-records report (events now compare the event itself).",
-        "7": "Timeline: Android's bookkeeping events (notification interruptions, standby bucket changes, foreground services, day rollover, flush, slice pins, component use) are declared background, hidden unless \"Background events\" is ticked. Report rows unchanged."
+        "7": "Timeline: Android's bookkeeping events (notification interruptions, standby bucket changes, foreground services, day rollover, flush, slice pins, component use) are declared background, hidden unless \"Background events\" is ticked. Report rows unchanged.",
+        "8": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "c040bd03ad50c785",
-      "version": 7
+      "hash": "d3e67ca782f19c8a",
+      "version": 8
     },
     "android:google_digital_wellbeing_deleted": {
       "changelog": {
-        "3": "events._id is not AUTOINCREMENT and an event is never edited: a record that differs from the live event under its id is now Deleted, not Changed (stable_id)."
+        "3": "events._id is not AUTOINCREMENT and an event is never edited: a record that differs from the live event under its id is now Deleted, not Changed (stable_id).",
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "cdc642e72d584245",
-      "version": 3
+      "hash": "c415b3b16b844015",
+      "version": 4
     },
     "android:google_messages": {
       "changelog": {
@@ -338,26 +385,33 @@
         "11": "Chat Groups adds Last Incoming Notification from the People conversation list. The shortcut id is conversations._id. Hidden on message rows. Blank when the file is absent or the chat has no time.",
         "12": "Chat Groups no longer shows Last Incoming Notification. A later re-post of an old notification moves that time, so it is not a marker for a deleted last message.",
         "16": "Deleted & Changed Parts: a deleted record's cached attachment links to its file when still there (B-102).",
+        "17": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "2": "Removed local _display_name()/_resolve_cache_path() in favor of shared first_nonempty(default=...)/resolve_path_after_marker() (no output change).",
         "9": "The first column is conversation_id, the conversations primary key. That is the Chat Groups key and the id Recent Message Notifications stores for this app. It is not the SMS thread id."
       },
-      "hash": "21ac569d3c0c1362",
-      "version": 16
+      "hash": "f89232933ceed2e3",
+      "version": 17
     },
     "android:google_messages_deleted": {
-      "changelog": {},
-      "hash": "ccc8e3a39771c319",
-      "version": 3
+      "changelog": {
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "7dfc67f1e6f1ceba",
+      "version": 4
     },
     "android:google_messages_deleted_conversation_rows": {
-      "changelog": {},
-      "hash": "81ae9084795df162",
-      "version": 1
+      "changelog": {
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "24bb4d817f1d448a",
+      "version": 2
     },
     "android:google_messages_deleted_conversations": {
-      "changelog": {},
-      "hash": "f203f9787b712895",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "ba69bd67640e31b7",
+      "version": 3
     },
     "android:google_messages_deleted_participants": {
       "changelog": {},
@@ -366,38 +420,45 @@
     },
     "android:google_messages_deleted_parts": {
       "changelog": {
-        "3": "Adds local_cache_path_file: the cached attachment when still in the extraction, linked and shown (B-102)."
+        "3": "Adds local_cache_path_file: the cached attachment when still in the extraction, linked and shown (B-102).",
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "02430957c6170281",
-      "version": 3
+      "hash": "30256e0b076086e9",
+      "version": 4
     },
     "android:groupme": {
       "changelog": {
         "11": "Message is message_text exactly as stored. This report's own words moved out of it: calls are named in a new Event column (Call started / Call ended, with the duration), photos and locations too, and the photo URL, location name, latitude, longitude and likes (Liked By) are their own columns. Chat Groups counts calls from Event and media from the photo URL, not from text. Re-run: the message column changes on those rows.",
+        "14": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "2": "Use shared missing_ref_label() instead of inline f-strings for the no-chat/group-record and no-name fallbacks (no output change)."
       },
-      "hash": "d7492eb22ba53a72",
-      "version": 13
+      "hash": "fab72d5138abea51",
+      "version": 14
     },
     "android:groupme_deleted": {
-      "changelog": {},
-      "hash": "118197699618b54b",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "886fa5fded0f41a6",
+      "version": 3
     },
     "android:line": {
       "changelog": {
         "10": "Message is chat_history.content exactly as stored, no longer trimmed. Calls (direction, audio/video, duration, any non-NORMAL result), locations, images and contentless system rows are named in a new Event column. Location name, address, latitude, longitude, image URI, attachment and reactions are their own columns. Chat Groups counts calls from Event and media from Attachment and Image URI. Re-run: the message column changes on those rows.",
         "11": "Direction of a row with no content and no attachment (type 33, e.g. friend added) is now System, not Outgoing: its from_mid is blank like a sent row, but nobody sent it (Android 14 test image: 1 row). A new from_mid column shows the stored value. Chat Groups no longer counts it as outgoing.",
+        "15": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "2": "Use shared missing_ref_label() instead of inline f-strings for the no-chat-name and no-contact-record fallbacks (no output change).",
         "9": "Intermediate edit while making the version 10 change; never released."
       },
-      "hash": "13e4e61084124f60",
-      "version": 14
+      "hash": "a9548194c50e40cc",
+      "version": 15
     },
     "android:line_deleted": {
-      "changelog": {},
-      "hash": "f4eaa0e3161cbee1",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "6c45784d90b14568",
+      "version": 3
     },
     "android:line_fts": {
       "changelog": {},
@@ -415,17 +476,19 @@
         "2": "Simpler report: one row per trashed file with Trashed Time, Expiry Extended and Trashed By (Google Photos, Files by Google, another app, or Unknown), each with a column naming the file and field it came from, and a link to the file. Pending files are no longer listed. A Photos trash action now counts only when queued in the trash second or the next (its key is the file's content, so an identical copy trashed at another time no longer matches), time-only matches need a gone file, and every Photos database is read, including signed-in accounts. App On Screen keeps every resumed activity, so it no longer says no app or the wrong app when two overlap. An expiry 7 days after an idle maintenance run in app_logs is marked as probably extended, with no trash time. A row says when Usage Stats disagrees with Photos or Files by Google, as after a clock change.",
         "3": "Declares what Trashed Time means for the Timeline; Expires and Files Open From/To are marked as not events. Report output unchanged.",
         "5": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Usage Stats is loaded with the shared sibling_parser helper. Rows unchanged on the Android 15 image (9 rows; the other test images have none).",
-        "6": "No change to this report's rows: its file changed for its deleted-records report (is_pending no longer makes a record Changed)."
+        "6": "No change to this report's rows: its file changed for its deleted-records report (is_pending no longer makes a record Changed).",
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "90a160679a0ce6bb",
-      "version": 6
+      "hash": "57d21fd5382e1923",
+      "version": 7
     },
     "android:media_trash_deleted_files": {
       "changelog": {
-        "2": "is_pending is no longer a column that matters: MediaProvider clears it when a write ends (noise). Still shown."
+        "2": "is_pending is no longer a column that matters: MediaProvider clears it when a write ends (noise). Still shown.",
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "96b0e02b9edc20ae",
-      "version": 2
+      "hash": "9c10ecd3c8a89c62",
+      "version": 3
     },
     "android:notification_history": {
       "changelog": {
@@ -448,15 +511,18 @@
     "android:notification_snooze": {
       "changelog": {
         "2": "A notification policy file that cannot be parsed is now named in the run log instead of returning nothing silently.",
-        "3": "Record hex opens each snoozed notification's element in notification_policy.xml (B-103)."
+        "3": "Record hex opens each snoozed notification's element in notification_policy.xml (B-103).",
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "abb82361283f17c2",
-      "version": 3
+      "hash": "0af740bdb3ca5e6e",
+      "version": 4
     },
     "android:opened_files_deleted": {
-      "changelog": {},
-      "hash": "6d643bc03a37640a",
-      "version": 3
+      "changelog": {
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "688d29d1d4febf8d",
+      "version": 4
     },
     "android:people_recent_notifications": {
       "changelog": {
@@ -473,26 +539,30 @@
       "version": 8
     },
     "android:safe_folder_deleted": {
-      "changelog": {},
-      "hash": "f4554cda1f322f50",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "206c32c0050c955b",
+      "version": 3
     },
     "android:samsung_digital_wellbeing": {
       "changelog": {
         "1": "Adds Digital Wellbeing (Samsung): usage events from Samsung Digital Wellbeing's dwbCommon.db (usageEvents with foundPackages, or pkgName on newer builds), with class name and the UsageEvents name for each code. On the Galaxy A53 image all 251 events in Usage Stats' range match Usage Stats at a fixed 3,275 ms offset.",
         "2": "Declares what Event Time means for the Timeline, with the 3.275 s caution. Report output unchanged.",
         "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged.",
-        "6": "No change to this report's rows: its file changed for its deleted-records report (events now compare the event itself)."
+        "6": "No change to this report's rows: its file changed for its deleted-records report (events now compare the event itself).",
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "afbcbb018aeee650",
-      "version": 6
+      "hash": "92a770504f7e4432",
+      "version": 7
     },
     "android:samsung_digital_wellbeing_deleted": {
       "changelog": {
-        "3": "An event is never edited: a record that differs from the live event under its id is now Deleted, not Changed (stable_id)."
+        "3": "An event is never edited: a record that differs from the live event under its id is now Deleted, not Changed (stable_id).",
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "a8384becba0fe77a",
-      "version": 3
+      "hash": "862cb4a04c2f8df4",
+      "version": 4
     },
     "android:samsung_digital_wellbeing_log": {
       "changelog": {
@@ -532,15 +602,18 @@
     "android:viber": {
       "changelog": {
         "10": "Message is messages.body exactly as stored (on a call row that is Viber's own token, such as outgoing_call). Calls with duration, locations and media are named in a new Event column; latitude, longitude, likes and the media URI are their own columns. Chat Groups counts calls from Event and media from the media columns, not from text. Re-run: the message column changes on those rows.",
+        "13": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "2": "Removed local _display_name() in favor of shared first_nonempty(default=...); use shared missing_ref_label() for the no-participant-record fallbacks (no output change)."
       },
-      "hash": "5785d47731bd3f96",
-      "version": 12
+      "hash": "d9bd800b308869d1",
+      "version": 13
     },
     "android:viber_deleted": {
-      "changelog": {},
-      "hash": "3c1320634224e884",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "9f5c53081d22628c",
+      "version": 3
     },
     "android:whatsapp": {
       "changelog": {
@@ -554,30 +627,39 @@
         "24": "Direction of a system row (message type 7) is now System, not Sent, and Chat Groups no longer counts those rows as outgoing. The database stores from_me 1 on every system row, including groups dated years before the phone's first message (Pixel 7a image: 165 of 165), so from_me does not show who acted. A new from_me column shows the stored value. Re-run: system rows change from Sent to System; Outgoing counts on Chat Groups go down.",
         "3": "record_source expanded from 2 entries (Message, Chat) to 12: every other joined table's rowid status was checked against real WhatsApp casework (jid/message_media/message_location/wa_contacts all confirmed genuine INTEGER PRIMARY KEY rowid aliases -- wa_contacts specifically was previously flagged unconfirmed, now resolved). New SELECT columns added for the four wa_contacts joins' own _id (jid/media/location needed none -- media/location's rowid is provably identical to the already-captured message_id). New entries: Chat/Sender JID + their Mapped (LID) variants, Media, Location, Chat/Sender Contact + Mapped variants -- all newly-added id fields kept out of the Report table via hidden_fields (plumbing only, already resolved into visible columns).",
         "30": "Deleted & Changed Media: a deleted record's attachment links to its file when still in the extraction (B-102).",
+        "31": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "4": "Media/Location record_source entries gained presence_fields (media_path / latitude) -- their reused rowid (message_id) is always populated regardless of whether that LEFT JOIN matched, so it alone couldn't tell the Hex panel's per-row combo whether to list them; now correctly hidden for a row whose join found nothing."
       },
-      "hash": "2ff72239851db2c3",
-      "version": 30
+      "hash": "367529e6a3357190",
+      "version": 31
     },
     "android:whatsapp_deleted": {
-      "changelog": {},
-      "hash": "0ac78b7ca6ffa0d7",
-      "version": 3
+      "changelog": {
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "8606845ba6b63e0e",
+      "version": 4
     },
     "android:whatsapp_deleted_calls": {
-      "changelog": {},
-      "hash": "1d8762fbd40a263e",
-      "version": 1
+      "changelog": {
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "b1eb35f92365cba2",
+      "version": 2
     },
     "android:whatsapp_deleted_chats": {
-      "changelog": {},
-      "hash": "4ce597d6561e6a28",
-      "version": 1
+      "changelog": {
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "4c025646cdd97080",
+      "version": 2
     },
     "android:whatsapp_deleted_locations": {
-      "changelog": {},
-      "hash": "fe0feba9e9aca400",
-      "version": 1
+      "changelog": {
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "ddf1d21412ea6f97",
+      "version": 2
     },
     "android:whatsapp_deleted_media": {
       "changelog": {
@@ -592,9 +674,11 @@
       "version": 1
     },
     "android:whatsapp_poll_votes": {
-      "changelog": {},
-      "hash": "3f74ac729853ae13",
-      "version": 1
+      "changelog": {
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "cd724af8d40618ef",
+      "version": 2
     },
     "android:x_deleted": {
       "changelog": {},
@@ -624,16 +708,19 @@
       "version": 4
     },
     "ios:biome_app_focus": {
-      "changelog": {},
-      "hash": "fc13ebb53cd0dc7d",
-      "version": 3
+      "changelog": {
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "ab9d7b0956d8f478",
+      "version": 4
     },
     "ios:biome_photos": {
       "changelog": {
-        "5": "Each row links to its photo through Photos Metadata (by ZUUID): the photo names this report in Linked Report, and the asset column shows the photo (B-102)."
+        "5": "Each row links to its photo through Photos Metadata (by ZUUID): the photo names this report in Linked Report, and the asset column shows the photo (B-102).",
+        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "de1a114885891727",
-      "version": 5
+      "hash": "d1d4b02f2552875e",
+      "version": 6
     },
     "ios:carplay": {
       "changelog": {
@@ -653,39 +740,48 @@
     },
     "ios:instagram": {
       "changelog": {
-        "2": "record_source gained an explicit label ('Direct Message'), same reason as chrome_autofill.py."
+        "2": "record_source gained an explicit label ('Direct Message'), same reason as chrome_autofill.py.",
+        "9": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "737188ee97e343ea",
-      "version": 8
+      "hash": "c7bbb874ae5555ea",
+      "version": 9
     },
     "ios:instagram_deleted_messages": {
-      "changelog": {},
-      "hash": "a4a26993109c8d7e",
-      "version": 5
+      "changelog": {
+        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "f9b02002d5e7617e",
+      "version": 6
     },
     "ios:intent_images": {
-      "changelog": {},
-      "hash": "c315bd8bbd81be52",
-      "version": 3
+      "changelog": {
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "3a6aa38befe6ef02",
+      "version": 4
     },
     "ios:life360_deleted_messages": {
       "changelog": {
-        "3": "Now declared in Life360 \u2014 Messages (iOS) (deleted_tables) instead of a script of its own; same columns and recovery. Sits under that report in the tree."
+        "3": "Now declared in Life360 \u2014 Messages (iOS) (deleted_tables) instead of a script of its own; same columns and recovery. Sits under that report in the tree.",
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "b8b3ebd81d89f76c",
-      "version": 3
+      "hash": "0dbe4c053ad31f58",
+      "version": 4
     },
     "ios:life360_messages": {
       "changelog": {
-        "1": "New: live Life360 messages (ZCHATMESSAGE) with sender, circle, direction and the app's deleted flag. Not checked on live rows: the only test image has none."
+        "1": "New: live Life360 messages (ZCHATMESSAGE) with sender, circle, direction and the app's deleted flag. Not checked on live rows: the only test image has none.",
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "be5837941399b6f9",
-      "version": 1
+      "hash": "7e29b39596801dae",
+      "version": 2
     },
     "ios:line": {
-      "changelog": {},
-      "hash": "bdce7ae85b4b6a76",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "572bc29b4daf7751",
+      "version": 3
     },
     "ios:line_deleted_chats": {
       "changelog": {},
@@ -693,9 +789,11 @@
       "version": 1
     },
     "ios:line_deleted_messages": {
-      "changelog": {},
-      "hash": "4b8cd12a61306f9a",
-      "version": 3
+      "changelog": {
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "ddd247d760ad6077",
+      "version": 4
     },
     "ios:line_deleted_users": {
       "changelog": {},
@@ -704,38 +802,44 @@
     },
     "ios:photos_deleted_additional_attributes": {
       "changelog": {
-        "2": "ZREVERSELOCATIONDATA (the place name) is no longer a column that matters: Photos fills it in later on its own (the only Changed row on the Hickman iOS 17 image). Still shown."
+        "2": "ZREVERSELOCATIONDATA (the place name) is no longer a column that matters: Photos fills it in later on its own (the only Changed row on the Hickman iOS 17 image). Still shown.",
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "3994342d0fa3b0f0",
-      "version": 2
+      "hash": "f56bc50933753cc2",
+      "version": 3
     },
     "ios:photos_deleted_assets": {
       "changelog": {
-        "4": "A deleted or changed asset whose file is still in the case links to it through Photos Metadata, by ZUUID (B-102)."
+        "4": "A deleted or changed asset whose file is still in the case links to it through Photos Metadata, by ZUUID (B-102).",
+        "5": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "6bf64ab6eac3979d",
-      "version": 4
+      "hash": "d1b43f69bdd715e8",
+      "version": 5
     },
     "ios:photos_deleted_extended_attributes": {
-      "changelog": {},
-      "hash": "e39cdee6b20434ff",
-      "version": 1
+      "changelog": {
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "2a27d21036e6158a",
+      "version": 2
     },
     "ios:photos_deletion_history": {
       "changelog": {
-        "6": "A deleted asset whose file is still in the case links to it through Photos Metadata (by ZUUID) (B-102)."
+        "6": "A deleted asset whose file is still in the case links to it through Photos Metadata (by ZUUID) (B-102).",
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "960ebb7726d9846f",
-      "version": 6
+      "hash": "2755724fced86285",
+      "version": 7
     },
     "ios:photos_metadata": {
       "changelog": {
         "10": "Shows each asset's Photos ZUUID (ZASSET.ZUUID) and marks Live Photos (ZKINDSUBTYPE 2); the File Browser shows a Live Photo's ZUUID on its same-named .MOV, labelled. Re-run Photos Metadata to fill them.",
         "11": "No change to this report's rows: its file changed for its deleted-records report (ZREVERSELOCATIONDATA no longer makes a record Changed).",
-        "12": "Photos \u2014 Deleted & Changed Assets rows link to a file still in the case, by ZUUID (B-102)."
+        "12": "Photos \u2014 Deleted & Changed Assets rows link to a file still in the case, by ZUUID (B-102).",
+        "13": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "efec6462c71d4541",
-      "version": 12
+      "hash": "ef62c21e1c9a53bd",
+      "version": 13
     },
     "ios:safari_bookmarks": {
       "changelog": {},
@@ -768,9 +872,11 @@
       "version": 2
     },
     "ios:safari_deleted_visits": {
-      "changelog": {},
-      "hash": "0f9b616f8735850b",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "964630fc8db728b6",
+      "version": 3
     },
     "ios:safari_downloads": {
       "changelog": {},
@@ -785,26 +891,33 @@
       "version": 1
     },
     "ios:safari_history": {
-      "changelog": {},
-      "hash": "2da1e485ab078e5f",
-      "version": 3
+      "changelog": {
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "858930127e99501d",
+      "version": 4
     },
     "ios:safari_page_activity": {
-      "changelog": {},
-      "hash": "f9db1e297f3205ec",
-      "version": 3
+      "changelog": {
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "d3d7f36274aa8029",
+      "version": 4
     },
     "ios:safari_recent_searches": {
-      "changelog": {},
-      "hash": "ae96e8040022c362",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "66c93125ffb885b1",
+      "version": 3
     },
     "ios:safari_search": {
       "changelog": {
-        "3": "Google query decoding moved to safari_shared.py (shared with Safari Favicons); output unchanged."
+        "3": "Google query decoding moved to safari_shared.py (shared with Safari Favicons); output unchanged.",
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "69778c36e7ebd672",
-      "version": 3
+      "hash": "3196f2c478bdc067",
+      "version": 4
     },
     "ios:safari_tabs": {
       "changelog": {},
@@ -812,19 +925,25 @@
       "version": 5
     },
     "ios:sms_deleted": {
-      "changelog": {},
-      "hash": "a7170c7115977b09",
-      "version": 5
+      "changelog": {
+        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "8a72a3e9c889fd16",
+      "version": 6
     },
     "ios:sms_deleted_attachments": {
-      "changelog": {},
-      "hash": "c101af3d2b02113b",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "68d48135a83bc085",
+      "version": 3
     },
     "ios:sms_deleted_chats": {
-      "changelog": {},
-      "hash": "03a64ee402a1e476",
-      "version": 1
+      "changelog": {
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "a543c644314e5a9c",
+      "version": 2
     },
     "ios:sms_deleted_handles": {
       "changelog": {},
@@ -833,10 +952,11 @@
     },
     "ios:sms_messages": {
       "changelog": {
+        "15": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "2": "Use shared missing_ref_label()/resolve_path_after_marker() instead of inline f-strings/startswith logic for the no-chat/no-handle-record fallbacks and attachment path resolution (no output change)."
       },
-      "hash": "4c8bc417eb670593",
-      "version": 14
+      "hash": "d0c4a0324b7cb1bb",
+      "version": 15
     },
     "ios:timezone_report": {
       "changelog": {},
@@ -867,35 +987,43 @@
       "changelog": {
         "14": "Message is ZTEXT exactly as stored. When a row has no text, the label for its type (media attachment, deleted for everyone, system event type 59, disappearing-message change, no text with the type number) is in a new Event column instead of the message. Re-run: the message column changes on those rows.",
         "15": "Direction of a type 6 row (group event, per Belkasoft) is now System, not Sent or Received (IOS17 image: 6 rows, all ZISFROMME 0). A new is_from_me column shows the stored ZISFROMME. Chat Groups no longer counts them as incoming. Type 59 and type 10 keep the stored direction; the notes say it has not been checked whether that shows who acted.",
+        "19": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "3": "Use shared missing_ref_label() instead of inline f-string for the no-chat-record fallback (no output change)."
       },
-      "hash": "d43613d59106bc02",
-      "version": 18
+      "hash": "d5749bc67103fda6",
+      "version": 19
     },
     "ios:whatsapp_deleted": {
-      "changelog": {},
-      "hash": "a3f8c698f3fc8593",
-      "version": 3
+      "changelog": {
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "b43f3dfe2b42f37c",
+      "version": 4
     },
     "ios:whatsapp_deleted_chats": {
-      "changelog": {},
-      "hash": "cb96074be95ce4fe",
-      "version": 1
+      "changelog": {
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "8e9cf0798bf5b090",
+      "version": 2
     },
     "ios:whatsapp_deleted_media": {
-      "changelog": {},
-      "hash": "5fe99b698246c88a",
-      "version": 2
+      "changelog": {
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+      },
+      "hash": "48349f0f4017e3f8",
+      "version": 3
     },
     "ios:wifi_known_networks": {
       "changelog": {
         "2": "New parser -- every WiFi network this device has joined, from private/var/preferences/com.apple.wifi.known-networks.plist. Built specifically to exercise artifact_runner.decode_plist_blob against a real, WHOLE plist FILE in a shipped parser (every prior caller only fed it a BLOB column). Modeled on iLEAPP's own appleWifiPlist.py, with two deliberate differences documented in this module's own docstring. Verified against the real IOS17 JoshHickman archive: 17 real network rows, exactly matching iLEAPP's own documented sample_data count for its 'iphone11_ios17' test archive (the same iPhone 11 / iOS 17.3 device) -- a real cross-tool number check, not just 'the code ran'.",
         "3": "Report Notes (description) now documents the real research done on the un-surfaced 'Moving' field, at direct user request following a discussion of it: checked two dedicated public write-ups on this exact plist (neither mentions it), then found a real cross-archive pattern by building .zcd caches for this project's other two real iOS archives -- Moving=True on exactly 2 of 67 real entries total, both SSIDs naming a mobile device's own hotspot (a car, a GoPro camera). Two competing hypotheses (restored via Cloud Sync; iOS WiFi Password Sharing) were tested directly against the same real data and neither held up. Stated as a documented hypothesis for a future re-check, not surfaced as a report column or claimed as fact -- no output/behavior change, description text only.",
         "5": "Added password_modified_at (__OSSpecific__.WiFiNetworkPasswordModificationDate) -- Tier 2/3 addition per direct research discussion: forensafe.com independently names this field for this exact plist (name-corroborated), and this project's own direct check across all 29 real occurrences on two archives found a clean, 100% pattern -- it lands within a fraction of a second of added_at for every locally-added network, and diverges for EVERY SINGLE Cloud-Sync-added one, no exceptions. Held off on the BSSList report (per-access-point geolocation) -- its own field set is iLEAPP-confirmed, but what the Latitude/Longitude actually represent (this device's own position vs. a crowd-sourced AP reference position) is unresolved even in the public forensics community (a Forensic Focus forum thread asks this exact question, unanswered) -- not shipping a location-bearing report on an unverified evidentiary claim.",
-        "6": "Record hex opens the network's entry in the plist and the decoded plist at its key (B-103)."
+        "6": "Record hex opens the network's entry in the plist and the decoded plist at its key (B-103).",
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "f618c0af24204c08",
-      "version": 6
+      "hash": "3822a855f75517a0",
+      "version": 7
     }
   }
 }

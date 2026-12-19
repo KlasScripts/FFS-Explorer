@@ -32,6 +32,9 @@ optional_files = {"history": "History.db", "history_wal": "History.db-wal",
 core_fields = ["record_time", "title", "url", "history_match", "nearest_visit",
                "page_identifier", "segment", "source_path"]
 timestamp_fields = {"record_time": "s", "nearest_visit": "cocoa_s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_skip = {'nearest_visit': 'the History.db visit nearest this record, shown for comparison '
+                                  '(that visit is in Safari History)'}
 timeline_fields = {
     "record_time": {
         "meaning": "Safari donated this page to the system (Biome App.Activity)",

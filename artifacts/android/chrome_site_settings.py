@@ -46,6 +46,13 @@ files = {
 }
 
 timestamp_fields = {"last_modified": "webkit_us", "expiration": "webkit_us"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'last_modified': {'meaning': 'Site permission or setting changed (Preferences '
+                                                'last_modified)',
+                                     'event_name': 'Site setting changed',
+                                     'app_name': 'Chrome',
+                                     'detail': ['category', 'origin']}}
+timeline_skip = {'expiration': 'when the setting expires (not an event)'}
 core_fields = ["category", "origin", "last_modified"]
 
 # A plain JSON file, not a SQLite table -- no per-row on-disk cell to jump

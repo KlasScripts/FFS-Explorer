@@ -14,6 +14,10 @@ optional_files = {
 }
 
 timestamp_fields = {"sent_time": "ms"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'sent_time': {'meaning': "Poll vote time, not the poll's creation (WhatsApp)",
+                                 'event_name': 'WhatsApp poll vote',
+                                 'app_name': 'WhatsApp'}}
 core_fields = ["chat", "question", "option", "voter", "sent_time"]
 hidden_fields = ["addon_id", "selected_id", "chat_id"]
 record_source = [

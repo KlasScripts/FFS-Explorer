@@ -188,6 +188,12 @@ deleted_tables = [{'script': 'google_digital_wellbeing_deleted',
                  "table's own pages. Few survive, most likely because the table is written so "
                  'often that freed space is soon reused.',
   'timestamp_fields': {'timestamp': 'ms'},
+  'timeline_fields': {'timestamp': {'meaning': 'timestamp of a deleted or older events record '
+                                               '(Event)',
+                                    'event': 'status',
+                                    'app_name': 'Digital Wellbeing (Google)',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'}},
   'core_fields': ['status',
                   'timestamp',
                   'event_type',

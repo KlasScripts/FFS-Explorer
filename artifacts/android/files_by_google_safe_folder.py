@@ -29,6 +29,13 @@ optional_files = {
     "safe_shm": "databases/safe_folder_db-shm",
 }
 timestamp_fields = {"file_modified": "s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'file_modified': {'meaning': "File's modified time as Safe Folder recorded it",
+                                     'event_name': 'Safe Folder file modified',
+                                     'app_name': 'Files by Google',
+                                     'detail': ['original_path'],
+                                     'caution': "The file's own modified time, kept when it was "
+                                                'moved into Safe Folder; not when it was moved.'}}
 core_fields = ["original_path", "safe_folder_path", "file_modified", "copy_in_archive"]
 media_fields = ["copy_link"]
 record_source = {
@@ -111,6 +118,16 @@ deleted_tables = [{'script': 'safe_folder_deleted',
                  'Checked 2026-11-28 on the Josh Hickman Android 14 and CTF25 Android 15 images: no deleted or changed record (1 live on Josh Hickman and '
                  'CTF25); sqlite_sequence says 1 id was ever handed out on each.',
   'timestamp_fields': {'file_last_modified_timestamp': 's'},
+  'timeline_fields': {'file_last_modified_timestamp': {'meaning': 'file_last_modified_timestamp of '
+                                                                  'a deleted or older '
+                                                                  'safe_folder_metadata_table '
+                                                                  'record (Safe Folder file)',
+                                                       'event': 'status',
+                                                       'app_name': 'Safe Folder',
+                                                       'caution': 'A recovered record: see its '
+                                                                  'Status and How Found. What the '
+                                                                  'column records is as in the '
+                                                                  'main report.'}},
   'core_fields': ['status',
                   'original_path',
                   'safe_folder_path',

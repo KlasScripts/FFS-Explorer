@@ -82,20 +82,28 @@ timestamp_fields = {
     "date_added": "s",
     "date_modified": "s",
 }
-timeline_fields = {
-    "trashed_time": {
-        "meaning": "Moved to the trash (worked out from the expiry)",
-        "event_name": "Moved to trash",
-        "detail": ["file_name", "trashed_by", "trashed_time_source"],
-        "caution": ("Experimental. Assumes Android's 30-day trash period; a phone maker "
-                    "can change it. Trashed By is a conclusion: see its reason."),
-    },
-}
-timeline_skip = {
-    "expires": "the date the trash is due to be emptied, not an event",
-    "files_open_from": "a detail column: one end of the Files by Google screen window",
-    "files_open_to": "a detail column: one end of the Files by Google screen window",
-}
+timeline_fields = {'trashed_time': {'meaning': 'Moved to the trash (worked out from the expiry)',
+                                    'event_name': 'Moved to trash',
+                                    'detail': ['file_name', 'trashed_by', 'trashed_time_source'],
+                                    'caution': "Experimental. Assumes Android's 30-day trash "
+                                               'period; a phone maker can change it. Trashed By is '
+                                               'a conclusion: see its reason.'},
+                   'photos_action_time': {'meaning': 'Google Photos trash action matched to this '
+                                                     'file',
+                                          'event_name': 'Google Photos trash action',
+                                          'app_name': 'Google Photos',
+                                          'detail': ['photos_action', 'current_path'],
+                                          'caution': 'Matched by the report (see Photos Match); '
+                                                     'read the match reason before relying on it.'},
+                   'date_added': {'meaning': 'File added to MediaStore (files.date_added)',
+                                  'event_name': 'Media file added',
+                                  'app_name': 'MediaStore',
+                                  'detail': ['current_path']}}
+timeline_skip = {'expires': 'the date the trash is due to be emptied, not an event',
+                 'files_open_from': 'a detail column: one end of the Files by Google screen window',
+                 'files_open_to': 'a detail column: one end of the Files by Google screen window',
+                 'date_modified': "the file's modified time as MediaStore keeps it (the file's own "
+                                  'times are on the Timeline from the File Browser)'}
 core_fields = [
     "trashed_time", "trashed_time_source", "file_link", "file_name", "trashed_by",
     "trashed_by_reason", "expiry_extended", "extended_source", "status", "original_path",
@@ -917,6 +925,23 @@ deleted_tables = [{'script': 'media_trash_deleted_files',
                        'date_modified': 's',
                        'date_expires': 's',
                        'datetaken': 'ms'},
+  'timeline_fields': {'date_added': {'meaning': 'date_added of a deleted or older files record '
+                                                '(File)',
+                                     'event': 'status',
+                                     'app_name': 'Media Store',
+                                     'caution': 'A recovered record: see its Status and How Found. '
+                                                'What the column records is as in the main '
+                                                'report.'},
+                      'datetaken': {'meaning': 'datetaken of a deleted or older files record '
+                                               '(File)',
+                                    'event': 'status',
+                                    'app_name': 'Media Store',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'}},
+  'timeline_skip': {'date_modified': "the file's modified time as MediaStore keeps it (the file's "
+                                     'own times are on the Timeline from the File Browser) (as in '
+                                     'the main report)',
+                    'date_expires': 'an expiry time, not an event'},
   'core_fields': ['status',
                   'date_added',
                   'path',

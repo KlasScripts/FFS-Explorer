@@ -86,6 +86,19 @@ _ROW_KEYS = ["asset_path", "Original Name", "Album", "Origin", "Camera",
 # timestamp-display setting. ZDATECREATED/ZADDEDDATE are Cocoa/Mac epoch
 # SECONDS (not the nanosecond variant iOS SMS uses).
 timestamp_fields = {"Taken": "cocoa_s", "Added": "cocoa_s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'Taken': {'meaning': 'Photo or video creation date in the Photos library '
+                                        '(ZASSET.ZDATECREATED)',
+                             'event_name': 'Photo/video created (Photos library)',
+                             'app_name': 'Photos',
+                             'detail': ['asset_path', 'Original Name', 'Camera'],
+                             'caution': "Photos' own creation date for the asset, as stored; not "
+                                        "checked against EXIF here (see the File Browser's Taken "
+                                        '(EXIF)).'},
+                   'Added': {'meaning': 'Added to the Photos library (ZASSET.ZADDEDDATE)',
+                             'event_name': 'Added to Photos library',
+                             'app_name': 'Photos',
+                             'detail': ['asset_path', 'Original Name', 'Origin']}}
 
 # "attachment_path" is a full archive ui_path for the thumbnail/full-view
 # feature (see app/artifact_media.py) — deliberately a SEPARATE field from
@@ -565,6 +578,41 @@ deleted_tables = [{'script': 'photos_deleted_assets',
                        'ZMODIFICATIONDATE': 'cocoa_s',
                        'ZTRASHEDDATE': 'cocoa_s',
                        'ZADJUSTMENTTIMESTAMP': 'cocoa_s'},
+  'timeline_fields': {'ZDATECREATED': {'meaning': 'ZDATECREATED of a deleted or older ZASSET '
+                                                  'record (Asset)',
+                                       'event': 'status',
+                                       'app_name': 'Photos',
+                                       'caution': 'A recovered record: see its Status and How '
+                                                  'Found. What the column records is as in the '
+                                                  'main report.'},
+                      'ZADDEDDATE': {'meaning': 'ZADDEDDATE of a deleted or older ZASSET record '
+                                                '(Asset)',
+                                     'event': 'status',
+                                     'app_name': 'Photos',
+                                     'caution': 'A recovered record: see its Status and How Found. '
+                                                'What the column records is as in the main '
+                                                'report.'},
+                      'ZMODIFICATIONDATE': {'meaning': 'ZMODIFICATIONDATE of a deleted or older '
+                                                       'ZASSET record (Asset)',
+                                            'event': 'status',
+                                            'app_name': 'Photos',
+                                            'caution': 'A recovered record: see its Status and How '
+                                                       'Found. What the column records is as in '
+                                                       'the main report.'},
+                      'ZTRASHEDDATE': {'meaning': 'ZTRASHEDDATE of a deleted or older ZASSET '
+                                                  'record (Asset)',
+                                       'event': 'status',
+                                       'app_name': 'Photos',
+                                       'caution': 'A recovered record: see its Status and How '
+                                                  'Found. What the column records is as in the '
+                                                  'main report.'},
+                      'ZADJUSTMENTTIMESTAMP': {'meaning': 'ZADJUSTMENTTIMESTAMP of a deleted or '
+                                                          'older ZASSET record (Asset)',
+                                               'event': 'status',
+                                               'app_name': 'Photos',
+                                               'caution': 'A recovered record: see its Status and '
+                                                          'How Found. What the column records is '
+                                                          'as in the main report.'}},
   'core_fields': ['status',
                   'ZDATECREATED',
                   'ZFILENAME',
@@ -678,6 +726,14 @@ deleted_tables = [{'script': 'photos_deleted_assets',
                  'earlier versions of 15 rows, mostly differing only in analysis versions and '
                  'view counters; 5 with different place-name data.',
   'timestamp_fields': {'ZLASTVIEWEDDATE': 'cocoa_s'},
+  'timeline_fields': {'ZLASTVIEWEDDATE': {'meaning': 'ZLASTVIEWEDDATE of a deleted or older '
+                                                     'ZADDITIONALASSETATTRIBUTES record '
+                                                     '(Additional attributes)',
+                                          'event': 'status',
+                                          'app_name': 'Photos',
+                                          'caution': 'A recovered record: see its Status and How '
+                                                     'Found. What the column records is as in the '
+                                                     'main report.'}},
   'core_fields': ['status',
                   'ZORIGINALFILENAME',
                   'ZIMPORTEDBYBUNDLEIDENTIFIER',
@@ -763,6 +819,14 @@ deleted_tables = [{'script': 'photos_deleted_assets',
                  'record with a rebuilt header (its first bytes overwritten), whose table is '
                  'not certain.',
   'timestamp_fields': {'ZDATECREATED': 'cocoa_s'},
+  'timeline_fields': {'ZDATECREATED': {'meaning': 'ZDATECREATED of a deleted or older '
+                                                  'ZEXTENDEDATTRIBUTES record (Extended '
+                                                  'attributes)',
+                                       'event': 'status',
+                                       'app_name': 'Photos',
+                                       'caution': 'A recovered record: see its Status and How '
+                                                  'Found. What the column records is as in the '
+                                                  'main report.'}},
   'core_fields': ['status',
                   'ZDATECREATED',
                   'ZCAMERAMAKE',

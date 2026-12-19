@@ -50,6 +50,11 @@ optional_files = {}
 existence_check_paths = ["app_chrome/Default/Sessions/"]
 
 timestamp_fields = {"timestamp_epoch_s": "s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp_epoch_s': {'meaning': 'Navigation time in a saved Chrome session',
+                                         'event_name': 'Chrome session navigation',
+                                         'app_name': 'Chrome',
+                                         'detail': ['title', 'url']}}
 core_fields = ["source_file", "nav_index", "url", "title", "timestamp_epoch_s", "transition", "referrer"]
 
 # Each row already carries its own exact byte span (raw_offset/raw_length,

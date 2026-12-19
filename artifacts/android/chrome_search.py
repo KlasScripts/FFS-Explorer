@@ -41,6 +41,14 @@ optional_files = {
 }
 
 timestamp_fields = {"last_visit_time": "webkit_us"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'last_visit_time': {'meaning': 'Search results page last visited (History '
+                                                  'urls.last_visit_time)',
+                                       'event_name': 'Chrome search',
+                                       'app_name': 'Chrome',
+                                       'detail': ['search_term', 'url'],
+                                       'caution': 'The last visit only; earlier searches for the '
+                                                  'same URL are in Chrome History.'}}
 # When and what was searched for are the essentials -- confirmed_by/
 # keyword_id/url/title/visit_count are useful provenance/detail, not
 # needed for a first pass.

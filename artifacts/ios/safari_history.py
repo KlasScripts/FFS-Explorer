@@ -32,6 +32,11 @@ deleted_tables = [
                    "redirect_source": "redirect_source_id",
                    "redirect_destination": "redirect_destination_id", "origin": "origin"},
         "timestamp_fields": HISTORY_TIME,
+        "timeline_fields": {"visit_time": {
+            "meaning": "visit_time of a deleted or older history_visits record (Visit)",
+            "event": "status", "app_name": "Safari", "detail": ["title"],
+            "caution": ("A recovered record: see its Status and How Found. What the column records is "
+                        "as in the main report.")}},
         "version_fields": ["history_item", "visit_time", "title", "redirect_source", "redirect_destination"],
         "links": [{"name": "linked_history_item", "what": "History Item", "column": "history_item",
                    "table": "history_items", "key": "id", "report": "safari_deleted_history_items"}],

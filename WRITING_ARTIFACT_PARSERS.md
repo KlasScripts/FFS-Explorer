@@ -230,6 +230,14 @@ real, shipped bug more than once in this project.
 
 ### `timeline_fields` / `timeline_skip` (to put the times on the Timeline tab)
 
+**Required for every time column** (`tests/test_timeline_declared.py`): put
+it in `timeline_fields` with a meaning, or in `timeline_skip` with why it is
+not an event (an expiry, a record stamp, an older column name the report no
+longer writes). Name the source column in the meaning. When what the time
+marks is not established (sent or arrived, for a received message), say so
+in `caution`, never guess. A deleted-records table declares its own in its
+`deleted_tables` entry; skip what the main report skips.
+
 ```python
 timeline_fields = {
     "event_time": {

@@ -24,6 +24,12 @@ optional_files = {
 }
 
 timestamp_fields = {"last_access_time": "webkit_us"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'last_access_time': {'meaning': 'Address-bar suggestion last chosen (Shortcuts '
+                                                   'omni_box_shortcuts.last_access_time)',
+                                        'event_name': 'Address-bar suggestion chosen',
+                                        'app_name': 'Chrome',
+                                        'detail': ['text', 'url']}}
 core_fields = ["text", "url", "last_access_time", "number_of_hits"]
 
 record_source = {

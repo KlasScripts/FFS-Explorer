@@ -10,6 +10,12 @@ description = ("Google query text decoded from the q parameter of recognized /se
 app_path = "mobile/Library/Safari"
 files = HISTORY_FILES
 timestamp_fields = HISTORY_TIME
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'visit_time': {'meaning': 'Visit to a search results page (Safari History.db '
+                                             'history_visits.visit_time)',
+                                  'event_name': 'Safari search page visited',
+                                  'app_name': 'Safari',
+                                  'detail': ['search_term', 'url']}}
 core_fields = ["visit_time", "search_term", "url"]
 record_source = [
     {"label": "Visit", "file_key": "history", "table": "history_visits", "rowid_fields": ["visit_id"]},

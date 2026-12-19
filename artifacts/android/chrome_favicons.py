@@ -79,6 +79,16 @@ optional_files = {
 }
 
 timestamp_fields = {"last_updated": "webkit_us", "last_requested": "webkit_us"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'last_updated': {'meaning': 'Site icon fetched or refreshed (Favicons '
+                                               'last_updated)',
+                                    'event_name': 'Site icon fetched',
+                                    'app_name': 'Chrome',
+                                    'detail': ['page_url'],
+                                    'caution': 'Chrome refreshes icons on its own; a time is a '
+                                               'lead to a visit, not proof of one.'}}
+timeline_skip = {'last_requested': 'last_requested is 0 on the tested databases; last_updated is '
+                                   'the stamp used'}
 # Which page, which icon, when it was last fetched, and whether it's
 # ALREADY visible elsewhere -- the essentials; width/height/icon_url stay
 # non-core (identify a specific bitmap variant, not needed for a first

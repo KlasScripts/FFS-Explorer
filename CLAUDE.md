@@ -132,8 +132,10 @@ Declarations a parser can set:
 - `timestamp_fields`: `{field: unit}`, unit one of `s`, `ms`, `cocoa_s`,
   `cocoa_ns`, `webkit_us`.
 - `timeline_fields` / `timeline_skip`: what each time means (and the
-  source's caution) for the Timeline tab; a time with neither is listed as
-  "meaning not written yet", never guessed.
+  source's caution) for the Timeline tab, or why it is not an event; every
+  time column must have one (`tests/test_timeline_declared.py`). A meaning
+  that is not established is said so in its caution, never guessed. Optional
+  `background_events`: Event values the Timeline hides by default.
 - `record_source` (with `source_match`/`presence_fields`): which raw cell(s)
   a row came from, for Record hex mode.
 - `recoverable_tables`: retired (A-95, 2026-11-21): a main report holds live

@@ -25,6 +25,13 @@ files = {
 # The -wal and -journal are extracted beside it by the runner (A-96).
 
 timestamp_fields = {"timestamp": "cocoa_s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp': {'meaning': 'Message time (Life360 ZMESSAGE.ZDATE)',
+                                 'event': 'direction',
+                                 'app_name': 'Life360',
+                                 'detail': ['sender', 'message', 'circle'],
+                                 'caution': 'Whether this is when the message was sent or when it '
+                                            'reached this phone is not established.'}}
 core_fields = ["timestamp", "direction", "sender", "message", "circle", "deleted_in_app"]
 hidden_fields = ["raw_pk", "sender_id", "thread_pk", "source_table"]
 record_source = {
@@ -118,6 +125,12 @@ deleted_tables = [{'script': 'life360_deleted_messages',
                  'Live messages are in Life360 — Messages (iOS). Checked against documented '
                  'actions on a test image; see the notes page.',
   'timestamp_fields': {'timestamp': 'cocoa_s'},
+  'timeline_fields': {'timestamp': {'meaning': 'ZDATE of a deleted or older ZCHATMESSAGE record '
+                                               '(Message)',
+                                    'event': 'status',
+                                    'app_name': 'Life360',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'}},
   'core_fields': ['status',
                   'timestamp',
                   'direction',

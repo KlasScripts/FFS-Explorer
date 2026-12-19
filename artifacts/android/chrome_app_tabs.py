@@ -70,6 +70,22 @@ timestamp_fields = {
     "timestamp_millis": "ms",
     "last_navigation_committed_timestamp_millis": "ms",
 }
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp_epoch_s': {'meaning': "Navigation time of a tab's history entry "
+                                                    '(Chrome tab state)',
+                                         'event_name': 'Chrome tab navigation',
+                                         'app_name': 'Chrome',
+                                         'detail': ['title', 'url']},
+                   'timestamp_millis': {'meaning': 'Chrome tab state timestamp (timestamp_millis)',
+                                        'event_name': 'Chrome tab timestamp',
+                                        'app_name': 'Chrome',
+                                        'detail': ['title', 'current_url'],
+                                        'caution': 'What this tab time marks is not established '
+                                                   "here; read it with the tab's navigation "
+                                                   'times.'}}
+timeline_skip = {'last_navigation_committed_timestamp_millis': "the tab's last committed "
+                                                               'navigation, also listed per '
+                                                               'navigation (timestamp_epoch_s)'}
 core_fields = ["tab_directory", "tab_file", "format", "nav_index", "url", "title", "timestamp_epoch_s"]
 
 # Two independent shapes per real format, per direct instruction that a

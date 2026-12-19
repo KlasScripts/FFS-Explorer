@@ -56,6 +56,18 @@ timestamp_fields = {
     "last_access_time": "webkit_us",
     "file_missing_time": "webkit_us",
 }
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'creation_time': {'meaning': 'Page saved for offline reading (offline pages '
+                                                'creation_time)',
+                                     'event_name': 'Offline page saved',
+                                     'app_name': 'Chrome',
+                                     'detail': ['title', 'online_url']},
+                   'last_access_time': {'meaning': 'Offline page last opened (last_access_time)',
+                                        'event_name': 'Offline page opened',
+                                        'app_name': 'Chrome',
+                                        'detail': ['title', 'online_url']}}
+timeline_skip = {'file_missing_time': 'when Chrome found the saved file missing (maintenance, not '
+                                      'a user event)'}
 
 media_fields = ["archive_ui_path"]
 # What page was snapshotted, its real URL, and when are the essentials;

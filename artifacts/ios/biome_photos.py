@@ -34,6 +34,20 @@ core_fields = [
     "library_state", "filename", "moved_to_trash", "source_path", "offset",
 ]
 timestamp_fields = {"segb_timestamp": "s", "moved_to_trash": "cocoa_s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'segb_timestamp': {'meaning': "Photos Biome record written (the SEGB record's "
+                                                 'timestamp)',
+                                      'event': 'type_label',
+                                      'app_name': 'Photos',
+                                      'detail': ['stream', 'filename', 'asset_identifier'],
+                                      'caution': 'When Photos logged the record, read from the '
+                                                 'SEGB file; not proof the user acted at that '
+                                                 'moment.'},
+                   'moved_to_trash': {'meaning': 'Asset moved to Recently Deleted (Photos.sqlite '
+                                                 'ZTRASHEDDATE of the asset named by the record)',
+                                      'event_name': 'Moved to Recently Deleted',
+                                      'app_name': 'Photos',
+                                      'detail': ['filename', 'asset_identifier']}}
 link_fields = ["source_path"]
 # The asset's files (and picture) through Photos Metadata, by ZUUID (B-102).
 photo_uuid_fields = ["asset_identifier"]

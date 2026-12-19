@@ -35,6 +35,20 @@ optional_files = {
 }
 
 timestamp_fields = {"start_time": "webkit_us", "end_time": "webkit_us", "last_access_time": "webkit_us"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'start_time': {'meaning': 'Download started (History downloads.start_time)',
+                                  'event_name': 'Download started',
+                                  'app_name': 'Chrome',
+                                  'detail': ['target_path', 'download_link']},
+                   'end_time': {'meaning': 'Download ended (downloads.end_time)',
+                                'event_name': 'Download ended',
+                                'app_name': 'Chrome',
+                                'detail': ['target_path']},
+                   'last_access_time': {'meaning': 'Downloaded file last opened from Chrome '
+                                                   '(downloads.last_access_time)',
+                                        'event_name': 'Download opened',
+                                        'app_name': 'Chrome',
+                                        'detail': ['target_path']}}
 # When, what file, and whether it completed are the essentials of a
 # download record; tab_url/danger_type/interrupt_reason/byte counts are
 # useful detail, not needed for a first pass.
@@ -220,6 +234,26 @@ deleted_tables = [{'script': 'chrome_downloads_deleted',
   'timestamp_fields': {'start_time': 'webkit_us',
                        'end_time': 'webkit_us',
                        'last_access_time': 'webkit_us'},
+  'timeline_fields': {'start_time': {'meaning': 'start_time of a deleted or older downloads record '
+                                                '(Download)',
+                                     'event': 'status',
+                                     'app_name': 'Chrome Downloads',
+                                     'caution': 'A recovered record: see its Status and How Found. '
+                                                'What the column records is as in the main '
+                                                'report.'},
+                      'end_time': {'meaning': 'end_time of a deleted or older downloads record '
+                                              '(Download)',
+                                   'event': 'status',
+                                   'app_name': 'Chrome Downloads',
+                                   'caution': 'A recovered record: see its Status and How Found. '
+                                              'What the column records is as in the main report.'},
+                      'last_access_time': {'meaning': 'last_access_time of a deleted or older '
+                                                      'downloads record (Download)',
+                                           'event': 'status',
+                                           'app_name': 'Chrome Downloads',
+                                           'caution': 'A recovered record: see its Status and How '
+                                                      'Found. What the column records is as in the '
+                                                      'main report.'}},
   'core_fields': ['status',
                   'start_time',
                   'target_path',

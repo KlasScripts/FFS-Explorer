@@ -32,13 +32,24 @@ core_fields = ["deletion_recorded", "asset_uuid", "asset_row_id", "moved_to_tras
                "deletion_reason", "asset_row_inserted", "transaction_context"]
 timestamp_fields = {field: "cocoa_s" for field in
                     ("deletion_recorded", "moved_to_trash", "asset_row_inserted")}
-timeline_fields = {
-    "deletion_recorded": {
-        "meaning": "Photos recorded deletion of an Asset row",
-        "event_name": "Photos asset deletion recorded",
-        "detail": ["asset_uuid", "asset_row_id", "deletion_reason"],
-    },
-}
+timeline_fields = {'deletion_recorded': {'meaning': 'Photos recorded deletion of an Asset row',
+                                         'event_name': 'Photos asset deletion recorded',
+                                         'detail': ['asset_uuid',
+                                                    'asset_row_id',
+                                                    'deletion_reason']},
+                   'moved_to_trash': {'meaning': "Asset moved to Recently Deleted, as Photos' "
+                                                 'deletion record keeps it',
+                                      'event_name': 'Moved to Recently Deleted',
+                                      'app_name': 'Photos',
+                                      'detail': ['asset_uuid', 'deletion_reason']},
+                   'asset_row_inserted': {'meaning': "The deleted asset's row was added to "
+                                                     'Photos.sqlite (its earlier insert change)',
+                                          'event_name': 'Photos asset row added',
+                                          'app_name': 'Photos',
+                                          'detail': ['asset_uuid', 'asset_row_id'],
+                                          'caution': 'When the database row was written: for a '
+                                                     'synced or imported library this can be later '
+                                                     'than the photo itself.'}}
 record_source = [
     {"label": "Deletion change", "file_key": "photos_db", "table": "ACHANGE",
      "rowid_fields": ["change_id"]},

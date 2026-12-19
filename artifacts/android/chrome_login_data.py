@@ -47,6 +47,21 @@ timestamp_fields = {
     "date_last_used": "webkit_us",
     "date_password_modified": "webkit_us",
 }
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'date_created': {'meaning': 'Saved login created (Login Data '
+                                               'logins.date_created)',
+                                    'event_name': 'Login saved',
+                                    'app_name': 'Chrome',
+                                    'detail': ['origin_url', 'username_value']},
+                   'date_last_used': {'meaning': 'Saved login last filled (logins.date_last_used)',
+                                      'event_name': 'Login used',
+                                      'app_name': 'Chrome',
+                                      'detail': ['origin_url', 'username_value']},
+                   'date_password_modified': {'meaning': 'Saved password changed '
+                                                         '(logins.date_password_modified)',
+                                              'event_name': 'Saved password changed',
+                                              'app_name': 'Chrome',
+                                              'detail': ['origin_url', 'username_value']}}
 core_fields = ["login_type", "origin_url", "username_value", "date_created"]
 
 record_source = {

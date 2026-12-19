@@ -45,6 +45,18 @@ timestamp_fields = {
     "creation_utc": "webkit_us", "last_access_utc": "webkit_us",
     "expires_utc": "webkit_us", "last_update_utc": "webkit_us",
 }
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'creation_utc': {'meaning': 'Cookie set (Cookies creation_utc)',
+                                    'event_name': 'Cookie set',
+                                    'app_name': 'Chrome',
+                                    'detail': ['host_key', 'name']},
+                   'last_access_utc': {'meaning': 'Cookie last sent to its site (Cookies '
+                                                  'last_access_utc)',
+                                       'event_name': 'Cookie used',
+                                       'app_name': 'Chrome',
+                                       'detail': ['host_key', 'name']}}
+timeline_skip = {'expires_utc': 'when the cookie expires (set by the site, not an event)',
+                 'last_update_utc': 'when the cookie record was last updated (a record stamp)'}
 core_fields = ["host_key", "name", "value", "creation_utc", "last_access_utc"]
 
 record_source = {
@@ -154,6 +166,24 @@ deleted_tables = [{'script': 'chrome_cookies_deleted',
                        'last_access_utc': 'webkit_us',
                        'expires_utc': 'webkit_us',
                        'last_update_utc': 'webkit_us'},
+  'timeline_fields': {'creation_utc': {'meaning': 'creation_utc of a deleted or older cookies '
+                                                  'record (Cookie)',
+                                       'event': 'status',
+                                       'app_name': 'Chrome Cookies',
+                                       'caution': 'A recovered record: see its Status and How '
+                                                  'Found. What the column records is as in the '
+                                                  'main report.'},
+                      'last_access_utc': {'meaning': 'last_access_utc of a deleted or older '
+                                                     'cookies record (Cookie)',
+                                          'event': 'status',
+                                          'app_name': 'Chrome Cookies',
+                                          'caution': 'A recovered record: see its Status and How '
+                                                     'Found. What the column records is as in the '
+                                                     'main report.'}},
+  'timeline_skip': {'expires_utc': 'when the cookie expires (set by the site, not an event) (as in '
+                                   'the main report)',
+                    'last_update_utc': 'when the cookie record was last updated (a record stamp) '
+                                       '(as in the main report)'},
   'core_fields': ['status',
                   'creation_utc',
                   'host_key',

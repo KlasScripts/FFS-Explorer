@@ -178,6 +178,20 @@ hidden_fields = ["chat_members",
 # verbatim, and WhatsApp's column really is called "timestamp"). Both are
 # Unix epoch milliseconds.
 timestamp_fields = {"sent_time": "ms", "timestamp": "ms", "last_reaction_time": "ms"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'sent_time': {'meaning': 'Message time (WhatsApp message.timestamp)',
+                                 'event': 'direction',
+                                 'app_name': 'WhatsApp',
+                                 'detail': ['chat_subject', 'remote_name', 'text', 'event'],
+                                 'caution': 'For a received message, whether this is when it was '
+                                            'sent or when it arrived is not established here.'},
+                   'last_reaction_time': {'meaning': 'Latest reaction to the message '
+                                                     '(message_add_on)',
+                                          'event_name': 'WhatsApp reaction',
+                                          'app_name': 'WhatsApp',
+                                          'detail': ['chat_subject', 'reactions']}}
+timeline_skip = {'timestamp': 'an older name for this value (deleted-records reports use it); not '
+                              'a column of this report'}
 
 # "attachment_path" is a full archive ui_path for the thumbnail/full-view
 # feature (see app/artifact_media.py) — built from message_media.file_path
@@ -1244,6 +1258,19 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                  '(a message._id gap); the same for message_ftsv2_content and the live WAL. A '
                  'real negative for recovery there, not evidence nothing was deleted.',
   'timestamp_fields': {'timestamp': 'ms', 'received_timestamp': 'ms'},
+  'timeline_fields': {'timestamp': {'meaning': 'timestamp of a deleted or older message record '
+                                               '(Message)',
+                                    'event': 'status',
+                                    'app_name': 'WhatsApp',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'},
+                      'received_timestamp': {'meaning': 'received_timestamp of a deleted or older '
+                                                        'message record (Message)',
+                                             'event': 'status',
+                                             'app_name': 'WhatsApp',
+                                             'caution': 'A recovered record: see its Status and '
+                                                        'How Found. What the column records is as '
+                                                        'in the main report.'}},
   'core_fields': ['status',
                   'timestamp',
                   'message',
@@ -1463,6 +1490,12 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                  'call ids were handed out and 4 calls are live. CTF25: no call was ever '
                  'recorded (no sqlite_sequence entry for call_log).',
   'timestamp_fields': {'timestamp': 'ms'},
+  'timeline_fields': {'timestamp': {'meaning': 'timestamp of a deleted or older call_log record '
+                                               '(Call)',
+                                    'event': 'status',
+                                    'app_name': 'WhatsApp',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'}},
   'core_fields': ['status',
                   'timestamp',
                   'from_me',
@@ -1545,6 +1578,16 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                  'images: no deleted or changed location; 4 live on Josh Hickman, 0 on CTF25. '
                  'Every live location names a live message.',
   'timestamp_fields': {'live_location_final_timestamp': 'ms'},
+  'timeline_fields': {'live_location_final_timestamp': {'meaning': 'live_location_final_timestamp '
+                                                                   'of a deleted or older '
+                                                                   'message_location record '
+                                                                   '(Location)',
+                                                        'event': 'status',
+                                                        'app_name': 'WhatsApp',
+                                                        'caution': 'A recovered record: see its '
+                                                                   'Status and How Found. What the '
+                                                                   'column records is as in the '
+                                                                   'main report.'}},
   'core_fields': ['status',
                   'latitude',
                   'longitude',
@@ -1619,6 +1662,20 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                  'log); no deleted chat. sqlite_sequence says 68 and 19 chat ids were handed '
                  'out, the number live: none was deleted.',
   'timestamp_fields': {'created_timestamp': 'ms', 'sort_timestamp': 'ms'},
+  'timeline_fields': {'created_timestamp': {'meaning': 'created_timestamp of a deleted or older '
+                                                       'chat record (Chat)',
+                                            'event': 'status',
+                                            'app_name': 'WhatsApp',
+                                            'caution': 'A recovered record: see its Status and How '
+                                                       'Found. What the column records is as in '
+                                                       'the main report.'},
+                      'sort_timestamp': {'meaning': 'sort_timestamp of a deleted or older chat '
+                                                    'record (Chat)',
+                                         'event': 'status',
+                                         'app_name': 'WhatsApp',
+                                         'caution': 'A recovered record: see its Status and How '
+                                                    'Found. What the column records is as in the '
+                                                    'main report.'}},
   'core_fields': ['status',
                   'created_timestamp',
                   'subject',

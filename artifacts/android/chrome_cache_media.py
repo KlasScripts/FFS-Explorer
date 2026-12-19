@@ -65,6 +65,14 @@ media_fields = ["decoded_media_path"]
 # the cache entry file in the archive it came from (ASSUMPTIONS.md A-41).
 link_fields = ["raw_ui_path"]
 timestamp_fields = {"response_date_epoch": "s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'response_date_epoch': {'meaning': "Server's Date header on the cached response",
+                                           'event_name': 'Cached media response',
+                                           'app_name': 'Chrome',
+                                           'detail': ['url', 'content_type'],
+                                           'caution': "The server's clock when it answered, not "
+                                                      "this phone's; the page may have been loaded "
+                                                      'then or later from cache.'}}
 
 
 def run(paths):

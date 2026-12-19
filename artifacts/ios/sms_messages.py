@@ -61,6 +61,45 @@ timestamp_fields = {
     "date": "cocoa_ns", "date_edited": "cocoa_ns", "date_retracted": "cocoa_ns",
     "date_delivered": "cocoa_ns", "date_read": "cocoa_ns",
 }
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp': {'meaning': 'Message time (sms.db message.date)',
+                                 'event': 'direction',
+                                 'app': 'service',
+                                 'detail': ['conversation', 'sender', 'message'],
+                                 'caution': 'For a received message, whether this is when it was '
+                                            'sent or when it arrived is not established here.'},
+                   'delete_date': {'meaning': 'Message moved to Recently Deleted '
+                                              '(chat_recoverable_message_join.delete_date)',
+                                   'event_name': 'Message moved to Recently Deleted',
+                                   'app': 'service',
+                                   'detail': ['conversation', 'message']},
+                   'edited_at': {'meaning': 'Message edited (message.date_edited)',
+                                 'event_name': 'Message edited',
+                                 'app': 'service',
+                                 'detail': ['conversation', 'message']},
+                   'delivered_at': {'meaning': 'Sent message delivered (message.date_delivered)',
+                                    'event_name': 'Message delivered',
+                                    'app': 'service',
+                                    'detail': ['conversation', 'message']},
+                   'read_at': {'meaning': 'Message read (message.date_read)',
+                               'event_name': 'Message read',
+                               'app': 'service',
+                               'detail': ['conversation', 'message'],
+                               'caution': 'On a sent message this is when the other side read it '
+                                          '(read receipts on); on a received one when this phone '
+                                          'marked it read.'}}
+timeline_skip = {'retracted_at': 'an older name for this value (deleted-records reports use it); '
+                                 'not a column of this report',
+                 'date': 'an older name for this value (deleted-records reports use it); not a '
+                         'column of this report',
+                 'date_edited': 'an older name for this value (deleted-records reports use it); '
+                                'not a column of this report',
+                 'date_retracted': 'an older name for this value (deleted-records reports use it); '
+                                   'not a column of this report',
+                 'date_delivered': 'an older name for this value (deleted-records reports use it); '
+                                   'not a column of this report',
+                 'date_read': 'an older name for this value (deleted-records reports use it); not '
+                              'a column of this report'}
 
 # "attachment_path" is a full archive ui_path for the thumbnail/full-view
 # feature (see app/artifact_media.py). attachment.filename is stored as
@@ -367,6 +406,38 @@ deleted_tables = [{'script': 'sms_deleted',
                        'date_delivered': 'cocoa_ns',
                        'date_edited': 'cocoa_ns',
                        'date_retracted': 'cocoa_ns'},
+  'timeline_fields': {'date': {'meaning': 'date of a deleted or older message record (Message)',
+                               'event': 'status',
+                               'app_name': 'SMS & iMessage',
+                               'caution': 'A recovered record: see its Status and How Found. What '
+                                          'the column records is as in the main report.'},
+                      'date_read': {'meaning': 'date_read of a deleted or older message record '
+                                               '(Message)',
+                                    'event': 'status',
+                                    'app_name': 'SMS & iMessage',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'},
+                      'date_delivered': {'meaning': 'date_delivered of a deleted or older message '
+                                                    'record (Message)',
+                                         'event': 'status',
+                                         'app_name': 'SMS & iMessage',
+                                         'caution': 'A recovered record: see its Status and How '
+                                                    'Found. What the column records is as in the '
+                                                    'main report.'},
+                      'date_edited': {'meaning': 'date_edited of a deleted or older message record '
+                                                 '(Message)',
+                                      'event': 'status',
+                                      'app_name': 'SMS & iMessage',
+                                      'caution': 'A recovered record: see its Status and How '
+                                                 'Found. What the column records is as in the main '
+                                                 'report.'},
+                      'date_retracted': {'meaning': 'date_retracted of a deleted or older message '
+                                                    'record (Message)',
+                                         'event': 'status',
+                                         'app_name': 'SMS & iMessage',
+                                         'caution': 'A recovered record: see its Status and How '
+                                                    'Found. What the column records is as in the '
+                                                    'main report.'}},
   'core_fields': ['status',
                   'date',
                   'message',
@@ -489,6 +560,13 @@ deleted_tables = [{'script': 'sms_deleted',
                  'attachments (from the WAL), all Changed. sms.db has PRAGMA secure_delete = '
                  'FAST (carried over from SMS Messages).',
   'timestamp_fields': {'created_date': 'cocoa_s'},
+  'timeline_fields': {'created_date': {'meaning': 'created_date of a deleted or older attachment '
+                                                  'record (Attachment)',
+                                       'event': 'status',
+                                       'app_name': 'SMS & iMessage',
+                                       'caution': 'A recovered record: see its Status and How '
+                                                  'Found. What the column records is as in the '
+                                                  'main report.'}},
   'core_fields': ['status',
                   'created_date',
                   'filename',
@@ -566,6 +644,15 @@ deleted_tables = [{'script': 'sms_deleted',
                  'says chat ids up to 36 were handed out and 36 chats are live: none was '
                  'deleted on this phone.',
   'timestamp_fields': {'last_read_message_timestamp': 'cocoa_ns'},
+  'timeline_fields': {'last_read_message_timestamp': {'meaning': 'last_read_message_timestamp of a '
+                                                                 'deleted or older chat record '
+                                                                 '(Chat)',
+                                                      'event': 'status',
+                                                      'app_name': 'SMS & iMessage',
+                                                      'caution': 'A recovered record: see its '
+                                                                 'Status and How Found. What the '
+                                                                 'column records is as in the main '
+                                                                 'report.'}},
   'core_fields': ['status',
                   'chat_identifier',
                   'display_name',

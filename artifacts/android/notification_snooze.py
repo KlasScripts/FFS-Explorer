@@ -17,6 +17,9 @@ files = {
     "notification_policy": "notification_policy.xml",
 }
 timestamp_fields = {"reminder_time": "ms"}
+# What each time means on the Timeline (2026-12-19).
+timeline_skip = {'reminder_time': 'when a snoozed notification was due to come back (a set time, '
+                                  'possibly in the future)'}
 core_fields = ["reminder_time", "notification_key", "element"]
 # Record hex: the snoozed notification's own element in the file.
 record_source = [

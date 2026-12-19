@@ -51,6 +51,14 @@ optional_files = {
     "direct_db_shm": "Library/Application Support/DirectSQLiteDatabase/*.db-shm",
 }
 timestamp_fields = {"timestamp": "s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp': {'meaning': "Message time: Instagram's serverTimestamp for the "
+                                            'message',
+                                 'event': 'direction',
+                                 'app_name': 'Instagram',
+                                 'detail': ['message', 'thread_id'],
+                                 'caution': "The server's time for the message, not when this "
+                                            'phone showed or sent it.'}}
 hidden_fields = ["raw_row_id"]
 record_source = {
     "label": "Direct Message",
@@ -200,6 +208,12 @@ deleted_tables = [{'script': 'instagram_deleted_messages',
                  'message ids; 42 of those are live messages (rewrites, counted in the run '
                  'log), and 1 message is gone, found 3 times (one row, copies 3).',
   'timestamp_fields': {'timestamp': 's'},
+  'timeline_fields': {'timestamp': {'meaning': 'timestamp of a deleted or older messages record '
+                                               '(Message)',
+                                    'event': 'status',
+                                    'app_name': 'Instagram',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'}},
   'core_fields': ['status',
                   'timestamp',
                   'message',

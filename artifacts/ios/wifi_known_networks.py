@@ -164,6 +164,34 @@ timestamp_fields = {
     "last_discovered_at": "s",
     "password_modified_at": "s",
 }
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'added_at': {'meaning': 'Wi-Fi network added to the known networks (AddedAt)',
+                                'event_name': 'Wi-Fi network added',
+                                'app_name': 'Wi-Fi',
+                                'detail': ['ssid', 'add_reason']},
+                   'joined_by_user_at': {'meaning': 'Wi-Fi network last joined by the user '
+                                                    '(JoinedByUserAt)',
+                                         'event_name': 'Wi-Fi joined by the user',
+                                         'app_name': 'Wi-Fi',
+                                         'detail': ['ssid', 'bssid']},
+                   'joined_by_system_at': {'meaning': 'Wi-Fi network last joined automatically '
+                                                      '(JoinedBySystemAt)',
+                                           'event_name': 'Wi-Fi joined automatically',
+                                           'app_name': 'Wi-Fi',
+                                           'detail': ['ssid', 'bssid']},
+                   'last_discovered_at': {'meaning': 'Wi-Fi network last seen in a scan '
+                                                     '(LastDiscoveredAt)',
+                                          'event_name': 'Wi-Fi network seen',
+                                          'app_name': 'Wi-Fi',
+                                          'detail': ['ssid'],
+                                          'caution': 'Seen nearby, not joined.'},
+                   'password_modified_at': {'meaning': 'Wi-Fi password saved or changed '
+                                                       '(WiFiNetworkPasswordModificationDate)',
+                                            'event_name': 'Wi-Fi password saved',
+                                            'app_name': 'Wi-Fi',
+                                            'detail': ['ssid']}}
+timeline_skip = {'updated_at': "when the network's entry was last updated (a record stamp, not an "
+                               'event)'}
 byte_fields = ["network_usage_bytes"]
 core_fields = ["ssid", "bssid", "joined_by_user_at", "last_discovered_at",
                "hidden", "add_reason"]

@@ -53,6 +53,13 @@ record_source = {
 # dumps the table's own column names verbatim) — both can appear as
 # separate columns once recovered rows are unioned in.
 timestamp_fields = {"timestamp": "ms", "dateCreated": "ms"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp': {'meaning': 'Message time (Burner DbMessage.dateCreated)',
+                                 'event': 'direction',
+                                 'app_name': 'Burner',
+                                 'detail': ['conversation', 'sender', 'message', 'event']}}
+timeline_skip = {'dateCreated': 'an older name for this value (deleted-records reports use it); '
+                                'not a column of this report'}
 
 
 # Linked Report: the cached copy of a message's media (see run()).
@@ -193,6 +200,13 @@ deleted_tables = [{'script': 'burner_deleted_dbmessage',
                   'how_found',
                   'copies'],
   'timestamp_fields': {'dateCreated': 'ms'},
+  'timeline_fields': {'dateCreated': {'meaning': 'dateCreated of a deleted or older DbMessage '
+                                                 'record (Message (DbMessage))',
+                                      'event': 'status',
+                                      'app_name': 'Burner',
+                                      'caution': 'A recovered record: see its Status and How '
+                                                 'Found. What the column records is as in the main '
+                                                 'report.'}},
   'file_key': 'messages',
   'table': 'DbMessage',
   'label': 'Message (DbMessage)',
@@ -259,6 +273,14 @@ deleted_tables = [{'script': 'burner_deleted_dbmessage',
                   'how_found',
                   'copies'],
   'timestamp_fields': {'value.dateCreated': 'ms'},
+  'timeline_fields': {'value.dateCreated': {'meaning': 'value.dateCreated of a deleted or older '
+                                                       'MessageEntity record (Message '
+                                                       '(MessageEntity))',
+                                            'event': 'status',
+                                            'app_name': 'Burner',
+                                            'caution': 'A recovered record: see its Status and How '
+                                                       'Found. What the column records is as in '
+                                                       'the main report.'}},
   'file_key': 'main',
   'table': 'MessageEntity',
   'label': 'Message (MessageEntity)',

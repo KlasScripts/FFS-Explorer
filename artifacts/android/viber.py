@@ -31,6 +31,13 @@ optional_files = {
 # keys can appear as separate columns in the same report once recovered
 # rows are unioned in, so both need declaring.
 timestamp_fields = {"timestamp": "ms", "msg_date": "ms"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp': {'meaning': 'Message time (Viber messages.msg_date)',
+                                 'event': 'direction',
+                                 'app_name': 'Viber',
+                                 'detail': ['conversation', 'sender', 'message', 'event']}}
+timeline_skip = {'msg_date': 'an older name for this value (deleted-records reports use it); not a '
+                             'column of this report'}
 
 # Checked directly against the real schema before declaring this (PRAGMA
 # table_info), not assumed: messages._id and participants._id are both
@@ -269,6 +276,12 @@ deleted_tables = [{'script': 'viber_deleted',
                  'message on the extraction it was built against is not present as bytes '
                  'anywhere in the main database, WAL or SHM.',
   'timestamp_fields': {'msg_date': 'ms'},
+  'timeline_fields': {'msg_date': {'meaning': 'msg_date of a deleted or older messages record '
+                                              '(Message)',
+                                   'event': 'status',
+                                   'app_name': 'Viber',
+                                   'caution': 'A recovered record: see its Status and How Found. '
+                                              'What the column records is as in the main report.'}},
   'core_fields': ['status',
                   'msg_date',
                   'message',

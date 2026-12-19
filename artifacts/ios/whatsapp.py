@@ -102,6 +102,17 @@ link_fields = ["attachment_path", "thumbnail_link"]
 # nanosecond variant — that's message.date specifically, not a general
 # Core Data convention).
 timestamp_fields = {"timestamp": "cocoa_s", "ZMESSAGEDATE": "cocoa_s", "disappears_at": "cocoa_s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp': {'meaning': 'Message time (WhatsApp ZWAMESSAGE.ZMESSAGEDATE)',
+                                 'event': 'direction',
+                                 'app_name': 'WhatsApp',
+                                 'detail': ['conversation', 'sender', 'message', 'event'],
+                                 'caution': 'For a received message, whether this is when it was '
+                                            'sent or when it arrived is not established here.'}}
+timeline_skip = {'disappears_at': 'when a disappearing message was due to vanish (a set expiry, '
+                                  'not an event)',
+                 'ZMESSAGEDATE': 'an older name for this value (deleted-records reports use it); '
+                                 'not a column of this report'}
 
 # "attachment_path" holds an archive ui_path (never a filesystem path) to
 # the message's media file, painted as a thumbnail in the Report table and
@@ -411,6 +422,19 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                  'message, and a byte search of the file for its text found no trace. The '
                  'deletion itself shows as a one-row gap in ZWAMESSAGE.Z_PK (see that report).',
   'timestamp_fields': {'message_date': 'cocoa_s', 'sent_date': 'cocoa_s'},
+  'timeline_fields': {'message_date': {'meaning': 'ZMESSAGEDATE of a deleted or older ZWAMESSAGE '
+                                                  'record (Message)',
+                                       'event': 'status',
+                                       'app_name': 'WhatsApp',
+                                       'caution': 'A recovered record: see its Status and How '
+                                                  'Found. What the column records is as in the '
+                                                  'main report.'},
+                      'sent_date': {'meaning': 'ZSENTDATE of a deleted or older ZWAMESSAGE record '
+                                               '(Message)',
+                                    'event': 'status',
+                                    'app_name': 'WhatsApp',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'}},
   'core_fields': ['status',
                   'message_date',
                   'message',
@@ -499,6 +523,13 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                  'ChatStorage.sqlite has PRAGMA secure_delete = FAST (carried over from '
                  'WhatsApp Messages (iOS)).',
   'timestamp_fields': {'media_url_date': 'cocoa_s'},
+  'timeline_fields': {'media_url_date': {'meaning': 'ZMEDIAURLDATE of a deleted or older '
+                                                    'ZWAMEDIAITEM record (Media)',
+                                         'event': 'status',
+                                         'app_name': 'WhatsApp',
+                                         'caution': 'A recovered record: see its Status and How '
+                                                    'Found. What the column records is as in the '
+                                                    'main report.'}},
   'core_fields': ['status',
                   'media_path',
                   'title',
@@ -571,6 +602,21 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                  '(ChatStorage.sqlite zeroes freed bytes, see WhatsApp — Deleted & Changed '
                  'Messages (iOS)).',
   'timestamp_fields': {'ZLASTMESSAGEDATE': 'cocoa_s', 'ZLOCATIONSHARINGENDDATE': 'cocoa_s'},
+  'timeline_fields': {'ZLASTMESSAGEDATE': {'meaning': 'ZLASTMESSAGEDATE of a deleted or older '
+                                                      'ZWACHATSESSION record (Chat)',
+                                           'event': 'status',
+                                           'app_name': 'WhatsApp',
+                                           'caution': 'A recovered record: see its Status and How '
+                                                      'Found. What the column records is as in the '
+                                                      'main report.'},
+                      'ZLOCATIONSHARINGENDDATE': {'meaning': 'ZLOCATIONSHARINGENDDATE of a deleted '
+                                                             'or older ZWACHATSESSION record '
+                                                             '(Chat)',
+                                                  'event': 'status',
+                                                  'app_name': 'WhatsApp',
+                                                  'caution': 'A recovered record: see its Status '
+                                                             'and How Found. What the column '
+                                                             'records is as in the main report.'}},
   'core_fields': ['status',
                   'ZLASTMESSAGEDATE',
                   'ZPARTNERNAME',

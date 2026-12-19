@@ -24,6 +24,17 @@ optional_files = {
 # unrenamed either way, so it only needs one entry. All three are Unix
 # epoch SECONDS (not ms — confirmed by this table's own values).
 timestamp_fields = {"timestamp": "s", "created_at": "s", "deleted_at": "s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp': {'meaning': 'Message time (GroupMe created_at)',
+                                 'event': 'direction',
+                                 'app_name': 'GroupMe',
+                                 'detail': ['conversation', 'sender', 'message', 'event']},
+                   'deleted_at': {'meaning': 'Message deleted in GroupMe (deleted_at)',
+                                  'event_name': 'GroupMe message deleted',
+                                  'app_name': 'GroupMe',
+                                  'detail': ['conversation', 'deletion_actor']}}
+timeline_skip = {'created_at': 'an older name for this value (deleted-records reports use it); not '
+                               'a column of this report'}
 
 # Checked directly against the real schema before declaring this (PRAGMA
 # table_info), not assumed: messages._id, chats._id, and groups._id are
@@ -244,6 +255,20 @@ deleted_tables = [{'script': 'groupme_deleted',
                  'earlier (carried over from the GroupMe report): no WAL for this database, '
                  'and its live pages held nothing recoverable.',
   'timestamp_fields': {'created_at': 's', 'deleted_at': 's'},
+  'timeline_fields': {'created_at': {'meaning': 'created_at of a deleted or older messages record '
+                                                '(Message)',
+                                     'event': 'status',
+                                     'app_name': 'GroupMe',
+                                     'caution': 'A recovered record: see its Status and How Found. '
+                                                'What the column records is as in the main '
+                                                'report.'},
+                      'deleted_at': {'meaning': 'deleted_at of a deleted or older messages record '
+                                                '(Message)',
+                                     'event': 'status',
+                                     'app_name': 'GroupMe',
+                                     'caution': 'A recovered record: see its Status and How Found. '
+                                                'What the column records is as in the main '
+                                                'report.'}},
   'core_fields': ['status',
                   'created_at',
                   'name',

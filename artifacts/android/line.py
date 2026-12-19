@@ -28,6 +28,13 @@ optional_files = {
 # row instead (carving dumps the table's own column names verbatim). Both
 # are Unix epoch milliseconds.
 timestamp_fields = {"timestamp": "ms", "created_time": "ms"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp': {'meaning': 'Message time (LINE chat_history.created_time)',
+                                 'event': 'direction',
+                                 'app_name': 'LINE',
+                                 'detail': ['conversation', 'sender', 'message', 'event']}}
+timeline_skip = {'created_time': 'an older name for this value (deleted-records reports use it); '
+                                 'not a column of this report'}
 
 # Checked directly against the real schema before declaring this (PRAGMA
 # table_info), not assumed: chat_history.id IS a genuine
@@ -236,6 +243,20 @@ deleted_tables = [{'script': 'line_deleted',
                  'the one deleted message there survived only in the full-text-search index '
                  '(see LINE — Recovered (full-text search index)).',
   'timestamp_fields': {'created_time': 'ms', 'delivered_time': 'ms'},
+  'timeline_fields': {'created_time': {'meaning': 'created_time of a deleted or older chat_history '
+                                                  'record (Message)',
+                                       'event': 'status',
+                                       'app_name': 'LINE',
+                                       'caution': 'A recovered record: see its Status and How '
+                                                  'Found. What the column records is as in the '
+                                                  'main report.'},
+                      'delivered_time': {'meaning': 'delivered_time of a deleted or older '
+                                                    'chat_history record (Message)',
+                                         'event': 'status',
+                                         'app_name': 'LINE',
+                                         'caution': 'A recovered record: see its Status and How '
+                                                    'Found. What the column records is as in the '
+                                                    'main report.'}},
   'core_fields': ['status',
                   'created_time',
                   'message',

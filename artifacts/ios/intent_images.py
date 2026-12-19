@@ -33,6 +33,15 @@ core_fields = [
 link_fields = ["image_path"]
 media_fields = ["image_path"]
 timestamp_fields = {"interaction_start": "cocoa_s", "interaction_end": "cocoa_s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'interaction_start': {'meaning': 'Start of the iOS interaction that referenced '
+                                                    'the image (interactionC.db '
+                                                    'ZINTERACTIONS.ZSTARTDATE)',
+                                         'event': 'interaction_direction',
+                                         'app': 'bundle_id',
+                                         'detail': ['contact_display_name', 'image_path']}}
+timeline_skip = {'interaction_end': 'the end of the same interaction (interaction_start is on the '
+                                    'Timeline)'}
 record_source = [
     {"label": "CoreDuet reference", "file_key": "interactions_db",
      "table_field": "source_table", "rowid_fields": ["source_row_id"]},

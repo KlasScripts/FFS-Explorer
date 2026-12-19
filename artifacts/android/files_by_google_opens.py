@@ -126,6 +126,14 @@ deleted_tables = [{'script': 'opened_files_deleted',
                  '\n'
                  'Checked 2026-11-28 on the Josh Hickman Android 14 and CTF25 Android 15 images: no deleted open record (4 and 43 live).',
   'timestamp_fields': {'file_open_time_stamp_ms': 'ms'},
+  'timeline_fields': {'file_open_time_stamp_ms': {'meaning': 'file_open_time_stamp_ms of a deleted '
+                                                             'or older file_open_info_table record '
+                                                             '(File open)',
+                                                  'event': 'status',
+                                                  'app_name': 'Opened Files',
+                                                  'caution': 'A recovered record: see its Status '
+                                                             'and How Found. What the column '
+                                                             'records is as in the main report.'}},
   'core_fields': ['status',
                   'file_open_time_stamp_ms',
                   'file_id',

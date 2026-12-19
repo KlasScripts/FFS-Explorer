@@ -33,6 +33,12 @@ optional_files = {
     "clipboard_db_shm": "databases/gboard_clipboard.db-shm",
 }
 timestamp_fields = {"timestamp": "ms"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'timestamp': {'meaning': "Text or image copied to Gboard's clipboard "
+                                            '(clips.timestamp)',
+                                 'event_name': 'Copied to clipboard',
+                                 'app_name': 'Gboard',
+                                 'detail': ['text', 'uri']}}
 media_fields = ["image_path"]
 core_fields = ["timestamp", "text", "uri", "image_path"]
 record_source = [
@@ -130,6 +136,12 @@ deleted_tables = [{'script': 'gboard_clipboard_deleted',
                  'Checked 2026-11-28 on the Josh Hickman Android 14 and CTF25 Android 15 images: no deleted or changed clip (4 live on Josh Hickman and '
                  'CTF25).',
   'timestamp_fields': {'timestamp': 'ms'},
+  'timeline_fields': {'timestamp': {'meaning': 'timestamp of a deleted or older clips record '
+                                               '(Clip)',
+                                    'event': 'status',
+                                    'app_name': 'Gboard Clipboard',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'}},
   'core_fields': ['status',
                   'timestamp',
                   'text',

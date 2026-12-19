@@ -21,6 +21,9 @@ app_path = "mobile/Library/Biome"
 files = {}
 core_fields = ["start_time", "bundle_id", "action", "record_time", "record_state", "source_path"]
 timestamp_fields = {"start_time": "cocoa_s", "record_time": "s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_skip = {'record_time': 'when Biome wrote the record, not the app event (start_time is on '
+                                'the Timeline)'}
 timeline_fields = {
     "start_time": {
         "meaning": "Biome recorded a change in app focus",

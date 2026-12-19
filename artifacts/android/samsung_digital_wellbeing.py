@@ -150,6 +150,12 @@ deleted_tables = [{'script': 'samsung_digital_wellbeing_deleted',
                  'handed out and 2,307 events are live; none of the removed ones was '
                  'recovered.',
   'timestamp_fields': {'timeStamp': 'ms'},
+  'timeline_fields': {'timeStamp': {'meaning': 'timeStamp of a deleted or older usageEvents record '
+                                               '(Event)',
+                                    'event': 'status',
+                                    'app_name': 'Digital Wellbeing (Samsung)',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'}},
   'core_fields': ['status',
                   'timeStamp',
                   'event_type',

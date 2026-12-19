@@ -104,6 +104,13 @@ link_fields = ["raw_ui_path"]
 # thumbnail shows what the page really looks like, not a filename box.
 webpage_thumbnail_fields = ["reconstructed_mhtml_path"]
 timestamp_fields = {"response_date_epoch": "s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'response_date_epoch': {'meaning': "Server's Date header on the cached page",
+                                           'event_name': 'Cached page response',
+                                           'app_name': 'Chrome',
+                                           'detail': ['url'],
+                                           'caution': "The server's clock when it answered, not "
+                                                      "this phone's."}}
 hidden_fields = ["child_asset_urls", "replay_index"]
 # Right-click "Open replay (scripts on)": app/cache_replay.py
 replay_fields = {"url": "url", "index": "replay_index", "time": "response_date_epoch"}

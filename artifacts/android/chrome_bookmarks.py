@@ -35,6 +35,16 @@ timestamp_fields = {
     "date_modified": "webkit_us",
     "date_last_used": "webkit_us",
 }
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'date_added': {'meaning': 'Bookmark added (Bookmarks date_added)',
+                                  'event_name': 'Chrome bookmark added',
+                                  'app_name': 'Chrome',
+                                  'detail': ['name', 'url']},
+                   'date_last_used': {'meaning': 'Bookmark last opened (Bookmarks date_last_used)',
+                                      'event_name': 'Chrome bookmark opened',
+                                      'app_name': 'Chrome',
+                                      'detail': ['name', 'url']}}
+timeline_skip = {'date_modified': "when a bookmark folder's contents last changed (a record stamp)"}
 # What was bookmarked, its link, and when are the essentials; folder/
 # date_modified/date_last_used are useful detail, not needed for a first
 # pass.

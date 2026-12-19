@@ -28,6 +28,17 @@ optional_files = {
 # sync with received_timestamp by a DB trigger) as it appears on a carved
 # parts row. All three are Unix epoch milliseconds.
 timestamp_fields = {"date": "ms", "received_timestamp": "ms", "timestamp": "ms"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'date': {'meaning': 'Message time (Google Messages messages.received_timestamp)',
+                            'event': 'direction',
+                            'app_name': 'Google Messages',
+                            'detail': ['conversation', 'sender', 'body'],
+                            'caution': 'The report uses received_timestamp for every message; for '
+                                       'a sent message what it marks is not established here.'}}
+timeline_skip = {'received_timestamp': 'an older name for this value (deleted-records reports use '
+                                       'it); not a column of this report',
+                 'timestamp': 'an older name for this value (deleted-records reports use it); not '
+                              'a column of this report'}
 
 # "attachment_path" is a full archive ui_path for the thumbnail/full-view
 # feature (see app/artifact_media.py). parts.uri is a content:// reference
@@ -289,6 +300,20 @@ deleted_tables = [{'script': 'google_messages_deleted',
                  'known to have a deleted conversation. A real negative for recovery, not '
                  'evidence nothing was deleted.',
   'timestamp_fields': {'sent_timestamp': 'ms', 'received_timestamp': 'ms'},
+  'timeline_fields': {'sent_timestamp': {'meaning': 'sent_timestamp of a deleted or older messages '
+                                                    'record (Message)',
+                                         'event': 'status',
+                                         'app_name': 'Google Messages',
+                                         'caution': 'A recovered record: see its Status and How '
+                                                    'Found. What the column records is as in the '
+                                                    'main report.'},
+                      'received_timestamp': {'meaning': 'received_timestamp of a deleted or older '
+                                                        'messages record (Message)',
+                                             'event': 'status',
+                                             'app_name': 'Google Messages',
+                                             'caution': 'A recovered record: see its Status and '
+                                                        'How Found. What the column records is as '
+                                                        'in the main report.'}},
   'core_fields': ['status',
                   'received_timestamp',
                   'sent_timestamp',
@@ -376,6 +401,12 @@ deleted_tables = [{'script': 'google_messages_deleted',
                  'has PRAGMA secure_delete = FAST (carried over from the Google Messages '
                  'report).',
   'timestamp_fields': {'timestamp': 'ms'},
+  'timeline_fields': {'timestamp': {'meaning': 'timestamp of a deleted or older parts record (Part '
+                                               '(text or attachment))',
+                                    'event': 'status',
+                                    'app_name': 'Google Messages',
+                                    'caution': 'A recovered record: see its Status and How Found. '
+                                               'What the column records is as in the main report.'}},
   'core_fields': ['status',
                   'timestamp',
                   'message',
@@ -531,6 +562,28 @@ deleted_tables = [{'script': 'google_messages_deleted',
   'timestamp_fields': {'sort_timestamp': 'ms',
                        'last_read_timestamp': 'ms',
                        'delete_timestamp': 'ms'},
+  'timeline_fields': {'sort_timestamp': {'meaning': 'sort_timestamp of a deleted or older '
+                                                    'conversations record (Conversation)',
+                                         'event': 'status',
+                                         'app_name': 'Google Messages',
+                                         'caution': 'A recovered record: see its Status and How '
+                                                    'Found. What the column records is as in the '
+                                                    'main report.'},
+                      'last_read_timestamp': {'meaning': 'last_read_timestamp of a deleted or '
+                                                         'older conversations record '
+                                                         '(Conversation)',
+                                              'event': 'status',
+                                              'app_name': 'Google Messages',
+                                              'caution': 'A recovered record: see its Status and '
+                                                         'How Found. What the column records is as '
+                                                         'in the main report.'},
+                      'delete_timestamp': {'meaning': 'delete_timestamp of a deleted or older '
+                                                      'conversations record (Conversation)',
+                                           'event': 'status',
+                                           'app_name': 'Google Messages',
+                                           'caution': 'A recovered record: see its Status and How '
+                                                      'Found. What the column records is as in the '
+                                                      'main report.'}},
   'core_fields': ['status',
                   'sort_timestamp',
                   'name',

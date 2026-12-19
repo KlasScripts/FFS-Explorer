@@ -79,6 +79,17 @@ optional_files = {
 }
 
 timestamp_fields = {"date_created": "s", "date_last_used": "s"}
+# What each time means on the Timeline (2026-12-19).
+timeline_fields = {'date_created': {'meaning': 'Autofill entry first saved (Web Data '
+                                               'autofill.date_created)',
+                                    'event_name': 'Autofill value saved',
+                                    'app_name': 'Chrome',
+                                    'detail': ['field_name', 'value']},
+                   'date_last_used': {'meaning': 'Autofill entry last used '
+                                                 '(autofill.date_last_used)',
+                                      'event_name': 'Autofill value used',
+                                      'app_name': 'Chrome',
+                                      'detail': ['field_name', 'value']}}
 # What field name, what value, when it was last used, and (unverified)
 # what site it likely belongs to are the essentials; count/source/
 # date_created are useful detail, not needed for a first pass.
@@ -205,6 +216,20 @@ deleted_tables = [{'script': 'chrome_autofill_deleted',
                  'Checked 2026-11-28 on the Josh Hickman and CTF26 Android 14 and CTF25 '
                  'Android 15 images: no deleted autofill record (4, 6 and 1 live).',
   'timestamp_fields': {'date_created': 's', 'date_last_used': 's'},
+  'timeline_fields': {'date_created': {'meaning': 'date_created of a deleted or older autofill '
+                                                  'record (Autofill entry)',
+                                       'event': 'status',
+                                       'app_name': 'Chrome Autofill',
+                                       'caution': 'A recovered record: see its Status and How '
+                                                  'Found. What the column records is as in the '
+                                                  'main report.'},
+                      'date_last_used': {'meaning': 'date_last_used of a deleted or older autofill '
+                                                    'record (Autofill entry)',
+                                         'event': 'status',
+                                         'app_name': 'Chrome Autofill',
+                                         'caution': 'A recovered record: see its Status and How '
+                                                    'Found. What the column records is as in the '
+                                                    'main report.'}},
   'core_fields': ['status',
                   'field_name',
                   'value',

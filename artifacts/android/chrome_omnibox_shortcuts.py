@@ -32,31 +32,11 @@ timeline_fields = {'last_access_time': {'meaning': 'Address-bar suggestion last 
                                         'detail': ['text', 'url']}}
 core_fields = ["text", "url", "last_access_time", "number_of_hits"]
 
-record_source = {
-    "label": "Omnibox Shortcut",
-    "file_key": "shortcuts_db",
-    "table": "omni_box_shortcuts",
-    "rowid_fields": ["raw_rowid"],
-}
-
-
-def run(paths):
-    import chrome_shared
-
-    rows = chrome_shared.query_rows(paths["shortcuts_db"], """
-        SELECT rowid AS rid, id, text, fill_into_edit, url, contents,
-               description, keyword, last_access_time, number_of_hits
-        FROM omni_box_shortcuts
-    """)
-    return [{
-        "text": r["text"],
-        "fill_into_edit": r["fill_into_edit"],
-        "url": r["url"],
-        "contents": r["contents"],
-        "description": r["description"],
-        "keyword": r["keyword"],
-        "last_access_time": r["last_access_time"],
-        "number_of_hits": r["number_of_hits"],
-        "raw_rowid": r["rid"],
-        "id": r["id"],
-    } for r in rows]
+# The SQLite recipe (sql_recipe): the shared code runs this query.
+sql_file = "shortcuts_db"
+sql_table = "omni_box_shortcuts"
+sql_query = """
+    SELECT text, fill_into_edit, url, contents, description, keyword,
+           last_access_time, number_of_hits, rowid AS raw_rowid, id
+    FROM omni_box_shortcuts
+"""

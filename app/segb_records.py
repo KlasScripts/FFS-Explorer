@@ -99,7 +99,8 @@ def biome_capture_rows(rows_by_entry, adapter):
 #   biome_columns   {column: schema field path, e.g. "2", "4.4", or "7[key].2.3"
 #                   (field 7's entry whose field 1 is key: _DKEvent metadata)}
 #   biome_labels    {column: (source column, {value: label})}: a readable
-#                   column made from another; a value with no label is shown as stored
+#                   column made from another ('*': text for any other value,
+#                   '{}' the value; else shown as stored), as sql_recipe
 #   biome_where     {column: value}: only rows whose column has that value
 #   biome_records   record states read: ("Written",) by default
 #   biome_segments  ("local",) by default; "tombstone" adds deleted segments
@@ -224,9 +225,8 @@ def biome_report_rows(paths, decl):
             row = {col: _field(fields, path) for col, path in columns.items()}
             if any(row.get(col) != value for col, value in where.items()):
                 continue
-            for col, (source, names) in labels.items():
-                value = row.get(source)
-                row[col] = names.get(value, None if value is None else str(value))
+            from sql_recipe import apply_labels
+            apply_labels(row, labels)
             if len(streams) > 1:
                 row["stream"] = stream
             row.update({

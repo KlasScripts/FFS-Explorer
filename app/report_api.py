@@ -56,6 +56,11 @@ DECLARATIONS = {
     'biome_records': "Record states read (default Written).",
     'biome_segments': "Segments read: 'local' (default) and/or 'tombstone'.",
     'biome_typedef': "A typedef to decode with instead of the built-in schema.",
+    # the SQLite recipe (sql_recipe.sql_report_rows: no run() needed)
+    'sql_file': "The files key of the database the query runs on.",
+    'sql_query': "The SELECT (its columns are the report's), or a list tried in order for older schemas.",
+    'sql_table': "The main table, for Record hex (the query selects rowid AS raw_rowid).",
+    'sql_labels': "{column: (source column, {value: label, '*': other-value text})} a readable column.",
     # messaging
     'chat_groups': "How rows group into chats (see CHAT_GROUPS_KEYS).",
     # deleted and changed records

@@ -4579,7 +4579,7 @@ class ArtifactViewerMixin:
         # visible-column space this establishes.
         hidden_fields = set(getattr(mod, 'hidden_fields', ())) if mod else set()
         # where each row's bytes are: plumbing for Record hex, never a column
-        hidden_fields |= {'raw_offset', 'raw_length'}
+        hidden_fields |= {'raw_offset', 'raw_length', 'raw_rowid'}
         self._art_table_model.set_hidden_columns(hidden_fields)
         self._art_table_model.set_header_labels(getattr(mod, 'column_labels', {}) or {})
 

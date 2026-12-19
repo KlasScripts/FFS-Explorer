@@ -61,7 +61,7 @@ declarations. The same declarations work for every kind of source:
 
 | Source | `run()` reads rows with (shared, in `app/`) | Record hex (`record_source`) | Example |
 | --- | --- | --- | --- |
-| SQLite | `open_db_readonly` + SQL | `file_key`, `table`, `rowid_fields` | [Safari History](artifacts/ios/safari_history.py) |
+| SQLite | **declarations only**: `sql_file`, `sql_query` (the SELECT, word for word; a list for older schemas, tried in order), `sql_table`, optional `sql_labels`; no `run()` | nothing: `sql_table` plus `rowid AS raw_rowid` in the query | [Chrome Cookies](artifacts/android/chrome_cookies.py), no code |
 | Biome / SEGB | **declarations only**: `biome_stream`, `biome_columns` (schema field paths, `7[key].2.3` for a `_DKEvent` metadata entry), optional `biome_labels`, `biome_where`, `biome_records`, `biome_segments`; no `run()` | nothing: every row carries `source_path`, `raw_offset`, `raw_length` | [App Focus](artifacts/ios/biome_app_focus.py), no code |
 | Plist | `plistlib` / `decode_plist_blob` | `ui_path_field` + `plist_key_field` (no offsets stored) | [Wi-Fi Known Networks](artifacts/ios/wifi_known_networks.py) |
 | XML / ABX | `xml_spans.parse_with_spans` | `ui_path_field` + `xml_spans.span_fields` | [Notification snooze](artifacts/android/notification_snooze.py) |
@@ -77,6 +77,15 @@ recipe gives (CarPlay maps several sources into one table, Safari Page
 Activity matches its rows to History.db) calls `biome_report_rows(paths,
 globals())` and works on the rows it returns; it never decodes Biome itself
 (`tests/test_biome_recipe.py`).
+
+**SQLite: the query is the declaration.** Rename in SQL (`AS`), turn NULL
+into a default in SQL (`COALESCE`), and declare readable values in
+`sql_labels` (`'*'` for any other value). A column named with a leading `_`
+is a working value (a label's source) and is left out of the rows. Where a
+deleted-records table shows the same database column as the query, it uses
+the query's name and time unit (`tests/test_sql_recipe.py` checks it). A
+report doing more than the query (matching, filtering by content) calls
+`sql_report_rows(paths, globals())` in a short `run()`.
 
 For every source, the rest is the same declarations: `timestamp_fields`
 plus `timeline_fields` / `timeline_skip` for the Timeline, `link_fields` /

@@ -59,51 +59,9 @@ timeline_skip = {'expires_utc': 'when the cookie expires (set by the site, not a
                  'last_update_utc': 'when the cookie record was last updated (a record stamp)'}
 core_fields = ["host_key", "name", "value", "creation_utc", "last_access_utc"]
 
-record_source = {
-    "label": "Cookie",
-    "file_key": "cookies_db",
-    "table": "cookies",
-    "rowid_fields": ["raw_rowid"],
-}
 
 _SAMESITE_LABELS = {-1: "UNSPECIFIED", 0: "NO_RESTRICTION", 1: "LAX", 2: "STRICT"}
 _SOURCE_SCHEME_LABELS = {0: "UNSET", 1: "NONSECURE", 2: "SECURE"}
-
-
-def run(paths):
-    import chrome_shared
-
-    rows = chrome_shared.query_rows(paths["cookies_db"], """
-        SELECT rowid AS rid, host_key, top_frame_site_key, name, value,
-               length(encrypted_value) AS enc_len, path, is_secure,
-               is_httponly, is_persistent, samesite, source_scheme,
-               source_port, creation_utc, last_access_utc, expires_utc,
-               has_expires, last_update_utc
-        FROM cookies
-    """)
-    out = []
-    for r in rows:
-        out.append({
-            "host_key": r["host_key"],
-            "top_frame_site_key": r["top_frame_site_key"] or "",
-            "name": r["name"],
-            "value": r["value"] or "",
-            "encrypted_value_bytes": r["enc_len"] or 0,
-            "path": r["path"],
-            "is_secure": bool(r["is_secure"]),
-            "is_httponly": bool(r["is_httponly"]),
-            "is_persistent": bool(r["is_persistent"]),
-            "has_expires": bool(r["has_expires"]),
-            "samesite_label": _SAMESITE_LABELS.get(r["samesite"], f"[unknown: {r['samesite']}]"),
-            "source_scheme_label": _SOURCE_SCHEME_LABELS.get(r["source_scheme"], f"[unknown: {r['source_scheme']}]"),
-            "source_port": r["source_port"],
-            "creation_utc": r["creation_utc"],
-            "last_access_utc": r["last_access_utc"],
-            "expires_utc": r["expires_utc"],
-            "last_update_utc": r["last_update_utc"],
-            "raw_rowid": r["rid"],
-        })
-    return out
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
@@ -233,3 +191,24 @@ deleted_tables = [{'script': 'chrome_cookies_deleted',
                      'expires_utc',
                      'is_persistent'],
   'links': []}]
+
+# The SQLite recipe (sql_recipe): the shared code runs this query.
+sql_file = "cookies_db"
+sql_table = "cookies"
+sql_query = """
+    SELECT host_key, COALESCE(top_frame_site_key, '') AS top_frame_site_key, name,
+           COALESCE(value, '') AS value,
+           COALESCE(length(encrypted_value), 0) AS encrypted_value_bytes,
+           path, is_secure, is_httponly, is_persistent, has_expires,
+           samesite AS _samesite, source_scheme AS _source_scheme, source_port,
+           creation_utc, last_access_utc, expires_utc, last_update_utc,
+           rowid AS raw_rowid
+    FROM cookies
+"""
+_YES_NO = {0: False, 1: True}
+sql_labels = {
+    "is_secure": ("is_secure", _YES_NO), "is_httponly": ("is_httponly", _YES_NO),
+    "is_persistent": ("is_persistent", _YES_NO), "has_expires": ("has_expires", _YES_NO),
+    "samesite_label": ("_samesite", {**_SAMESITE_LABELS, "*": "[unknown: {}]"}),
+    "source_scheme_label": ("_source_scheme", {**_SOURCE_SCHEME_LABELS, "*": "[unknown: {}]"}),
+}

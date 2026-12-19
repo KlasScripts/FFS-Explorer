@@ -89,10 +89,11 @@
     },
     "android:chrome_cookies": {
       "changelog": {
-        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "7": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the three Android test images. Record hex from sql_table."
       },
-      "hash": "681720b2a13098e2",
-      "version": 6
+      "hash": "15ca65a2010c3ac0",
+      "version": 7
     },
     "android:chrome_cookies_deleted": {
       "changelog": {
@@ -197,10 +198,11 @@
     },
     "android:chrome_omnibox_shortcuts": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the three Android test images. Record hex from sql_table."
       },
-      "hash": "43b9c04f76bf0ba0",
-      "version": 3
+      "hash": "1b3be1e78755508f",
+      "version": 4
     },
     "android:chrome_overview": {
       "changelog": {},
@@ -250,9 +252,11 @@
       "version": 3
     },
     "android:chrome_top_sites": {
-      "changelog": {},
-      "hash": "1fdb49b9c622c400",
-      "version": 2
+      "changelog": {
+        "3": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the three Android test images. Record hex from sql_table."
+      },
+      "hash": "ffa5849663c2b9d0",
+      "version": 3
     },
     "android:chrome_web_history": {
       "changelog": {

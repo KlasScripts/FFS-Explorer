@@ -24,24 +24,10 @@ optional_files = {
 
 core_fields = ["url_rank", "title", "url"]
 
-record_source = {
-    "label": "Top Sites Entry",
-    "file_key": "top_sites_db",
-    "table": "top_sites",
-    "rowid_fields": ["raw_rowid"],
-}
-
-
-def run(paths):
-    import chrome_shared
-
-    rows = chrome_shared.query_rows(paths["top_sites_db"], """
-        SELECT rowid AS rid, url, url_rank, title FROM top_sites
-        ORDER BY url_rank
-    """)
-    return [{
-        "url_rank": r["url_rank"],
-        "title": r["title"],
-        "url": r["url"],
-        "raw_rowid": r["rid"],
-    } for r in rows]
+# The SQLite recipe (sql_recipe): the shared code runs this query.
+sql_file = "top_sites_db"
+sql_table = "top_sites"
+sql_query = """
+    SELECT url_rank, title, url, rowid AS raw_rowid FROM top_sites
+    ORDER BY url_rank
+"""

@@ -95,3 +95,54 @@ def test_chrome_autofill_synced_rows_point_at_their_own_file(tmp_path):
     take = m.run({'web_data': _db(tmp_path / 'w2', sql.format('a@x')),
                   'account_web_data': _db(tmp_path / 's2', 'CREATE TABLE other (x);')})
     assert [r['value'] for r in take] == ['a@x']              # no autofill table: Web Data still read
+
+
+def test_google_digital_wellbeing_older_events_schema(tmp_path):
+    db = _db(tmp_path / 'g', """
+        CREATE TABLE packages (_id INTEGER PRIMARY KEY, package_name TEXT);
+        CREATE TABLE events (_id INTEGER PRIMARY KEY, timestamp INTEGER, type INTEGER, package_id INTEGER);
+        INSERT INTO packages VALUES (1, 'com.a');
+        INSERT INTO events VALUES (5, 300, 999, 1);
+        CREATE TABLE components (_id INTEGER PRIMARY KEY, component_name TEXT, package_id INTEGER);
+        CREATE TABLE component_events (_id INTEGER PRIMARY KEY, timestamp INTEGER, type INTEGER, component_id INTEGER);
+        INSERT INTO components VALUES (2, 'com.a/.Main', 1);
+        INSERT INTO component_events VALUES (6, 100, 999, 2);""")
+    rows = _report('google_digital_wellbeing').run({'app_usage': db})
+    assert rows == [
+        {'event_time': 100, 'package': 'com.a', 'event_type': '999', 'event_code': 999,
+         'component': 'com.a/.Main', 'instance_id': None, 'task_root_package': '',
+         'source_table': 'component_events', 'raw_event_id': 6},
+        {'event_time': 300, 'package': 'com.a', 'event_type': '999', 'event_code': 999,
+         'component': '', 'instance_id': None, 'task_root_package': '',
+         'source_table': 'events', 'raw_event_id': 5}]
+
+
+def test_safari_favicons_without_icon_info(tmp_path):
+    import importlib
+    db = _db(tmp_path / 'f', """
+        CREATE TABLE page_url (url TEXT, uuid TEXT);
+        INSERT INTO page_url VALUES ('https://www.google.com/search?q=cats', 'U1');
+        INSERT INTO page_url VALUES ('https://x/', 'U1');""")
+    mod = dict(load_artifacts('ios')[0])['safari_favicons']
+    rows = mod.run({'favicons': db})
+    assert [(r['page_url'], r['icon_url'], r['pages_sharing_icon'], r['page_rowid'], r['source'])
+            for r in rows] == [('https://www.google.com/search?q=cats', None, 2, 1, 'page_url'),
+                               ('https://x/', None, 2, 2, 'page_url')]
+    assert rows[0]['search_term'] == 'cats'
+
+
+def test_chrome_search_keyword_and_pattern(tmp_path):
+    db = _db(tmp_path / 'h', """
+        CREATE TABLE urls (id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, last_visit_time INTEGER);
+        CREATE TABLE keyword_search_terms (keyword_id INTEGER, url_id INTEGER, term TEXT, normalized_term TEXT);
+        INSERT INTO urls VALUES (1, 'https://g/search?q=red+fox&x=1', 'r', 1, 10);
+        INSERT INTO urls VALUES (2, 'https://g/other', 'o', 1, 11);
+        INSERT INTO urls VALUES (3, 'https://g/search?q=a%20b', 'p', 2, 12);
+        INSERT INTO urls VALUES (4, 'https://g/nothing', 'n', 1, 13);
+        INSERT INTO keyword_search_terms VALUES (7, 1, 'red fox', 'red fox');
+        INSERT INTO keyword_search_terms VALUES (7, 2, 'older', 'older');
+        INSERT INTO keyword_search_terms VALUES (7, 2, 'typed', 'typed');""")
+    rows = sorted(_report('chrome_search').run({'history': db}), key=lambda r: r['raw_url_id'])
+    assert [(r['raw_url_id'], r['search_term'], r['confirmed_by'], r['keyword_id']) for r in rows] == [
+        (1, 'red fox', 'Keyword + URL pattern', 7), (2, 'typed', 'Keyword bookkeeping', 7),
+        (3, 'a b', 'URL pattern', None)]

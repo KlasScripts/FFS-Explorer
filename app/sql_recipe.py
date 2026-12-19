@@ -154,7 +154,8 @@ def _split_top(text: str, sep: str = ',') -> list:
 def select_columns(query: str) -> dict:
     """{(table, column): report name} for the plain columns a query selects
     (a column, or COALESCE(column, constant)), table aliases resolved; a
-    computed value is not listed (it is not that column's value). For the
+    computed value is not listed (it is not that column's value); a table
+    joined twice (a row and its parent) keeps its first use. For the
     check that a deleted-records report names the same database column the
     way its main report does. Simple SELECTs only: {} when not parsed."""
     import re
@@ -180,5 +181,5 @@ def select_columns(query: str) -> dict:
         col = cm.group(2)
         name = name or col
         if not name.startswith('_'):
-            out[(tbl, col)] = name
+            out.setdefault((tbl, col), name)    # a table joined twice: its first use is the primary
     return out

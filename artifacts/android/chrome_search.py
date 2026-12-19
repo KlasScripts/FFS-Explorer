@@ -62,66 +62,6 @@ record_source = {
 }
 
 
-def run(paths):
-    import urllib.parse
-
-    from artifact_runner import open_db_readonly
-
-    conn = open_db_readonly(paths["history"])
-
-    keyword_rows = conn.execute("""
-        SELECT keyword_search_terms.rowid AS rid, keyword_id, term, url_id, last_visit_time
-        FROM keyword_search_terms
-        JOIN urls ON keyword_search_terms.url_id = urls.id
-    """).fetchall()
-    keyword_by_url_id = {r["url_id"]: r for r in keyword_rows}
-
-    pattern_rows = conn.execute("""
-        SELECT id, url, title, visit_count, last_visit_time
-        FROM urls
-        WHERE url LIKE '%search?q=%'
-    """).fetchall()
-    pattern_by_url_id = {r["id"]: r for r in pattern_rows}
-
-    urls_by_id = {r["id"]: (r["url"], r["title"], r["visit_count"], r["last_visit_time"])
-                 for r in conn.execute("SELECT id, url, title, visit_count, last_visit_time FROM urls")}
-    conn.close()
-
-    out = []
-    for url_id in set(keyword_by_url_id) | set(pattern_by_url_id):
-        kw = keyword_by_url_id.get(url_id)
-        pat = pattern_by_url_id.get(url_id)
-        url, title, visit_count, last_visit_time = urls_by_id.get(url_id, (None, None, None, None))
-
-        if kw and pat:
-            confirmed_by = "Keyword + URL pattern"
-        elif kw:
-            confirmed_by = "Keyword bookkeeping"
-        else:
-            confirmed_by = "URL pattern"
-
-        if kw:
-            search_term = kw["term"]
-        else:
-            try:
-                search_term = url.split("search?q=", 1)[1].split("&", 1)[0]
-                search_term = urllib.parse.unquote(search_term).replace("+", " ")
-            except (AttributeError, IndexError):
-                search_term = ""
-
-        out.append({
-            "search_term": search_term,
-            "confirmed_by": confirmed_by,
-            "keyword_id": kw["keyword_id"] if kw else None,
-            "url": url,
-            "title": title,
-            "visit_count": visit_count,
-            "last_visit_time": last_visit_time,
-            "raw_url_id": url_id,
-        })
-    return out
-
-
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
 # declared here, 2026-11-27). Each entry is its own report, named by
 # "script", made by artifact_runner._deleted_table_module and run
@@ -171,13 +111,13 @@ deleted_tables = [{'script': 'chrome_search_deleted',
                  'Checked 2026-11-28 on the Josh Hickman and CTF26 Android 14 and CTF25 '
                  'Android 15 images: no deleted or changed search term (2, 16 and 3 live).',
   'timestamp_fields': {},
-  'core_fields': ['status', 'term', 'linked_url', 'changed_fields', 'how_found', 'copies'],
+  'core_fields': ['status', 'search_term', 'linked_url', 'changed_fields', 'how_found', 'copies'],
   'file_key': 'history',
   'table': 'keyword_search_terms',
   'label': 'Search term',
   'fields': {'keyword_id': 'keyword_id',
              'url_id': 'url_id',
-             'term': 'term',
+             'term': 'search_term',
              'normalized_term': 'normalized_term'},
   'identity': ['url_id', 'keyword_id'],
   'stable_id': ['url_id', 'keyword_id'],
@@ -188,3 +128,38 @@ deleted_tables = [{'script': 'chrome_search_deleted',
              'table': 'urls',
              'key': 'id',
              'report': 'chrome_deleted_history_urls'}]}]
+
+# The SQLite recipe (sql_recipe): the shared code runs this query: every URL
+# Chrome recorded a keyword search for, or whose URL has search?q=, with
+# its newest keyword row (the highest rowid, as the hand-written version
+# kept); below, the term read from the URL when there is no keyword row.
+sql_file = "history"
+sql_query = """
+    SELECT k.term AS search_term,
+           CASE WHEN k.url_id IS NOT NULL AND u.url LIKE '%search?q=%' THEN 'Keyword + URL pattern'
+                WHEN k.url_id IS NOT NULL THEN 'Keyword bookkeeping'
+                ELSE 'URL pattern' END AS confirmed_by,
+           k.keyword_id AS keyword_id, u.url AS url, u.title AS title, u.visit_count AS visit_count,
+           u.last_visit_time AS last_visit_time, u.id AS raw_url_id, k.url_id IS NOT NULL AS _keyword
+    FROM urls u
+    LEFT JOIN keyword_search_terms k
+           ON k.rowid = (SELECT MAX(rowid) FROM keyword_search_terms WHERE url_id = u.id)
+    WHERE k.url_id IS NOT NULL OR u.url LIKE '%search?q=%'
+    ORDER BY u.id
+"""
+
+
+def run(paths):
+    import urllib.parse
+
+    from sql_recipe import sql_report_rows, without_working_columns
+
+    rows = sql_report_rows(paths, globals())
+    for r in rows:
+        if not r["_keyword"]:
+            try:
+                term = r["url"].split("search?q=", 1)[1].split("&", 1)[0]
+                r["search_term"] = urllib.parse.unquote(term).replace("+", " ")
+            except (AttributeError, IndexError):
+                r["search_term"] = ""
+    return without_working_columns(rows)

@@ -105,10 +105,11 @@
     },
     "android:chrome_deleted_history": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Columns named as in Chrome Web History: timestamp, raw_visit_id, raw_url_id (were visit_time, visit_id, url_id); a saved column layout for them needs redoing."
       },
-      "hash": "a33d02c5b5652989",
-      "version": 3
+      "hash": "7092e2d4c3e8b12a",
+      "version": 4
     },
     "android:chrome_deleted_history_urls": {
       "changelog": {
@@ -120,10 +121,11 @@
     "android:chrome_deleted_ukm_urls": {
       "changelog": {
         "2": "url_id is not AUTOINCREMENT: a record whose id SQLite gave to another URL is now Deleted, not Changed (stable_id: url).",
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Columns named as Chrome Web History's Segmentation Platform rows: timestamp, raw_url_id (were last_timestamp, url_id); a saved column layout for them needs redoing."
       },
-      "hash": "172cba029108dbcd",
-      "version": 3
+      "hash": "32b8bc0c98fedbcc",
+      "version": 4
     },
     "android:chrome_downloads": {
       "changelog": {
@@ -224,16 +226,19 @@
     },
     "android:chrome_search": {
       "changelog": {
+        "12": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; older schemas tested against the old script.",
         "4": "record_source gained an explicit label ('Search URL'), same reason as chrome_autofill.py.",
         "8": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "8e403f3046e4d2a7",
-      "version": 8
+      "hash": "fa72904ba5ea2c56",
+      "version": 12
     },
     "android:chrome_search_deleted": {
-      "changelog": {},
-      "hash": "f995b66e3c8a03b7",
-      "version": 2
+      "changelog": {
+        "3": "The search term column is now search_term, as in Chrome Search (was term); a saved column layout for them needs redoing."
+      },
+      "hash": "483f7f999158ad19",
+      "version": 3
     },
     "android:chrome_search_terms": {
       "changelog": {},
@@ -270,11 +275,12 @@
       "changelog": {
         "14": "No change to this report's rows: its file changed for its deleted-records report (Segmentation Platform URLs now compare the URL).",
         "15": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "19": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; older schemas tested against the old script.",
         "7": "Carved rows now self-label their source (recovery_source_labels: \"Chrome History (visits table)\" / \"Segmentation Platform (UKM, urls table)\"), flagged \"(unverified match)\" for a header_signature carve -- fixes a blank Source column on recovered rows (core_fields includes source, but a carved row never runs through run() to set it). Generic mechanism added to artifact_runner.py's recoverable_tables loop, reusable by any parser.",
         "9": "Chrome History live rows now populate raw_url_id (was hardcoded None) and record_source gained a third entry, 'Chrome History URL' (History's own urls table -- the actual URL/title text join target, previously undeclared entirely), listed FIRST so it's the default Record-mode jump -- 'Chrome History Visit' (visits, an integer-FK table, never text) is second, reachable via the dropdown. Both entries and the ukm_db one gained source_match so the Hex panel's combo only ever offers the entries relevant to the query that built the selected row."
       },
-      "hash": "bc26edbce62efaa7",
-      "version": 15
+      "hash": "82d2909c04d2c006",
+      "version": 19
     },
     "android:chrome_web_visits": {
       "changelog": {},
@@ -377,22 +383,24 @@
     "android:google_digital_wellbeing": {
       "changelog": {
         "1": "Adds Digital Wellbeing (Google): app usage events Google Digital Wellbeing copied from Usage Stats (app_usage events and component_events), with the UsageEvents name for each code. Codes matched to Usage Stats at the same millisecond on the Poco X7 Pro (4,719 of 4,719) and Pixel 7a, and to live dumpsys usagestats for 47 known app openings in lab run wellbeing-usage-001. The warning says copies are made only at a sync and that the whole history moves after a clock change at the next sync.",
+        "12": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; older schemas tested against the old script.",
         "2": "Declares what Event Time means for the Timeline, with the sync caution. Report output unchanged.",
         "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged.",
         "6": "No change to this report's rows: its file changed for its deleted-records report (events now compare the event itself).",
         "7": "Timeline: Android's bookkeeping events (notification interruptions, standby bucket changes, foreground services, day rollover, flush, slice pins, component use) are declared background, hidden unless \"Background events\" is ticked. Report rows unchanged.",
         "8": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "d3e67ca782f19c8a",
-      "version": 8
+      "hash": "db67c27d2808567f",
+      "version": 12
     },
     "android:google_digital_wellbeing_deleted": {
       "changelog": {
         "3": "events._id is not AUTOINCREMENT and an event is never edited: a record that differs from the live event under its id is now Deleted, not Changed (stable_id).",
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "Columns named as in Digital Wellbeing: event_time, event_code, raw_event_id (were timestamp, type, event_id); a saved column layout for them needs redoing."
       },
-      "hash": "c415b3b16b844015",
-      "version": 4
+      "hash": "295936bad97227dc",
+      "version": 5
     },
     "android:google_messages": {
       "changelog": {
@@ -909,10 +917,11 @@
     },
     "ios:safari_favicons": {
       "changelog": {
-        "1": "First version: page_url and rejected_resources rows, icon time and rejected time kept apart, Google search term and token time."
+        "1": "First version: page_url and rejected_resources rows, icon time and rejected time kept apart, Google search term and token time.",
+        "4": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; older schemas tested against the old script."
       },
-      "hash": "aacc48bedce45f6c",
-      "version": 1
+      "hash": "53a592718d73818e",
+      "version": 4
     },
     "ios:safari_history": {
       "changelog": {

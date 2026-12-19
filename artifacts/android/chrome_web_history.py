@@ -100,7 +100,6 @@ record_source = [
 ]
 
 
-
 _CORE_TRANSITIONS = {
     0: "LINK", 1: "TYPED", 2: "AUTO_BOOKMARK", 3: "AUTO_SUBFRAME",
     4: "MANUAL_SUBFRAME", 5: "GENERATED", 6: "START_PAGE", 7: "FORM_SUBMIT",
@@ -120,81 +119,6 @@ def _decode_transition(value):
     core = _CORE_TRANSITIONS.get(value & 0xFF, f"[unknown core type: {value & 0xFF}]")
     quals = [name for mask, name in _QUALIFIERS if value & mask]
     return core, ", ".join(quals)
-
-
-def run(paths):
-    from artifact_runner import open_db_readonly
-
-    out = []
-
-    conn = open_db_readonly(paths["history"])
-    urls_by_id = {r["id"]: (r["url"], r["title"])
-                 for r in conn.execute("SELECT id, url, title FROM urls")}
-    visit_rows = conn.execute("""
-        SELECT id, url, visit_time, from_visit, transition
-        FROM visits
-    """).fetchall()
-    conn.close()
-
-    visit_url_id_by_visit_id = {r["id"]: r["url"] for r in visit_rows}
-    for r in visit_rows:
-        url, title = urls_by_id.get(r["url"], (None, None))
-        core, quals = _decode_transition(r["transition"])
-        from_visit_url_id = visit_url_id_by_visit_id.get(r["from_visit"]) if r["from_visit"] else None
-        from_url = urls_by_id.get(from_visit_url_id, (None, None))[0] if from_visit_url_id else None
-        out.append({
-            "timestamp": r["visit_time"],
-            "url": url,
-            "title": title,
-            "transition_type": core,
-            "qualifiers": quals,
-            "from_url": from_url,
-            "source": "Chrome History",
-            "raw_visit_id": r["id"],
-            # r["url"] is visits' own url column -- an INTEGER foreign key
-            # into History's OWN urls table (id/url/title/...; NOT ukm_db's
-            # same-named table), not text itself -- confirmed against the
-            # real schema. Previously left None here since nothing consumed
-            # it; now the rowid the "Chrome History URL" record_source
-            # entry needs to jump to that row's own on-disk cell, which is
-            # where the actual url/title TEXT this report already displays
-            # (via the urls_by_id join two lines up) really lives.
-            "raw_url_id": r["url"],
-        })
-
-    if "ukm_db" in paths:
-        # UKM's last_timestamp is never bit-identical to History's visit_time
-        # for the same navigation -- UKM's own write always lands a beat
-        # later. Field-tested on a real case (Android 14 JoshHickman): every
-        # genuine duplicate pair was 12.7-40ms apart; the next-closest gap
-        # between any same-URL pair that was actually a separate re-visit
-        # was 814ms. So treat same-URL rows within DUP_WINDOW_US as one
-        # event (History wins, since it's the primary/richer source) and
-        # keep anything further apart as the distinct visit it is.
-        DUP_WINDOW_US = 1_000_000  # 1 second -- see field-tested gap above
-        history_times_by_url = {}
-        for o in out:
-            history_times_by_url.setdefault(o["url"], []).append(o["timestamp"])
-        conn = open_db_readonly(paths["ukm_db"])
-        for r in conn.execute("SELECT url_id, url, title, last_timestamp FROM urls"):
-            candidates = history_times_by_url.get(r["url"], [])
-            if any(abs(r["last_timestamp"] - t) <= DUP_WINDOW_US
-                   for t in candidates if t is not None and r["last_timestamp"] is not None):
-                continue
-            out.append({
-                "timestamp": r["last_timestamp"],
-                "url": r["url"],
-                "title": r["title"],
-                "transition_type": None,
-                "qualifiers": None,
-                "from_url": None,
-                "source": "Segmentation Platform (UKM)",
-                "raw_visit_id": None,
-                "raw_url_id": r["url_id"],
-            })
-        conn.close()
-
-    return out
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
@@ -243,16 +167,16 @@ deleted_tables = [{'script': 'chrome_deleted_history',
                  'appears to rebuild the file). Checked 2026-11-27 on the Josh Hickman Android '
                  '14, CTF25 and CTF26 images: 0 records.\n',
   'core_fields': ['status',
-                  'visit_time',
-                  'url_id',
+                  'timestamp',
+                  'raw_url_id',
                   'linked_url',
                   'transition',
                   'changed_fields',
                   'damaged',
                   'how_found',
                   'copies'],
-  'timestamp_fields': {'visit_time': 'webkit_us'},
-  'timeline_fields': {'visit_time': {'meaning': 'visit_time of a deleted or older visits record '
+  'timestamp_fields': {'timestamp': 'webkit_us'},
+  'timeline_fields': {'timestamp': {'meaning': 'visit_time of a deleted or older visits record '
                                                 '(Visit (History))',
                                      'event': 'status',
                                      'app_name': 'Chrome',
@@ -262,9 +186,9 @@ deleted_tables = [{'script': 'chrome_deleted_history',
   'file_key': 'history',
   'table': 'visits',
   'label': 'Visit (History)',
-  'fields': {'id': 'visit_id',
-             'url': 'url_id',
-             'visit_time': 'visit_time',
+  'fields': {'id': 'raw_visit_id',
+             'url': 'raw_url_id',
+             'visit_time': 'timestamp',
              'from_visit': 'from_visit',
              'transition': 'transition',
              'visit_duration': 'visit_duration'},
@@ -372,7 +296,7 @@ deleted_tables = [{'script': 'chrome_deleted_history',
                  'records. (The combined report said the Josh Hickman Android 14 image had no '
                  'ukm_db; it has one.)',
   'core_fields': ['status',
-                  'last_timestamp',
+                  'timestamp',
                   'url',
                   'title',
                   'changed_fields',
@@ -380,8 +304,8 @@ deleted_tables = [{'script': 'chrome_deleted_history',
                   'damaged',
                   'how_found',
                   'copies'],
-  'timestamp_fields': {'last_timestamp': 'webkit_us'},
-  'timeline_fields': {'last_timestamp': {'meaning': 'last_timestamp of a deleted or older urls '
+  'timestamp_fields': {'timestamp': 'webkit_us'},
+  'timeline_fields': {'timestamp': {'meaning': 'last_timestamp of a deleted or older urls '
                                                     'record (URL (Segmentation Platform))',
                                          'event': 'status',
                                          'app_name': 'Chrome',
@@ -391,13 +315,64 @@ deleted_tables = [{'script': 'chrome_deleted_history',
   'file_key': 'ukm_db',
   'table': 'urls',
   'label': 'URL (Segmentation Platform)',
-  'fields': {'url_id': 'url_id',
+  'fields': {'url_id': 'raw_url_id',
              'url': 'url',
              'title': 'title',
-             'last_timestamp': 'last_timestamp',
+             'last_timestamp': 'timestamp',
              'counter': 'counter',
              'profile_id': 'profile_id'},
   # url_id is INTEGER PRIMARY KEY without AUTOINCREMENT: SQLite can give a
   # deleted row's id to another URL. A row is one URL (2026-12-18).
   'stable_id': ['url'],
   'version_fields': ['url', 'title']}]
+
+# The SQLite recipe (sql_recipe): the shared code runs this query (each
+# visit with its URL and the URL of the visit it came from); below, the
+# transition decoded and Segmentation Platform (UKM) URLs added unless
+# History has the same visit.
+sql_file = "history"
+sql_query = """
+    SELECT v.visit_time AS timestamp, u.url AS url, u.title AS title,
+           NULL AS transition_type, NULL AS qualifiers, fu.url AS from_url,
+           'Chrome History' AS source, v.id AS raw_visit_id, v.url AS raw_url_id,
+           v.transition AS _transition
+    FROM visits v
+    LEFT JOIN urls u ON u.id = v.url
+    LEFT JOIN visits fv ON fv.id = v.from_visit AND v.from_visit <> 0
+    LEFT JOIN urls fu ON fu.id = fv.url AND fv.url <> 0
+"""
+_UKM = {"sql_file": "ukm_db", "sql_query": """
+    SELECT last_timestamp AS timestamp, url, title, NULL AS transition_type, NULL AS qualifiers,
+           NULL AS from_url, 'Segmentation Platform (UKM)' AS source, NULL AS raw_visit_id,
+           url_id AS raw_url_id
+    FROM urls
+"""}
+
+
+def run(paths):
+    from sql_recipe import sql_report_rows, without_working_columns
+
+    out = sql_report_rows(paths, globals())
+    for r in out:
+        r["transition_type"], r["qualifiers"] = _decode_transition(r["_transition"])
+    without_working_columns(out)
+    if "ukm_db" in paths:
+        # UKM's last_timestamp is never bit-identical to History's visit_time
+        # for the same navigation -- UKM's own write always lands a beat
+        # later. Field-tested on a real case (Android 14 JoshHickman): every
+        # genuine duplicate pair was 12.7-40ms apart; the next-closest gap
+        # between any same-URL pair that was actually a separate re-visit
+        # was 814ms. So treat same-URL rows within DUP_WINDOW_US as one
+        # event (History wins, since it's the primary/richer source) and
+        # keep anything further apart as the distinct visit it is.
+        DUP_WINDOW_US = 1_000_000  # 1 second -- see field-tested gap above
+        history_times_by_url = {}
+        for o in out:
+            history_times_by_url.setdefault(o["url"], []).append(o["timestamp"])
+        for r in sql_report_rows(paths, _UKM):
+            candidates = history_times_by_url.get(r["url"], [])
+            if any(abs(r["timestamp"] - t) <= DUP_WINDOW_US
+                   for t in candidates if t is not None and r["timestamp"] is not None):
+                continue
+            out.append(r)
+    return out

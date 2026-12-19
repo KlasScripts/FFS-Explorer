@@ -1,6 +1,4 @@
-from contextlib import closing
 
-from artifact_runner import open_db_readonly
 from safari_shared import google_search_term, google_token_time
 
 name = "Safari Favicons"
@@ -50,41 +48,41 @@ record_source = [
      "rowid_fields": ["rejected_rowid"], "source_match": ["rejected_resources"]},
 ]
 
-
-def _columns(db, table):
-    return {row[1] for row in db.execute(f'PRAGMA table_info("{table}")')}
+# The SQLite recipe (sql_recipe): the shared code runs the first page_url
+# query this Favicons.db has (icon_info, and its width/height, are not in
+# every version; the run log says which ran), then rejected_resources;
+# below, the Google search term and token time read from each page URL.
+_PAGES = "(SELECT COUNT(*) FROM page_url q WHERE q.uuid = p.uuid) AS pages_sharing_icon"
+_IDS = "p.uuid AS icon_uuid, p.rowid AS page_rowid, NULL AS rejected_rowid"
+sql_file = "favicons"
+sql_query = [
+    f"""SELECT 'page_url' AS source, p.url AS page_url, NULL AS search_term, i.url AS icon_url,
+               i.timestamp AS icon_saved, NULL AS icon_rejected, {_PAGES}, i.width AS icon_width,
+               i.height AS icon_height, NULL AS google_token_time, {_IDS}
+        FROM page_url p LEFT JOIN icon_info i ON i.uuid = p.uuid ORDER BY p.rowid""",
+    f"""SELECT 'page_url' AS source, p.url AS page_url, NULL AS search_term, i.url AS icon_url,
+               i.timestamp AS icon_saved, NULL AS icon_rejected, {_PAGES}, NULL AS icon_width,
+               NULL AS icon_height, NULL AS google_token_time, {_IDS}
+        FROM page_url p LEFT JOIN icon_info i ON i.uuid = p.uuid ORDER BY p.rowid""",
+    f"""SELECT 'page_url' AS source, p.url AS page_url, NULL AS search_term, NULL AS icon_url,
+               NULL AS icon_saved, NULL AS icon_rejected, {_PAGES}, NULL AS icon_width,
+               NULL AS icon_height, NULL AS google_token_time, {_IDS}
+        FROM page_url p ORDER BY p.rowid""",
+]
+_REJECTED = {"sql_file": "favicons", "sql_query": """
+    SELECT 'rejected_resources' AS source, page_url, NULL AS search_term, icon_url,
+           NULL AS icon_saved, timestamp AS icon_rejected, NULL AS pages_sharing_icon,
+           NULL AS icon_width, NULL AS icon_height, NULL AS google_token_time,
+           NULL AS icon_uuid, NULL AS page_rowid, rowid AS rejected_rowid
+    FROM rejected_resources ORDER BY rowid
+"""}
 
 
 def run(paths):
-    rows = []
-    with closing(open_db_readonly(paths["favicons"])) as db:
-        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "page_url" in tables:
-            has_icons = "icon_info" in tables and {"uuid", "url", "timestamp"} <= _columns(db, "icon_info")
-            size = ("i.width, i.height" if has_icons and {"width", "height"} <= _columns(db, "icon_info")
-                    else "NULL, NULL")
-            query = (f"SELECT p.rowid, p.url, p.uuid, i.url, i.timestamp, {size}, "
-                     "(SELECT COUNT(*) FROM page_url q WHERE q.uuid = p.uuid) "
-                     "FROM page_url p LEFT JOIN icon_info i ON i.uuid = p.uuid ORDER BY p.rowid"
-                     if has_icons else
-                     "SELECT p.rowid, p.url, p.uuid, NULL, NULL, NULL, NULL, "
-                     "(SELECT COUNT(*) FROM page_url q WHERE q.uuid = p.uuid) FROM page_url p ORDER BY p.rowid")
-            for rowid, url, uuid, icon_url, saved, width, height, sharing in db.execute(query):
-                rows.append({
-                    "source": "page_url", "page_url": url, "search_term": google_search_term(url),
-                    "icon_url": icon_url, "icon_saved": saved, "icon_rejected": None,
-                    "pages_sharing_icon": sharing, "icon_width": width, "icon_height": height,
-                    "google_token_time": google_token_time(url),
-                    "icon_uuid": uuid, "page_rowid": rowid, "rejected_rowid": None,
-                })
-        if "rejected_resources" in tables:
-            for rowid, url, icon_url, when in db.execute(
-                    "SELECT rowid, page_url, icon_url, timestamp FROM rejected_resources ORDER BY rowid"):
-                rows.append({
-                    "source": "rejected_resources", "page_url": url, "search_term": google_search_term(url),
-                    "icon_url": icon_url, "icon_saved": None, "icon_rejected": when,
-                    "pages_sharing_icon": None, "icon_width": None, "icon_height": None,
-                    "google_token_time": google_token_time(url),
-                    "icon_uuid": None, "page_rowid": None, "rejected_rowid": rowid,
-                })
+    from sql_recipe import sql_report_rows
+
+    rows = sql_report_rows(paths, globals()) + sql_report_rows(paths, _REJECTED)
+    for r in rows:
+        r["search_term"] = google_search_term(r["page_url"])
+        r["google_token_time"] = google_token_time(r["page_url"])
     return rows

@@ -44,25 +44,40 @@ def test_select_columns():
                   c.ZNAME, s AS _s FROM ZMESSAGE m LEFT JOIN ZCHAT c ON c.Z_PK = m.ZCHAT"""
     assert sql_recipe.select_columns(q) == {
         ('ZMESSAGE', 'ZDATE'): 'timestamp', ('ZMESSAGE', 'ZTEXT'): 'message', ('ZCHAT', 'ZNAME'): 'ZNAME'}
+    joined_twice = "SELECT u.url AS url, fu.url AS from_url FROM visits v LEFT JOIN urls u ON u.id = v.url LEFT JOIN urls fu ON fu.id = v.x"
+    assert sql_recipe.select_columns(joined_twice) == {('urls', 'url'): 'url'}
+
+
+def _declarations(mod):
+    """The report's query declarations: its own, and any second one it keeps
+    in a module dict (a second database or table), each with its sql_file."""
+    found = []
+    if getattr(mod, 'sql_query', None):
+        found.append((mod.sql_file, mod.sql_query))
+    for value in vars(mod).values():
+        if isinstance(value, dict) and 'sql_query' in value and 'sql_file' in value:
+            found.append((value['sql_file'], value['sql_query']))
+    return found
 
 
 @pytest.mark.parametrize('platform', ['ios', 'android'])
 def test_deleted_reports_name_columns_as_the_main_report(platform):
-    """Where a main report declaring sql_query and its deleted-records report
-    show the same database column, both use the same name and time unit, so
-    a deleted row and a live one line up."""
+    """Where a report's query and one of its deleted-records tables (in the
+    same database) show the same database column, both use the same name
+    and time unit, so a deleted row and a live one line up."""
     bad = []
     for name, mod in load_artifacts(platform)[0]:
-        queries = getattr(mod, 'sql_query', None)
-        if not queries or not getattr(mod, 'deleted_tables', None):
+        if not getattr(mod, 'deleted_tables', None):
             continue
-        main = {}
-        for q in ([queries] if isinstance(queries, str) else queries):
-            main.update(sql_recipe.select_columns(q))
+        main = {}                                   # (file, table, column) -> name
+        for file_key, queries in _declarations(mod):
+            for q in ([queries] if isinstance(queries, str) else queries):
+                for (table, col), cname in sql_recipe.select_columns(q).items():
+                    main.setdefault((file_key, table, col), cname)
         units = getattr(mod, 'timestamp_fields', None) or {}
         for entry in mod.deleted_tables:
             for col, dname in (entry.get('fields') or {}).items():
-                mname = main.get((entry['table'], col))
+                mname = main.get((entry.get('file_key'), entry['table'], col))
                 if mname and mname != dname:
                     bad.append(f"{entry['script']}: {entry['table']}.{col} is {dname!r}, main report {mname!r}")
                 d_unit = (entry.get('timestamp_fields') or {}).get(dname)

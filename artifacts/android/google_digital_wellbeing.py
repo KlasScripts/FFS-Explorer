@@ -89,59 +89,6 @@ def _deleted_fields(values):
     return {"event_type": _event_names().get(code, str(code)) if code is not None else None}
 
 
-def run(paths):
-    from artifact_runner import log_note, open_db_readonly
-
-    names = _event_names()
-    conn = open_db_readonly(paths["app_usage"])
-    rows = []
-    try:
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "events" in tables and "packages" in tables:
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
-            inst = "e.instance_id" if "instance_id" in cols else "NULL"
-            root = "r.package_name" if "task_root_package_id" in cols else "NULL"
-            root_join = ("LEFT JOIN packages r ON r._id = e.task_root_package_id"
-                         if "task_root_package_id" in cols else "")
-            for r in conn.execute(
-                    f"SELECT e._id, e.timestamp, e.type, p.package_name, {inst} AS instance_id, "
-                    f"{root} AS task_root FROM events e LEFT JOIN packages p ON p._id = e.package_id "
-                    f"{root_join} ORDER BY e.timestamp, e._id"):
-                rows.append({
-                    "event_time": r["timestamp"],
-                    "package": r["package_name"] or "",
-                    "event_type": names.get(r["type"], str(r["type"])),
-                    "event_code": r["type"],
-                    "component": "",
-                    "instance_id": r["instance_id"],
-                    "task_root_package": r["task_root"] or "",
-                    "source_table": "events",
-                    "raw_event_id": r["_id"],
-                })
-        else:
-            log_note("app_usage has no events/packages tables; no package events read")
-        if {"component_events", "components", "packages"} <= tables:
-            for r in conn.execute(
-                    "SELECT ce._id, ce.timestamp, ce.type, c.component_name, p.package_name "
-                    "FROM component_events ce LEFT JOIN components c ON c._id = ce.component_id "
-                    "LEFT JOIN packages p ON p._id = c.package_id ORDER BY ce.timestamp, ce._id"):
-                rows.append({
-                    "event_time": r["timestamp"],
-                    "package": r["package_name"] or "",
-                    "event_type": names.get(r["type"], str(r["type"])),
-                    "event_code": r["type"],
-                    "component": r["component_name"] or "",
-                    "instance_id": None,
-                    "task_root_package": "",
-                    "source_table": "component_events",
-                    "raw_event_id": r["_id"],
-                })
-    finally:
-        conn.close()
-    rows.sort(key=lambda row: (row["event_time"] or 0, row["source_table"], row["raw_event_id"]))
-    return rows
-
-
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
 # declared here, 2026-11-27). Each entry is its own report, named by
 # "script", made by artifact_runner._deleted_table_module and run
@@ -187,15 +134,15 @@ deleted_tables = [{'script': 'google_digital_wellbeing_deleted',
                  'of 18,070 on CTF25, from freed space in the '
                  "table's own pages. Few survive, most likely because the table is written so "
                  'often that freed space is soon reused.',
-  'timestamp_fields': {'timestamp': 'ms'},
-  'timeline_fields': {'timestamp': {'meaning': 'timestamp of a deleted or older events record '
+  'timestamp_fields': {'event_time': 'ms'},
+  'timeline_fields': {'event_time': {'meaning': 'timestamp of a deleted or older events record '
                                                '(Event)',
                                     'event': 'status',
                                     'app_name': 'Digital Wellbeing (Google)',
                                     'caution': 'A recovered record: see its Status and How Found. '
                                                'What the column records is as in the main report.'}},
   'core_fields': ['status',
-                  'timestamp',
+                  'event_time',
                   'event_type',
                   'package_id',
                   'linked_package',
@@ -205,9 +152,9 @@ deleted_tables = [{'script': 'google_digital_wellbeing_deleted',
   'file_key': 'app_usage',
   'table': 'events',
   'label': 'Event',
-  'fields': {'_id': 'event_id',
-             'timestamp': 'timestamp',
-             'type': 'type',
+  'fields': {'_id': 'raw_event_id',
+             'timestamp': 'event_time',
+             'type': 'event_code',
              'package_id': 'package_id',
              'instance_id': 'instance_id',
              'task_root_package_id': 'task_root_package_id'},
@@ -229,3 +176,36 @@ deleted_tables = [{'script': 'google_digital_wellbeing_deleted',
              'column': 'package_id',
              'table': 'packages',
              'key': '_id'}]}]
+
+# The SQLite recipe (sql_recipe): the shared code runs the first events query
+# this database's schema has (instance_id and task_root_package_id are not
+# in every version; the run log says which ran and why the others failed),
+# then the component_events query; below, both in time order. Event names
+# as Usage Stats (usagestats._EVENT_TYPES).
+_ROOT = "LEFT JOIN packages r ON r._id = e.task_root_package_id"
+_FROM = "FROM events e LEFT JOIN packages p ON p._id = e.package_id"
+_EVENT = "e.timestamp AS event_time, COALESCE(p.package_name, '') AS package, e.type AS event_code, '' AS component"
+_TAIL = "'events' AS source_table, e._id AS raw_event_id"
+sql_file = "app_usage"
+sql_query = [
+    f"SELECT {_EVENT}, e.instance_id AS instance_id, COALESCE(r.package_name, '') AS task_root_package, {_TAIL} {_FROM} {_ROOT}",
+    f"SELECT {_EVENT}, e.instance_id AS instance_id, '' AS task_root_package, {_TAIL} {_FROM}",
+    f"SELECT {_EVENT}, NULL AS instance_id, COALESCE(r.package_name, '') AS task_root_package, {_TAIL} {_FROM} {_ROOT}",
+    f"SELECT {_EVENT}, NULL AS instance_id, '' AS task_root_package, {_TAIL} {_FROM}",
+]
+sql_labels = {"event_type": ("event_code", _event_names())}
+_COMPONENTS = {"sql_file": "app_usage", "sql_labels": sql_labels, "sql_query": """
+    SELECT ce.timestamp AS event_time, COALESCE(p.package_name, '') AS package, ce.type AS event_code,
+           COALESCE(c.component_name, '') AS component, NULL AS instance_id, '' AS task_root_package,
+           'component_events' AS source_table, ce._id AS raw_event_id
+    FROM component_events ce LEFT JOIN components c ON c._id = ce.component_id
+    LEFT JOIN packages p ON p._id = c.package_id
+"""}
+
+
+def run(paths):
+    from sql_recipe import sql_report_rows
+
+    rows = sql_report_rows(paths, globals()) + sql_report_rows(paths, _COMPONENTS)
+    rows.sort(key=lambda row: (row["event_time"] or 0, row["source_table"], row["raw_event_id"]))
+    return rows

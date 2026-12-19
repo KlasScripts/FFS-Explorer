@@ -56,6 +56,18 @@ timeline_fields = {
         "caution": ("A clock change of more than 2 s moves every earlier Usage Stats "
                     "time by the same amount. DEVICE_SHUTDOWN is not the moment the "
                     "phone went off; the last minutes before a shutdown can be missing."),
+        # Timeline: hidden unless "Background events" is ticked. App or system
+        # bookkeeping, not a user action, per Android's UsageEvents.Event
+        # (AOSP): an app posted an interrupting notification, the system moved
+        # the app's standby bucket, a foreground service ran, day rollover and
+        # flush markers, slice pins, a component used by the system.
+        "background_events": [
+            "NOTIFICATION_INTERRUPTION", "STANDBY_BUCKET_CHANGED",
+            "FOREGROUND_SERVICE_START", "FOREGROUND_SERVICE_STOP",
+            "CONTINUING_FOREGROUND_SERVICE", "ROLLOVER_FOREGROUND_SERVICE",
+            "END_OF_DAY", "CONTINUE_PREVIOUS_DAY", "FLUSH_TO_DISK",
+            "SLICE_PINNED", "SLICE_PINNED_PRIV", "APP_COMPONENT_USED",
+        ],
     },
 }
 core_fields = [

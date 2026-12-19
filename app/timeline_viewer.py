@@ -36,10 +36,10 @@ def _unified_window_rows(records, start, end):
     outside = "Unified Log records outside this window are not displayed."
     before = (start, "Beginning of displayed range", "Unified Log", "",
               "Unified Log window starts", outside, "", "", "", "",
-              _LOG_BOUNDARY, 0, "", "")
+              _LOG_BOUNDARY, 0, "", "", "")
     after = (end, "End of displayed range", "Unified Log", "",
              "Unified Log window ends", outside, "", "", "", "",
-             _LOG_BOUNDARY, 0, "", "")
+             _LOG_BOUNDARY, 0, "", "", "")
     rows = [
         (record["timestamp_ms"], "Time recorded by Unified Log", "Unified Log",
          record.get("process") or "", record.get("event_type") or "Log entry",
@@ -48,7 +48,7 @@ def _unified_window_rows(records, start, end):
              record.get("log_type"), record.get("subsystem"), record.get("category"),
              f"PID {record['pid']}" if record.get("pid") is not None else None,
          ) if value), record["timestamp"], "UTC", _LOG_WINDOW, 0, "timestamp",
-         record.get("source_path") or "")
+         record.get("source_path") or "", "")
         for record in records
     ]
     rows.sort(key=lambda row: row[0])
@@ -164,15 +164,17 @@ class TimelineQueryWorker(QThread):
                     out['sources'] = timeline.source_list(cache)
                     out['apps'] = timeline.apps(cache)
                 args = (p['start'], p['end'], p['scripts'], p['app'], p['text'])
+                hidden = tuple(p.get('hidden') or ())
                 offset = 0
                 if p['center_ms'] is not None:
-                    total = timeline.count(cache, *args)
+                    total = timeline.count(cache, *args, hidden=hidden)
                     if total > p['limit']:
                         before = timeline.count_before(cache, p['center_ms'], *args,
-                                                       descending=p['desc'])
+                                                       descending=p['desc'], hidden=hidden)
                         offset = max(0, min(before - p['limit'] // 2, total - p['limit']))
                 rows, total = timeline.query(cache, *args, descending=p['desc'],
-                                             limit=p['limit'], offset=offset)
+                                             limit=p['limit'], offset=offset, hidden=hidden)
+                out['kinds'] = timeline.kind_counts(cache, *args)
                 out.update(rows=rows, total=total, offset=offset, n_all=cache.execute(
                     'SELECT COUNT(*) FROM timeline_events').fetchone()[0])
             window = p.get('log_window')
@@ -274,6 +276,24 @@ class TimelineViewerMixin:
             "Saved for this case.")
         self._tl_detailed.toggled.connect(self._timeline_detailed_toggled)
         top.addWidget(self._tl_detailed)
+        # Hidden by default, always counted (timeline.KIND_*): background
+        # events the reports declare, and each file of a file-write burst
+        # (one row stands for the burst).
+        self._tl_show_background = QCheckBox("Background events")
+        self._tl_show_background.setToolTip(
+            "Events a report declares as app or system bookkeeping rather than a "
+            "user action (for example Android's notification interruptions, standby "
+            "bucket changes and foreground services). Hidden unless ticked; the "
+            "count says how many the filters would show.")
+        self._tl_show_background.toggled.connect(self._timeline_apply)
+        top.addWidget(self._tl_show_background)
+        self._tl_show_burst_files = QCheckBox("Each file of a burst")
+        self._tl_show_burst_files.setToolTip(
+            f"Where {timeline.BURST_MIN} or more files were written in one folder in the "
+            "same second, one row stands for them (double-click opens the folder). Tick "
+            "to list each file as well.")
+        self._tl_show_burst_files.toggled.connect(self._timeline_apply)
+        top.addWidget(self._tl_show_burst_files)
         self._tl_rebuild_btn = QPushButton("Rebuild")
         self._tl_rebuild_btn.setToolTip("Build the Timeline again from the reports")
         self._tl_rebuild_btn.clicked.connect(lambda: self._timeline_ensure_built(force=True))
@@ -641,7 +661,8 @@ class TimelineViewerMixin:
                   'app': self._tl_app.currentData(),
                   'text': self._tl_text.text().strip() or None,
                   'desc': self._tl_desc.isChecked(), 'limit': 100_000,
-                  'center_ms': center_ms, 'log_window': self._tl_log_window}
+                  'center_ms': center_ms, 'log_window': self._tl_log_window,
+                  'hidden': self._timeline_hidden_kinds()}
         self._tl_query_seq = getattr(self, '_tl_query_seq', 0) + 1
         for previous in getattr(self, '_tl_old_workers', ()):
             if isinstance(previous, TimelineQueryWorker) and previous.isRunning():
@@ -655,6 +676,24 @@ class TimelineViewerMixin:
                                 if w.isRunning()] + [worker]
         self._tl_status.setText("Filtering Timeline…")
         worker.start()
+
+    def _timeline_hidden_kinds(self) -> list:
+        hidden = []
+        if not self._tl_show_background.isChecked():
+            hidden.append(timeline.KIND_BACKGROUND)
+        if not self._tl_show_burst_files.isChecked():
+            hidden.append(timeline.KIND_BURST_MEMBER)
+        return hidden
+
+    def _timeline_show_kind_counts(self, kinds: dict) -> None:
+        """Each hide checkbox names how many events it holds back (or adds)."""
+        for box, label, kind in ((self._tl_show_background, "Background events",
+                                  timeline.KIND_BACKGROUND),
+                                 (self._tl_show_burst_files, "Each file of a burst",
+                                  timeline.KIND_BURST_MEMBER)):
+            n = kinds.get(kind, 0)
+            state = "shown" if box.isChecked() else "hidden"
+            box.setText(f"{label} ({n:,} {state})" if n else label)
 
     def _timeline_on_query(self, out: dict) -> None:
         if (out['seq'] != getattr(self, '_tl_query_seq', 0)
@@ -671,6 +710,7 @@ class TimelineViewerMixin:
                 self._timeline_load(out['center_ms'], self._tl_query_then)
                 return
         rows, total, offset, n_all = out['rows'], out['total'], out['offset'], out['n_all']
+        self._timeline_show_kind_counts(out.get('kinds') or {})
         self._tl_model.set_rows(rows)
         artifact_count = len(rows) - (out['log_count'] + 2 if 'log_count' in out else 0)
         if total > artifact_count:
@@ -972,6 +1012,10 @@ class TimelineViewerMixin:
         if r[_IDX['script']] == timeline.ARCHIVE_SCRIPT:
             self.center_tabs.setCurrentIndex(0)
             self.navigate_tree_to_path(r[_IDX['path']])     # inside the archive
+            return
+        if r[_IDX['kind']] == timeline.KIND_BURST:
+            self.center_tabs.setCurrentIndex(0)
+            self.navigate_tree_to_path(r[_IDX['path']])     # the folder of the burst
             return
         if r[_IDX['script']] in timeline.FILE_SCRIPTS:
             self._open_parent_folder_from_search(r[_IDX['path']])

@@ -56,6 +56,18 @@ timeline_fields = {
         "detail": ["task_root_package", "component"],
         "caution": ("Copied at Digital Wellbeing's syncs: events after the last sync are "
                     "missing. After a clock change the times move only at the next sync."),
+        # Timeline: hidden unless "Background events" is ticked. App or system
+        # bookkeeping, not a user action, per Android's UsageEvents.Event
+        # (AOSP): an app posted an interrupting notification, the system moved
+        # the app's standby bucket, a foreground service ran, day rollover and
+        # flush markers, slice pins, a component used by the system.
+        "background_events": [
+            "NOTIFICATION_INTERRUPTION", "STANDBY_BUCKET_CHANGED",
+            "FOREGROUND_SERVICE_START", "FOREGROUND_SERVICE_STOP",
+            "CONTINUING_FOREGROUND_SERVICE", "ROLLOVER_FOREGROUND_SERVICE",
+            "END_OF_DAY", "CONTINUE_PREVIOUS_DAY", "FLUSH_TO_DISK",
+            "SLICE_PINNED", "SLICE_PINNED_PRIV", "APP_COMPONENT_USED",
+        ],
     },
 }
 core_fields = ["event_time", "package", "event_type", "task_root_package", "component"]

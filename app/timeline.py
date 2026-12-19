@@ -48,7 +48,7 @@ import json
 import sqlite3
 
 # Bump when the way events are built changes, so every case rebuilds.
-BUILD_VERSION = 1
+BUILD_VERSION = 2       # 2: event kinds (background, file-write bursts)
 
 # Seconds to add to a unit's value (after scaling) to get Unix seconds.
 _UNITS = {
@@ -78,6 +78,18 @@ ARCHIVE_SOURCE = 'Files: archives that arrived on the device'
 DETAIL_SCRIPT = '__files_detail__'    # detailed mode: every file in the evidence folders
 DETAIL_SOURCE = 'Files: evidence folders (detailed)'
 FILE_SCRIPTS = (FILES_SCRIPT, CACHE_SCRIPT, ARCHIVE_SCRIPT, DETAIL_SCRIPT)
+
+# timeline_events.kind: '' an event; KIND_BACKGROUND an event the report
+# declares background (timeline_fields "background_events": app or system
+# bookkeeping, not a user action); KIND_BURST one row standing for
+# BURST_MIN or more files written in one folder in the same second (same
+# time kind), whose files are KIND_BURST_MEMBER. The viewer hides
+# background events and burst members by default and says how many.
+KIND_BACKGROUND = 'background'
+KIND_BURST = 'burst'
+KIND_BURST_MEMBER = 'burst_member'
+BURST_MIN = 5
+_BURST_SCRIPTS = (FILES_SCRIPT, CACHE_SCRIPT, DETAIL_SCRIPT)
 _DETAIL_CAUTION = ("Detailed mode: every file in the evidence folders, not only media. "
                    "Many of these files are written by the system or by apps on their "
                    "own, without the user doing anything.")
@@ -230,6 +242,10 @@ def ensure_schema(cache_conn) -> None:
         cache_conn.execute("ALTER TABLE timeline_events ADD COLUMN path TEXT DEFAULT ''")
     except sqlite3.OperationalError:
         pass  # column already exists
+    try:
+        cache_conn.execute("ALTER TABLE timeline_events ADD COLUMN kind TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass  # column already exists
 
 
 def stored_fingerprint(cache_conn):
@@ -344,6 +360,7 @@ def build(results_conn, cache_conn, modules: dict, cancelled=lambda: False,
                                 0, 0, 0, 0, 0, '' if not rows else f"column {field!r} not in the report"))
                 continue
             n = blank = zero = bad = odd = 0
+            background = frozenset(spec.get('background_events') or ())
             for values in rows:
                 row = dict(zip(cols, values))
                 raw = _clean(row.get(field))
@@ -369,11 +386,12 @@ def build(results_conn, cache_conn, modules: dict, cancelled=lambda: False,
                 app = _clean(row.get(spec['app'])) if spec.get('app') else _clean(spec.get('app_name'))
                 event = (_clean(row.get(spec['event'])) if spec.get('event') else '') \
                     or _clean(spec.get('event_name'))
+                kind = KIND_BACKGROUND if event in background else ''
                 events.append((
                     int(round(secs * 1000)), name, row['rowid'], field, raw, spec['unit'],
                     spec['meaning'].strip(), label, app, event,
                     _detail(row, spec.get('detail')), '; '.join(notes),
-                    _clean(spec.get('caution')), ''))
+                    _clean(spec.get('caution')), '', kind))
                 n += 1
             status = ON_TIMELINE if n else (NO_ROWS if not rows else NO_READABLE)
             if stale and n:
@@ -391,7 +409,7 @@ def build(results_conn, cache_conn, modules: dict, cancelled=lambda: False,
         f_events, f_sources = file_events(
             got['paths'], metadata, time_cols, exif, md5,
             ignored=got.get('ignored', 0), runs=runs)
-        events += f_events
+        events += collapse_bursts(f_events)
         sources += f_sources
         if got.get('cache_paths'):
             url = lambda p: (metadata.get(p) or {}).get('source_url') or ''
@@ -400,14 +418,14 @@ def build(results_conn, cache_conn, modules: dict, cancelled=lambda: False,
                 script=CACHE_SCRIPT, source=CACHE_SOURCE, with_taken=False,
                 detail_of=lambda p: f"{p}  {url(p)}".strip() if url(p) else p,
                 extra_caution=_CACHE_CAUTION)
-            events += c_events
+            events += collapse_bursts(c_events)
             sources += c_sources
         if got.get('detail_paths'):
             d_events, d_sources = file_events(
                 got['detail_paths'], metadata, time_cols, exif, md5, runs=runs,
                 script=DETAIL_SCRIPT, source=DETAIL_SOURCE, with_taken=False,
                 extra_caution=_DETAIL_CAUTION)
-            events += d_events
+            events += collapse_bursts(d_events)
             sources += d_sources
         archives = got.get('archives') or {}
         if archives:
@@ -419,15 +437,15 @@ def build(results_conn, cache_conn, modules: dict, cancelled=lambda: False,
                 sorted(archives), metadata, time_cols, exif, {}, runs=runs,
                 script=ARCHIVE_SCRIPT, source=ARCHIVE_SOURCE, with_taken=False,
                 event_of=_arrived, extra_caution=_ARCHIVE_CAUTION)
-            events += a_events
+            events += [e + ('',) for e in a_events]
             sources += a_sources
     with cache_conn:
         cache_conn.execute('DELETE FROM timeline_events')
         cache_conn.execute('DELETE FROM timeline_sources')
         cache_conn.executemany(
             'INSERT INTO timeline_events (utc_ms, script, report_rowid, field, raw, unit, '
-            'meaning, source, app, event, detail, record, caution, path) '
-            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)', events)
+            'meaning, source, app, event, detail, record, caution, path, kind) '
+            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', events)
         cache_conn.executemany(
             'INSERT INTO timeline_sources VALUES (?,?,?,?,?,?,?,?,?,?)', sources)
         cache_conn.execute(
@@ -437,11 +455,44 @@ def build(results_conn, cache_conn, modules: dict, cancelled=lambda: False,
 
 
 COLUMNS = ['utc_ms', 'meaning', 'source', 'app', 'event', 'detail', 'record',
-           'caution', 'raw', 'unit', 'script', 'report_rowid', 'field', 'path']
+           'caution', 'raw', 'unit', 'script', 'report_rowid', 'field', 'path', 'kind']
 
 
-def _where(start_ms=None, end_ms=None, scripts=None, app=None, text=None):
+def collapse_bursts(events: list) -> list:
+    """File events (file_events' tuples) with their kind added: where
+    BURST_MIN or more files of one script were written in one folder in
+    the same second with the same time kind, each becomes KIND_BURST_MEMBER
+    and one KIND_BURST row (the folder as its path, the earliest time, a
+    sample of the names) stands for them. Nothing is dropped."""
+    groups: dict = {}
+    for i, e in enumerate(events):
+        ms, script, path, field = e[0], e[1], e[13], e[3]
+        if script not in _BURST_SCRIPTS or '/' not in path:
+            continue
+        groups.setdefault((script, ms // 1000, path.rsplit('/', 1)[0], field), []).append(i)
+    member = set()
+    summary = []
+    for (script, _sec, folder, _field), idx in groups.items():
+        if len(idx) < BURST_MIN:
+            continue
+        member.update(idx)
+        first = min((events[i] for i in idx), key=lambda e: e[0])
+        names = sorted(events[i][13].rsplit('/', 1)[-1] for i in idx)
+        sample = ', '.join(names[:5]) + (f", … (+{len(names) - 5:,} more)" if len(names) > 5 else '')
+        notes = '; '.join(sorted({events[i][11] for i in idx if events[i][11]}))
+        summary.append((first[0], script, 0, first[3], '', first[5], first[6], first[7], '',
+                        f"{len(idx):,} files written in {folder.rsplit('/', 1)[-1] or folder} "
+                        "in the same second",
+                        f"{folder}: {sample}", notes, first[12], folder, KIND_BURST))
+    return ([e + ((KIND_BURST_MEMBER if i in member else ''),) for i, e in enumerate(events)]
+            + summary)
+
+
+def _where(start_ms=None, end_ms=None, scripts=None, app=None, text=None, hidden=()):
     clauses, args = [], []
+    if hidden:
+        clauses.append(f"COALESCE(kind, '') NOT IN ({','.join('?' for _ in hidden)})")
+        args.extend(hidden)
     if start_ms is not None:
         clauses.append('utc_ms >= ?')
         args.append(int(start_ms))
@@ -462,17 +513,28 @@ def _where(start_ms=None, end_ms=None, scripts=None, app=None, text=None):
     return (' WHERE ' + ' AND '.join(clauses)) if clauses else '', args
 
 
-def count(cache_conn, start_ms=None, end_ms=None, scripts=None, app=None, text=None) -> int:
-    where, args = _where(start_ms, end_ms, scripts, app, text)
+def count(cache_conn, start_ms=None, end_ms=None, scripts=None, app=None, text=None,
+          hidden=()) -> int:
+    where, args = _where(start_ms, end_ms, scripts, app, text, hidden)
     return cache_conn.execute(f'SELECT COUNT(*) FROM timeline_events{where}', args).fetchone()[0]
 
 
+def kind_counts(cache_conn, start_ms=None, end_ms=None, scripts=None, app=None,
+                text=None) -> dict:
+    """{kind: n} of the events the other filters select (what each hide
+    checkbox would bring back)."""
+    where, args = _where(start_ms, end_ms, scripts, app, text)
+    return dict(cache_conn.execute(
+        f"SELECT COALESCE(kind, ''), COUNT(*) FROM timeline_events{where} "
+        "GROUP BY COALESCE(kind, '')", args).fetchall())
+
+
 def count_before(cache_conn, center_ms, start_ms=None, end_ms=None, scripts=None,
-                 app=None, text=None, descending=False) -> int:
+                 app=None, text=None, descending=False, hidden=()) -> int:
     """How many matching events come before *center_ms* in the list order
     (earlier ones; later ones when *descending*) — the offset that centres
     a capped list on that time."""
-    where, args = _where(start_ms, end_ms, scripts, app, text)
+    where, args = _where(start_ms, end_ms, scripts, app, text, hidden)
     cmp_ = '>' if descending else '<'
     where = (where + ' AND ' if where else ' WHERE ') + f'utc_ms {cmp_} ?'
     return cache_conn.execute(f'SELECT COUNT(*) FROM timeline_events{where}',
@@ -480,11 +542,11 @@ def count_before(cache_conn, center_ms, start_ms=None, end_ms=None, scripts=None
 
 
 def query(cache_conn, start_ms=None, end_ms=None, scripts=None, app=None,
-          text=None, descending=False, limit=100_000, offset=0):
+          text=None, descending=False, limit=100_000, offset=0, hidden=()):
     """(rows, total): matching events in time order (ties kept in report
     order), at most *limit* rows from *offset*, and how many matched in
-    all — so a capped list can say so (A-51)."""
-    where, args = _where(start_ms, end_ms, scripts, app, text)
+    all — so a capped list can say so (A-51). *hidden*: kinds left out."""
+    where, args = _where(start_ms, end_ms, scripts, app, text, hidden)
     total = cache_conn.execute(f'SELECT COUNT(*) FROM timeline_events{where}', args).fetchone()[0]
     order = 'DESC' if descending else 'ASC'
     rows = cache_conn.execute(

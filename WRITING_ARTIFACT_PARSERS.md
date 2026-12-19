@@ -238,6 +238,11 @@ timeline_fields = {
         "event": "event_type",       # column holding the event (or "event_name": fixed text)
         "detail": ["class_name"],    # columns joined into the one-line Detail
         "caution": "A clock change of more than 2 s moves every earlier time.",
+        # optional: Event values that are app or system bookkeeping, not a
+        # user action; the Timeline hides them unless "Background events" is
+        # ticked, and counts them. Only values a source documents as such
+        # (cite it in a comment); an undeclared value stays in.
+        "background_events": ["NOTIFICATION_INTERRUPTION", "STANDBY_BUCKET_CHANGED"],
     },
 }
 timeline_skip = {"expires": "the date the trash is due to be emptied, not an event"}

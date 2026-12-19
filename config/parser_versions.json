@@ -319,10 +319,11 @@
         "1": "Adds Digital Wellbeing (Google): app usage events Google Digital Wellbeing copied from Usage Stats (app_usage events and component_events), with the UsageEvents name for each code. Codes matched to Usage Stats at the same millisecond on the Poco X7 Pro (4,719 of 4,719) and Pixel 7a, and to live dumpsys usagestats for 47 known app openings in lab run wellbeing-usage-001. The warning says copies are made only at a sync and that the whole history moves after a clock change at the next sync.",
         "2": "Declares what Event Time means for the Timeline, with the sync caution. Report output unchanged.",
         "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged.",
-        "6": "No change to this report's rows: its file changed for its deleted-records report (events now compare the event itself)."
+        "6": "No change to this report's rows: its file changed for its deleted-records report (events now compare the event itself).",
+        "7": "Timeline: Android's bookkeeping events (notification interruptions, standby bucket changes, foreground services, day rollover, flush, slice pins, component use) are declared background, hidden unless \"Background events\" is ticked. Report rows unchanged."
       },
-      "hash": "f550ff2a1c8b48ed",
-      "version": 6
+      "hash": "c040bd03ad50c785",
+      "version": 7
     },
     "android:google_digital_wellbeing_deleted": {
       "changelog": {
@@ -522,10 +523,11 @@
         "4": "An event stored with a negative offset (AOSP keeps events up to an hour before the interval start) is now the interval start minus that offset, as Android reads it. It was shown as a 1970 time. A file or mappings list that cannot be read is now named in the run log instead of being skipped silently.",
         "5": "Declares what Event Time means for the Timeline, with the clock-change and shutdown caution. Report output unchanged.",
         "6": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Rows unchanged on the Android 15 (8,747), Android 14 (29,109) and CTF26 (1,325) images.",
-        "7": "Record hex opens each event's own bytes, protobuf or XML/ABX (B-103)."
+        "7": "Record hex opens each event's own bytes, protobuf or XML/ABX (B-103).",
+        "8": "Timeline: Android's bookkeeping events (notification interruptions, standby bucket changes, foreground services, day rollover, flush, slice pins, component use) are declared background, hidden unless \"Background events\" is ticked. Report rows unchanged."
       },
-      "hash": "55e19735fd920a42",
-      "version": 7
+      "hash": "31c9d726f1b5c01f",
+      "version": 8
     },
     "android:viber": {
       "changelog": {

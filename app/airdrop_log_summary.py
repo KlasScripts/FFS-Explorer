@@ -1,5 +1,6 @@
 """Plain-language AirDrop observations from scoped Unified Log records."""
 
+import json
 import re
 
 
@@ -83,10 +84,113 @@ def airdrop_peer(process, subsystem, category, message):
     }
 
 
+# Lines an iOS 18.4 iPhone 12 saved to disk (FFS, owner's lab 2026-12-08),
+# each checked against the owner's test sheet (2026-12-19). iOS 16.5 and 17.3
+# test images held none of them.
+_METRIC = re.compile(r"^MetricEvent '([^']+)' : (\{.*\})\s*$", re.S)
+# discoverabilityLevel is this phone's AirDrop receiving mode at the time,
+# not a choice of who to send to (lab brief F-198, rule 5).
+_DISCOVERABILITY = {1: "Contacts Only", 2: "Everyone"}
+
+
+def _metric(message):
+    match = _METRIC.match(message)
+    if not match:
+        return None, None
+    try:
+        # the logged JSON ends with a comma before the closing brace
+        return match[1], json.loads(re.sub(r",\s*}\s*$", "}", match[2]))
+    except ValueError:
+        return match[1], None
+
+
+def _size(value):
+    return f"{value:,} bytes" if isinstance(value, int) and value > 0 else None
+
+
+def _ios18_transfer(executable, subsystem, message):
+    """The iOS 18.4 transfer lines, or None."""
+    if executable == "AirDropUI" and subsystem == "com.apple.sharing.airdropUI" \
+            and message == "User declined AirDrop":
+        return "Incoming AirDrop declined on this device (Decline tapped)", "Declined on this device"
+    if executable != "sharingd" or subsystem != "com.apple.sharing":
+        return None
+    if message.startswith("SDAirDropSendService.transfers ADD"):
+        return "Outgoing AirDrop transfer started", "Send started"
+    if message.startswith("SDAirDropReceiveService.transfers ADD"):
+        return "Incoming AirDrop transfer started", "Incoming request"
+    if message.startswith("Ask request END - Accept"):
+        return "Incoming AirDrop accepted on this device", "Accepted on this device"
+    if message.startswith("Receive StateMachine PostAccept SKIPPED"):
+        # Ends a declined request and one never answered alike; only a decline
+        # also logs "User declined AirDrop" (lab brief rule 11; on the iPhone 12
+        # a request at 12:46:55 ended so without it).
+        return ("Incoming AirDrop not accepted. A Decline tap is a separate row when "
+                "there was one; without it the request was not answered or ended another way",
+                "Not accepted")
+    name, data = _metric(message)
+    if name is None:
+        return None
+    if data is None:
+        return "AirDrop metric logged (content unreadable)", "Transfer metric"
+    if name == "com.apple.sharing.airdrop.send-finish":
+        sub, result = data.get("failureSubType"), data.get("result")
+        details = [part for part in (_size(data.get("size")),
+                                     f"transport {data['transport']}" if data.get("transport") else None,
+                                     f"type {data['type']}" if data.get("type") else None) if part]
+        tail = (" · " + " · ".join(details)) if details else ""
+        if result == 0 and sub in (None, "none"):
+            return f"Outgoing AirDrop completed{tail}", "Send completed"
+        if sub == "receiverDeclined":
+            # On the iPhone 12 a receiver that never answered was logged so too
+            # (12:35:07, the sheet's "do not accept"), as well as real declines.
+            return (f"Outgoing AirDrop not accepted: receiver declined or did not answer "
+                    f"(both are logged as receiverDeclined){tail}", "Send not accepted")
+        if sub == "cancelled":
+            return f"Outgoing AirDrop cancelled (as logged){tail}", "Send cancelled"
+        return (f"Outgoing AirDrop did not complete (failureSubType {sub}, result {result}){tail}",
+                "Send failed")
+    if name == "com.apple.sharing.AirDrop.TransferResult":
+        direction = {1: "Outgoing", 0: "Incoming"}.get(data.get("sender"), "AirDrop")
+        outcome = "completed" if data.get("success") is True else "did not complete"
+        level = data.get("discoverabilityLevel")
+        details = [part for part in (
+            f"size bucket {data['totalBytesBucket']}" if data.get("totalBytesBucket") else None,
+            f"this device's AirDrop mode: {_DISCOVERABILITY[level]}" if level in _DISCOVERABILITY
+            else (f"discoverabilityLevel {level}" if level is not None else None),
+            f"app as logged: {data['bundleID']}" if data.get("bundleID") else None) if part]
+        tail = (" · " + " · ".join(details)) if details else ""
+        label = "Send completed" if direction == "Outgoing" else "Receive completed"
+        if outcome != "completed":
+            label = "Send failed" if direction == "Outgoing" else "Receive failed"
+        return f"{direction} AirDrop {outcome} (transfer result){tail}", label
+    return f"AirDrop metric logged: {name}", "Transfer metric"
+
+
+# Kind column (owner, 2026-12-19): Transfer rows say what was sent or
+# received and what became of it; the rest is Background (scans, settings,
+# snapshots, Share Sheet activity), kept, never hidden.
+TRANSFER_LABELS = frozenset({
+    "Send started", "Sending to peer", "Incoming request", "Upload request received",
+    "Upload request sent", "Send cancellation", "Receive cancellation", "Receiver cancelled",
+    "Transfer failure", "Received item opened", "Server transaction completed",
+    "Server transaction ended", "Transfer accepted", "Transfer declined", "Peer details recorded",
+    "Declined on this device", "Accepted on this device", "Not accepted", "Send completed",
+    "Send not accepted", "Send cancelled", "Send failed", "Receive completed", "Receive failed",
+    "Transfer metric",
+})
+
+
+def row_kind(rule_label):
+    return "Transfer" if rule_label in TRANSFER_LABELS else "Background"
+
+
 def summarize_airdrop(process, subsystem, category, message, labels):
     """Return a description and rule label when the evidence supports one."""
     if not message:
         return None
+    if (event := _ios18_transfer((process or "").rsplit("/", 1)[-1], subsystem, message)) is not None:
+        return event
     executable = (process or "").rsplit("/", 1)[-1]
     air_category = (category or "").casefold().startswith("airdrop")
     sharingd = executable == "sharingd"

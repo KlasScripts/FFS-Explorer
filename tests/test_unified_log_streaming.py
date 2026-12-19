@@ -242,3 +242,36 @@ def test_two_searches_publish_one_complete_staged_capture(tmp_path, monkeypatch)
     assert first == second
     assert (first / "trace").read_text() == "complete"
     assert list(first.parent.iterdir()) == [first]
+
+
+def test_ios18_airdrop_outcomes_are_worded_with_their_cautions():
+    """iOS 18.4 AirDrop lines (lab iPhone 12, 2026-12-08, checked against the
+    owner's test sheet, 2026-12-19)."""
+    import sys, os
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app"))
+    from airdrop_log_summary import summarize_airdrop, row_kind
+    sd = "/usr/libexec/sharingd"
+
+    def say(message, process=sd, subsystem="com.apple.sharing", category="Metrics"):
+        return summarize_airdrop(process, subsystem, category, message, [])
+
+    done = say("MetricEvent 'com.apple.sharing.airdrop.send-finish' : { \"result\" : 0, \"failureSubType\" : "
+               "\"none\", \"size\" : 4195808, \"transport\" : \"awdl\", \"type\" : \"airdrop\", }")
+    assert done == ("Outgoing AirDrop completed · 4,195,808 bytes · transport awdl · type airdrop", "Send completed")
+    refused = say("MetricEvent 'com.apple.sharing.airdrop.send-finish' : { \"failureSubType\" : "
+                  "\"receiverDeclined\", \"result\" : 2, \"size\" : 0, \"type\" : \"airdrop\", }")
+    assert "receiver declined or did not answer" in refused[0] and refused[1] == "Send not accepted"
+    received = say("MetricEvent 'com.apple.sharing.AirDrop.TransferResult' : { \"legacy\" : false, \"sender\" : 0, "
+                   "\"discoverabilityLevel\" : 2, \"totalBytesBucket\" : \"5M\", \"success\" : true, "
+                   "\"fromShareSheet\" : 1, \"bundleID\" : \"\", }")
+    assert received == ("Incoming AirDrop completed (transfer result) · size bucket 5M · this device's AirDrop "
+                        "mode: Everyone", "Receive completed")
+    assert "fromShareSheet" not in received[0]
+    declined = say("User declined AirDrop", "/Applications/AirDropUI.app/AirDropUI",
+                   "com.apple.sharing.airdropUI", "AirDropUIView")
+    assert declined == ("Incoming AirDrop declined on this device (Decline tapped)", "Declined on this device")
+    skipped = say("Receive StateMachine PostAccept SKIPPED. {preResults.response: <private>}", category="AirDrop.1")
+    assert skipped[1] == "Not accepted" and "declined" not in skipped[0].split(".")[0]
+    assert say("SDAirDropReceiveService.transfers ADD {id: <private>}", category="AirDropNW")[1] == "Incoming request"
+    assert row_kind("Send completed") == row_kind("Declined on this device") == "Transfer"
+    assert row_kind("Scan started") == row_kind("Discoverability changed") == row_kind(None) == "Background"

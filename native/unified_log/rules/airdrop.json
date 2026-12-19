@@ -123,5 +123,82 @@
     {"rendered_message": {"starts_with_ascii": "Opening URLs:"}},
     {"stage": "received_item_opened"},
     {"label": "AirDrop received item opened"}
+  ],
+  [
+    {"event_type": "log"},
+    {"process": "/usr/libexec/sharingd"},
+    {"subsystem": "com.apple.sharing"},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"starts_with_ascii": "MetricEvent 'com.apple.sharing.airdrop.send-finish'"}},
+    {"label": "AirDrop send finished (metric)"}
+  ],
+  [
+    {"event_type": "log"},
+    {"process": "/usr/libexec/sharingd"},
+    {"subsystem": "com.apple.sharing"},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"starts_with_ascii": "MetricEvent 'com.apple.sharing.AirDrop.TransferResult'"}},
+    {"label": "AirDrop transfer result (metric)"}
+  ],
+  [
+    {"event_type": "log"},
+    {"process": "/Applications/AirDropUI.app/AirDropUI"},
+    {"subsystem": "com.apple.sharing.airdropUI"},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"equals_ascii": "User declined AirDrop"}},
+    {"label": "AirDrop declined on this device"}
+  ],
+  [
+    {"event_type": "log"},
+    {"process": "/usr/libexec/sharingd"},
+    {"subsystem": "com.apple.sharing"},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"starts_with_ascii": "Ask request END - Accept"}},
+    {"label": "AirDrop accepted on this device"}
+  ],
+  [
+    {"event_type": "log"},
+    {"process": "/usr/libexec/sharingd"},
+    {"subsystem": "com.apple.sharing"},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"starts_with_ascii": "Receive StateMachine PostAccept SKIPPED"}},
+    {"label": "AirDrop receive not accepted"}
+  ],
+  [
+    {"event_type": "log"},
+    {"process": "/usr/libexec/sharingd"},
+    {"subsystem": "com.apple.sharing"},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"starts_with_ascii": "SDAirDropSendService.transfers ADD"}},
+    {"label": "AirDrop send transfer added"}
+  ],
+  [
+    {"event_type": "log"},
+    {"process": "/usr/libexec/sharingd"},
+    {"subsystem": "com.apple.sharing"},
+    {"category": null},
+    {"state_dump_title": null},
+    {"template": null},
+    {"argument": null},
+    {"rendered_message": {"starts_with_ascii": "SDAirDropReceiveService.transfers ADD"}},
+    {"label": "AirDrop receive transfer added"}
   ]
 ]

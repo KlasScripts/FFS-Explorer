@@ -1,47 +1,114 @@
 # AirDrop
 
-This report shows evidence from the iOS Photos library, Biome and Unified Logs. Each row carries its own source and trace or file link. Log events and file evidence are displayed together as separate observations. An inbound row shows that Photos attributed an import to AirDrop's sharing daemon. An outbound row ties a specific Photos asset to an AirDrop share record. Transfer completion for an outbound item requires separate evidence.
+AirDrop evidence from three places, one row per observation: Photos imports
+made by AirDrop, Biome records of Photos shares, and Unified Log records.
+Rows are never joined into one "transfer"; read them in time order. The log rows
+come from **Unified Logs — Selected Records**, which is selected and run with this report.
 
-The Unified Log rows come from the case database populated by **Unified Logs — Selected Records**. When the capture includes logs, selecting AirDrop also selects that parent report. The decoder processes the capture once for both reports. Re-run AirDrop in an older case to replace the standalone AirDrop log view with the combined report. Earlier saved results remain in the case database.
+Interpreted columns: **Message** (plain-language wording of the record),
+**Kind** (Transfer or Background) and **Rule Labels**. The record as logged is in
+**Raw Message** (All columns), and right-click ▸ Unified Log context shows the
+records around it.
 
-The default columns are **Timestamp**, **Source**, **Message**, and **Rule Labels**. The timestamp is the Photos added time, Biome event time, or Unified Log event time, depending on the row. A Photos added time records the import into the library. A Biome share record identifies the asset and share action, with delivery requiring separate evidence.
+## What could catch you out
 
-Right-click a timestamped row to see **selected Unified Log records** within one minute before and after it. For a log row, the view also selects the original record when it is available. Nearby records establish timing context. Connecting a record to the same file or transfer requires corroborating evidence.
+| ⚠️ Risk | What it means for you | Section |
+|---|---|---|
+| "Receiver declined" also means "did not answer" | On the sending phone, a receiver who never answered is logged the same way as one who tapped Decline. | [Transfer outcomes](#transfer-outcomes-ios-184) |
+| "Not accepted" is not "declined" | An incoming request that ends unaccepted is a decline only when a separate "Decline tapped" row is there too. | [Transfer outcomes](#transfer-outcomes-ios-184) |
+| Outcome rows depend on the iOS version | iOS 18.4 saved them; the iOS 16.5 and 17.3 test images did not. No outcome row on an older phone is not evidence that nothing was sent. | [Transfer outcomes](#transfer-outcomes-ios-184) |
+| "AirDrop mode" is this phone's setting | It is this phone's receiving mode at the time (Contacts Only / Everyone), not who the user chose to send to. | [Transfer outcomes](#transfer-outcomes-ios-184) |
+| A share record is not a delivery | A Biome share row, or a server transaction with status 0, does not show that a given file arrived. | [Photos and Biome](#photos-and-biome) |
+| Device names can be changed | A logged peer name is the name the device had, not its owner. | [Peer names](#peer-names) |
+
+## Kind column
+
+- **Transfer**: what was sent or received and what became of it: started,
+  accepted, declined, not accepted, completed or cancelled, size, the Photos
+  import of a received file, a Biome share record.
+- **Background**: scans, setting changes, state snapshots, Share Sheet
+  activity. Kept, and they can still matter (a scan shows AirDrop was open
+  even when nothing was sent), but they describe no transfer.
+
+Filter Kind = Transfer to read the transfers. Nothing is hidden by default.
+
+## Transfer outcomes (iOS 18.4)
+
+Lines `sharingd` and `AirDropUI` saved on an iOS 18.4 iPhone, worded as follows:
+
+| Message starts with | Logged line | Meaning | Confidence |
+|---|---|---|---|
+| Outgoing / Incoming AirDrop transfer started | `SDAirDropSendService` / `SDAirDropReceiveService.transfers ADD` | A transfer began on this phone. | Ground truth |
+| Incoming AirDrop accepted on this device | `Ask request END - Accept` | This phone accepted the request. | Ground truth |
+| Incoming AirDrop declined on this device (Decline tapped) | `User declined AirDrop` (AirDropUI) | Decline was tapped on this phone. | Ground truth |
+| Incoming AirDrop not accepted | `Receive StateMachine PostAccept SKIPPED` | The request ended unaccepted: declined (then a Decline row is next to it), not answered, or another end. | Ground truth for decline; the rest per lab brief |
+| Outgoing AirDrop completed · size · transport | `send-finish` metric, result 0 | The send finished; size in bytes as logged. | Ground truth |
+| Outgoing AirDrop not accepted: receiver declined or did not answer | `send-finish`, `failureSubType receiverDeclined` | The receiver declined **or never answered**: both were logged so. | Ground truth |
+| Outgoing AirDrop cancelled (as logged) | `send-finish`, `failureSubType cancelled` | Logged as cancelled within a second, each time followed by a new send that completed. Not on the test sheet: cause unconfirmed. | Observed only |
+| Outgoing / Incoming AirDrop completed (transfer result) · size bucket · AirDrop mode · app | `TransferResult` metric | Direction (`sender` 1/0), success, size bucket, this phone's mode (`discoverabilityLevel` 1 Contacts Only, 2 Everyone) and the sending app (`bundleID`). `fromShareSheet` is not used: the lab found it wrong. | Ground truth (mode per lab brief) |
+
+**Worked example** (iPhone 12, iOS 18.4, 8 Dec 2026, owner's test sheet; log times UTC):
+12:31:50 send IMG_7863 → `Outgoing AirDrop completed · 4,195,808 bytes · transport awdl`;
+12:39:31 send, declined on the other phone → `not accepted: receiver declined or did not answer`;
+12:34:20 send the other phone did **not answer** → the same `receiverDeclined` at 12:35:07;
+12:49:30 receive, Decline tapped → `transfer started`, `declined on this device (Decline tapped)`, `not accepted`.
+
+#### ✅ Validation
+
+- **Verified on ground truth:** every send and receive on the owner's sheet for the
+  iPhone 12 (iOS 18.4, Cellebrite FFS, 2026-12-08) has the matching outcome rows,
+  including both declines on this phone (12:49:35, 12:54:05) and the sent sizes.
+- **Not matched:** at 12:46:55 a request ended without a Decline row although the
+  sheet notes a decline at 12:47; a second request followed and was accepted at
+  12:47:03 (1 MB). The four `cancelled` sends are not on the sheet.
+- **Not saved on older iOS:** none of these lines are in the iOS 16.5 CTF23 FFS or
+  the Josh Hickman iOS 17.3 sysdiagnose, though CTF23 has AirDrop activity.
+- **Not tested:** Boop (`type airdrop-boop`), sends from Files or Notes, lock-screen requests.
+
+## Photos and Biome
+
+| Source | Row |
+|---|---|
+| `mobile/Media/PhotoData/Photos.sqlite` | A photo or video whose import names `com.apple.sharingd`: received by AirDrop. Original and library file names, added time, the file when in the extraction. |
+| Biome `_DKEvent.Photos.Share.Airdrop` (older) and `Photos.Share` (type 5) | A Photos asset shared by AirDrop, by UUID. Not proof the file was delivered. |
+
+#### ✅ Validation
+
+- **Verified on ground truth (Josh Hickman iOS 17, 23 Jan 2024):** the received
+  `IMG_2577.JPG` is in Photos as `IMG_0126.JPG`, added 14:34:10 UTC (09:34 local,
+  as documented). A Biome share at 2024-01-24 13:50:45 UTC links to `IMG_0124.PNG`;
+  no documented send matches that minute, so its outcome is unverified.
+- **iPhone 12 (iOS 18.4):** each received file on the sheet has its Photos import row
+  next to the incoming outcome rows (IMG_4746, IMG_4968, IMG_4970, 7A49091E…).
+
+## Peer names
+
+A record that names the remote device shows "Sender/Receiver device name: …" in
+Message, with the AirDrop ID when the same record holds one. Discovery names,
+`<private>` values and names guessed from nearby times are not used.
+
+#### ✅ Validation
+
+- **Published:** outbound name field on a Mac capture (Jamf).
+- **Tested with fixtures only:** the inbound name field; needs a physical iOS check.
+
+## Background rows
+
+Scans, discoverability changes (the new value is often `<private>`), Everyone
+mode expiry, state snapshots and Share Sheet activity. A scan or mode change on
+its own shows neither a send nor a receive. Apple documents Everyone as limited
+to ten minutes from iOS 16.2; the report shows only the mode as logged.
+
+## Not in this report
+
+- File names of sent photos from the log (Photos' share lines; owner decision 2026-12-19).
+- One combined row per transfer: rows are separate observations.
+- Notes, Contacts or other apps' AirDrop actions beyond what `sharingd` logs.
 
 ## Sources
 
-| Source | What the report shows |
-|---|---|
-| `mobile/Media/PhotoData/Photos.sqlite` and its available sidecars | Inbound photo and video imports whose additional attributes name `com.apple.sharingd`. Shows the original filename, on-device filename, Photos added time and the file when present in the extraction. |
-| `Biome/streams/restricted/_DKEvent.Photos.Share.Airdrop/local/` | Older outbound Photos share events. Uses the nested `_DKPhotosMetadataKey.identifier` value to look up the asset. |
-| `Biome/streams/restricted/Photos.Share/local/` | Outbound Photos share events with AirDrop type code 5 and an asset UUID. The report uses FFS Explorer's shared SEGB and schema support. |
-| Unified Log trace files or sysdiagnose | AirDrop, Share Sheet and sharing daemon event rows. Initiation, server transaction completion and opening a received item are separate markers. A status-0 server transaction does not establish delivery of a particular file. |
-
-Mobile and system Biome locations are searched. A missing filename can occur when the asset is no longer in the acquired library. The report preserves the available UUID and segment location. The file-level sources cover Photos media. Unified Logs supply additional activity and context, which can include transfers outside Photos.
-
-iLEAPP's AirDrop ID module reads `AirDropID` and `DiscoverableMode` from `com.apple.sharingd.plist`. Its Unified Logs AirDrop module filters AirDrop, Share Sheet and sharing daemon events, including send, receive, accept, decline, cancellation and state changes. It emits evidence rows rather than reconstructing a completed per-file ledger. Its Biome Photos module supplies the newer Share field and type mapping used here. [AirDrop ID source](https://github.com/abrignoni/iLEAPP/blob/71d0b4656fc300d4b0c870a91122aae1e6c7a474/scripts/artifacts/airdropId.py) · [Unified Logs source](https://github.com/abrignoni/iLEAPP/blob/71d0b4656fc300d4b0c870a91122aae1e6c7a474/scripts/artifacts/logarchive.py) · [Biome Photos source](https://github.com/abrignoni/iLEAPP/blob/71d0b4656fc300d4b0c870a91122aae1e6c7a474/scripts/artifacts/biomePhotos.py)
-
-## Unified Log event labels
-
-When a scoped transfer record explicitly names the remote device, its Message shows the sender or receiver name as logged. The **All** view includes the peer role, the original name field and the AirDrop ID when an unambiguous value occurs in the same record. Discovery names, redacted values and names inferred from nearby timestamps do not populate those fields. A logged device name is changeable and does not establish the owner's identity. The outbound field was demonstrated on a published Mac capture. The inbound field extraction is tested with fixtures, with additional physical iOS validation still needed. [Jamf outbound example](https://www.jamf.com/blog/stop-potential-airdrop-transfer-data-leaks-with-jamf-protect/) · [mac4n6 inbound example](https://www.mac4n6.com/blog/2018/12/3/airdrop-analysis-of-the-udp-unsolicited-dick-pic)
-
-Scanning-mode rows are discovery context. They are visible on the Timeline and in the selected Unified Log context, and are hidden from the AirDrop table. Explicit discoverability changes and expiry remain visible in the AirDrop table. A scoped scanning-mode row shows the mode as written, including unfamiliar numerical values. A scan or mode change alone establishes neither a send nor a receive.
-
-Scoped discoverability records show the new setting as logged. Apple documents the ten-minute Everyone setting on iOS 16.2 and later. The report uses the mode written in the evidence and does not fill in an unobserved change or duration. Milestones such as acceptance, upload, cancellation and failure describe what the corresponding log record reports. The original text is available in **Raw Message** under **All** columns and via the Unified Log context action. [Apple AirDrop guide](https://support.apple.com/en-gb/119857) · [iLEAPP AirDrop predicates at commit 2491ac3](https://github.com/abrignoni/iLEAPP/blob/2491ac3ac2df5fa7b8af709a0151394be9718d99/scripts/artifacts/logarchive.py#L2806-L2932)
-
-The report applies independent rules from `native/unified_log/rules/airdrop.json`. The legacy iLEAPP text rules preserve the existing activity rows. The lifecycle rules add a Stage where a record supplies a supported marker. Filter the Event Stages column to focus the review.
-
-- **Initiated** covers the sender's start message or the receiver's new incoming-transfer message. [Jamf send-initiation example](https://www.jamf.com/blog/stop-potential-airdrop-transfer-data-leaks-with-jamf-protect/) · [iOS AirDrop log examples](https://www.mac4n6.com/blog/2020/6/5/analysis-of-apple-unified-logs-quarantine-edition-entry-11-airdropping-some-knowledge)
-- **Completed** identifies a sharing daemon AirDrop server transaction that logged end status 0. The documented example is from the receiving Mac for an iPhone-to-Mac transfer. The marker describes the transaction. Establish file-level completion with file or transfer evidence on the receiving device. [Published transaction example](https://smarterforensics.com/wp-content/uploads/2014/06/The-Cider-Press-DFIR_Summit2017.pdf#page=15)
-- **Received item opened** identifies the AirDrop opening-URLs message. It is shown separately from transaction completion. [Receiver-side examples](https://www.mac4n6.com/blog/2020/6/5/analysis-of-apple-unified-logs-quarantine-edition-entry-11-airdropping-some-knowledge)
-
-Each rule evaluates the original record independently. An initiation record is unnecessary for a completion marker to appear. Multiple matches on the same record produce one row with all matched labels. Source references remain on the row. The report does not link separate log records into a transfer.
-
-## Physical iPhone ground truth
-
-Joshua Hickman's iOS 17 procedure records four photos sent and one received on January 23, 2024, followed by additional AirDrop actions. FFS Explorer ran this report against the original Cellebrite archive and produced two file rows. [Hickman procedure, pp. 119–120](https://thebinaryhick.blog/wp-content/uploads/2024/08/iOS17-ImageCreation.pdf#page=119)
-
-- **Inbound:** `IMG_2577.JPG` was saved in Photos as `IMG_0126.JPG`. The added time was `2024-01-23 14:34:10.103340 UTC`, matching the documented 09:34 local receive.
-- **Outbound:** The legacy Biome record at offset 88 and `2024-01-24 13:50:45.117035 UTC` linked by UUID to `IMG_0124.PNG`. The procedure does not list a matching transfer at that minute. The row therefore establishes the asset link to an AirDrop share record, with its outcome and exact correspondence to a documented send unverified.
-
-The included August 2 sysdiagnose's AirDrop-category `sharingd` results span July 28 through August 2. They do not cover the January photo transfers. Discovery and settings events should remain outside the file list. A current iPhone-to-Mac test in both directions with freshly collected logs is needed to validate current transfer identifiers, item names, terminal states and any private fields. A Mac-to-Mac test can validate the macOS side. [Apple AirDrop device requirements](https://support.apple.com/en-ie/guide/mac-help/mh35868/27/mac/27)
+- Owner's AirDrop lab: iPhone 12, iOS 18.4, Cellebrite FFS and test sheet, 2026-12-08; lab brief F-198 (ffs-notes `research/FFS_EXPLORER_UNIFIED_LOG_BRIEF.md`).
+- [Hickman iOS 17 procedure, pp. 119–120](https://thebinaryhick.blog/wp-content/uploads/2024/08/iOS17-ImageCreation.pdf#page=119)
+- iLEAPP: [AirDrop ID](https://github.com/abrignoni/iLEAPP/blob/71d0b4656fc300d4b0c870a91122aae1e6c7a474/scripts/artifacts/airdropId.py) · [Unified Logs](https://github.com/abrignoni/iLEAPP/blob/71d0b4656fc300d4b0c870a91122aae1e6c7a474/scripts/artifacts/logarchive.py) · [Biome Photos](https://github.com/abrignoni/iLEAPP/blob/71d0b4656fc300d4b0c870a91122aae1e6c7a474/scripts/artifacts/biomePhotos.py)
+- [Jamf outbound example](https://www.jamf.com/blog/stop-potential-airdrop-transfer-data-leaks-with-jamf-protect/) · [mac4n6 inbound example](https://www.mac4n6.com/blog/2018/12/3/airdrop-analysis-of-the-udp-unsolicited-dick-pic) · [mac4n6 iOS AirDrop logs](https://www.mac4n6.com/blog/2020/6/5/analysis-of-apple-unified-logs-quarantine-edition-entry-11-airdropping-some-knowledge)
+- [Apple AirDrop guide](https://support.apple.com/en-gb/119857)

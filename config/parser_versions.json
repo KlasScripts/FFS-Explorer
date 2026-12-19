@@ -589,10 +589,11 @@
     "ios:airdrop_files": {
       "changelog": {
         "3": "Combined Photos imports, Biome shares and AirDrop events from the case\u2019s shared Unified Log database. Rows retain their original evidence source.",
-        "5": "Shows one chronological set of plain-language AirDrop observations with fewer default columns, raw evidence available through All columns, and a right-click Unified Log context view."
+        "5": "Shows one chronological set of plain-language AirDrop observations with fewer default columns, raw evidence available through All columns, and a right-click Unified Log context view.",
+        "8": "Adds iOS 18.4 transfer outcome rows (accepted, declined, not accepted, completed with size, receiver declined or did not answer) and a Kind column (Transfer / Background). Checked against an owner's iPhone 12 AirDrop test, 2026-12-08."
       },
-      "hash": "b7d997178e27de5a",
-      "version": 7
+      "hash": "6349881f448b4b21",
+      "version": 8
     },
     "ios:airdrop_unified_logs": {
       "changelog": {},

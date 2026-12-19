@@ -448,4 +448,27 @@ SELECT *
             AND event_message LIKE 'Deleted % interactions with reason deleteInteractionsWithBundleId:%')
         -- logarchive_vpn_state
         OR (subsystem = 'com.apple.networkextension' AND event_message LIKE '%VPN connectivity state is now%')
+        -- Not iLEAPP: lab brief F-198 (ffs-notes research/FFS_EXPLORER_UNIFIED_LOG_BRIEF.md,
+        -- 18 Dec 2026, live stream of an iOS 18.4 iPhone 12). Only the lines also found in
+        -- logs a phone saved to disk are added (owner, 2026-12-19: the rest wait for a live
+        -- dump and a full file system dump of the same tests). Counts are records on the
+        -- iOS 16.5 CTF23 FFS / the Josh Hickman iOS 17.3 sysdiagnose, none kept before.
+        -- Screen locked and woken, with what did it (IdleTimer, LockButton, LiftToWake,
+        -- Touch, Notification, ...): 59 / 12 locks, 70 / 14 wakes. The UI lock, not the
+        -- passcode: the passcode state is the 'passcodeLocked' line already collected.
+        OR (subsystem = 'com.apple.SpringBoard'
+            AND (event_message LIKE 'lockUIFromSource:%' OR event_message LIKE 'unlockUIFromSource:%'))
+        OR event_message LIKE 'UI lock state changed: isUILocked=%'
+        -- Face ID failure sound (Pearl is Face ID): 6 / 0 records (3 failures on CTF23);
+        -- the lab tied SSID 1162 PearlFailure to a failed Face ID before a passcode.
+        OR event_message LIKE '%systemSoundCategory = PearlFailure%'
+        -- Photos preparing items to share: one line per asset with its Primary Filename,
+        -- and the count prepared (3 / 0 records; lab T8: the names of the shared files).
+        OR (subsystem = 'com.apple.photos.ui'
+            AND (event_message LIKE '%Preparing asset%Primary Filename%'
+                 OR event_message LIKE '%Begin preparing % assets for activity%'
+                 OR event_message LIKE '%PUActivityItemSourceController succeeded%prepared %items%'))
+        -- Home screen shown again (39 / 3 records); the lab saw it after leaving the
+        -- app switcher. A record only: what led to it is not in this line.
+        OR (subsystem = 'com.apple.SpringBoard' AND event_message = 'Restoring home screen')
     )

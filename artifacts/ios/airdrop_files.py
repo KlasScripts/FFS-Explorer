@@ -15,6 +15,7 @@ from ccl_segb.ccl_segb_common import EntryState
 from segb_records import read_biome_rows
 from segb_schemas import get_schema, local_biome_stream
 from timeline import to_unix_seconds
+from airdrop_log_summary import row_kind
 from unified_log_case import matches_archive_entry as matches_unified_log, report_rows
 
 name = "AirDrop"
@@ -24,14 +25,17 @@ files_folder = "AirDrop — File Evidence"
 description = (
     "Photos imports, outbound Biome share records, and AirDrop Unified Log events. "
     "Each row records evidence from its own source. A share record or server "
-    "transaction status alone cannot establish per-file delivery."
+    "transaction status alone cannot establish per-file delivery. "
+    "Kind: Transfer rows say what was sent or received and what became of it; "
+    "Background rows (scans, setting changes, snapshots, Share Sheet activity) "
+    "are kept but describe no transfer. Filter Kind to see transfers only."
 )
 app_path = "mobile/Media/PhotoData"
 files = {}
 optional_files = {"photos_db": "Photos.sqlite"}
-core_fields = ["timestamp", "source", "message", "rule_labels"]
+core_fields = ["timestamp", "kind", "source", "message", "rule_labels"]
 column_labels = {
-    "timestamp": "Timestamp", "source": "Source",
+    "timestamp": "Timestamp", "kind": "Kind", "source": "Source",
     "message": "Message", "rule_labels": "Rule Labels",
     "peer_device_name": "Peer Device Name as Logged",
     "peer_role": "Peer Role", "peer_airdrop_id": "Peer AirDrop ID",
@@ -167,7 +171,7 @@ def run(paths):
             timestamp=timestamp if timestamp is not None and isfinite(timestamp) else None,
             message=(f"Imported into Photos via AirDrop: {item}" if inbound
                      else f"AirDrop share recorded for {item}"),
-            rule_labels=row["evidence"],
+            rule_labels=row["evidence"], kind="Transfer",
         )
         if directory and filename:
             media = f"{media_root}/{directory}/{filename}"
@@ -175,7 +179,8 @@ def run(paths):
                 row["media_path"] = media
     if any(map(matches_unified_log, names)):
         for row in report_rows(paths, "airdrop"):
-            row.update(source="Unified Log", evidence="AirDrop log event")
+            row.update(source="Unified Log", evidence="AirDrop log event",
+                       kind=row_kind(row.get("rule_labels")))
             rows.append(row)
     rows.sort(key=lambda row: (
         row["timestamp"] is None, row["timestamp"] if row["timestamp"] is not None else 0

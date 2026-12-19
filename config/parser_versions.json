@@ -633,6 +633,13 @@
       "hash": "de1a114885891727",
       "version": 5
     },
+    "ios:carplay": {
+      "changelog": {
+        "1": "New: paired cars, Biome CarPlay sessions, the last car connection (locationd), CarKit connection events and CarPlay recent apps, one row per observation. Checked on Josh Hickman's iOS 17.3 image: all 13 documented connects and 12 of 13 disconnects match CarKit events within a minute; see the notes for the limits."
+      },
+      "hash": "67a91f973f359c43",
+      "version": 1
+    },
     "ios:device_info": {
       "changelog": {
         "3": "Evidence databases (Accounts3.sqlite, AddressBook.sqlitedb) are now materialized WITH their -wal/-shm sidecars and opened via open_db_readonly, so the report reads each database's real current state rather than its last-checkpointed one -- measured on the IOS17 JoshHickman archive, replaying AddressBook's 1.2 MB WAL surfaces 7 ABMultiValue email rows where the main database alone shows 6. The Apple ID and linked-contact results are unchanged on that archive, but a device whose owner-contact row lived only in the WAL would previously have reported no linked contact. Sources are now written to artifact_parser_files/ for inspection instead of a leaked tempfile. 'FFS Type' now names the detected archive LAYOUT ('Cellebrite-style archive layout') instead of printing the format constant as if it identified the acquisition tool -- a claim this project cannot stand behind (see the FORMAT_GRAYKEY/FORMAT_CELLEBRITE ambiguity Convention).",

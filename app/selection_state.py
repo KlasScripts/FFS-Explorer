@@ -296,3 +296,6 @@ def _count_selected_files_steps(checked_folders, checked_files, folder_map: dict
 _TREE_PLACEHOLDER  = "__placeholder__"
 _BM_ROOT           = "__bookmarks__"
 _SELECTED_ROOT_MARKER = "__selected_only_root__"   # UserRole data for the "Selected Only" synthetic tree root
+# Minimum tree column width (px).  The column always fills the panel, but never
+# shrinks below this so deeply-indented items can be reached via horizontal scroll.
+_TREE_COL_MIN = 1000

@@ -60,3 +60,13 @@ package lacks the segmentation database. The full acquisition should recover bot
 deleted URLs from that database's WAL, with the URLs absent from live History.
 An empty live report, an absent recovery source and an examined source with no
 recoverable rows are distinct outcomes.
+
+## Every report, before and after a change
+
+`scripts/report_snapshot.py` runs every report on a case (a copy of an opened
+case folder) and saves each report's rows; `--compare` with an earlier
+snapshot lists exactly which reports' rows changed, with examples, and
+counts the rest as unchanged. Take a snapshot before changing shared code
+(a reader, a recipe, the carver) and compare after it. About 20 s per test
+image; repeat runs with no change compare as unchanged. Keep snapshots
+outside the repository.

@@ -1621,7 +1621,8 @@ def parsers_for_case(platform, zip_names, adapter, guid_to_bundle):
                 if app_base is None:
                     return False
             elif hasattr(mod, 'app_bundle_id'):
-                app_base = _resolve_app_bundle_base(mod.app_bundle_id, guid_to_bundle)
+                app_base = _resolve_app_bundle_base(mod.app_bundle_id, guid_to_bundle,
+                                                    adapter, zip_names)
                 if app_base is None:
                     return False
         if app_base is not None:

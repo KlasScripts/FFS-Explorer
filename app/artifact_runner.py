@@ -1384,7 +1384,7 @@ def _deleted_table_module(platform: str, main_script: str, main, entry: dict, ta
 def _take_from_main_report(mod, main) -> str | None:
     """A deleted-records report names its main report (`deleted_of`,
     ASSUMPTIONS.md A-95) and takes from it the app location (app_path /
-    app_group) and every database file its tables name (file_key), from the
+    app_group / app_bundle_id) and every database file its tables name (file_key), from the
     main report's files or optional_files, so they are declared once. What
     the report declares itself wins (e.g. LINE's full-text index, a database
     the main report doesn't read). Adds this report's module to the main
@@ -1393,8 +1393,10 @@ def _take_from_main_report(mod, main) -> str | None:
     Returns what is wrong, or None."""
     if main is None:
         return f"deleted_of names '{mod.deleted_of}', which is not a report on this platform"
-    if not hasattr(mod, 'app_path') and not hasattr(mod, 'app_group'):
-        for attr in ('app_path', 'app_group'):
+    # app_bundle_id too (B-106, 2026-12-19): Instagram's and Life360's
+    # deleted reports had no location and never ran
+    if not any(hasattr(mod, attr) for attr in ('app_path', 'app_group', 'app_bundle_id')):
+        for attr in ('app_path', 'app_group', 'app_bundle_id'):
             if hasattr(main, attr):
                 setattr(mod, attr, getattr(main, attr))
     files = dict(getattr(mod, 'files', None) or {})
@@ -2497,7 +2499,8 @@ def _resolve_app_group_base(app_group: str, guid_to_bundle: dict) -> str | None:
     return None
 
 
-def _resolve_app_bundle_base(bundle_id: str, guid_to_bundle: dict) -> str | None:
+def _resolve_app_bundle_base(bundle_id: str, guid_to_bundle: dict,
+                             adapter=None, zip_names=None) -> str | None:
     """Same resolution as _resolve_app_group_base, but for an app's own
     Data/Application container instead of a Shared/AppGroup one — added
     2026-08-25 (see app_bundle_id in the module docstring above) once a
@@ -2510,11 +2513,46 @@ def _resolve_app_bundle_base(bundle_id: str, guid_to_bundle: dict) -> str | None
     suffix reduction rule (that rule targets a different, longer kind of
     hex identifier elsewhere in Cellebrite paths), so no special handling
     is needed here beyond the literal string join AppGroup's own version
-    already does."""
-    for guid, candidate_bundle_id in (guid_to_bundle or {}).items():
-        if candidate_bundle_id == bundle_id:
-            return f"mobile/Containers/Data/Application/{guid}"
-    return None
+    already does.
+
+    The GUID map also names an app's program container
+    (containers/Bundle/Application/<guid>) under the same bundle id, so
+    one bundle id can have several GUIDs (B-106, 2026-12-19: on the Josh
+    Hickman iOS 17 image Instagram's program GUID came first and the report
+    found nothing, depending on the map's order). With *adapter* and
+    *zip_names*, the first GUID whose Data container is in the archive (its
+    container metadata plist) is used; without them, or if none is found,
+    the first GUID, as before."""
+    bases = [f"mobile/Containers/Data/Application/{guid}"
+             for guid, candidate_bundle_id in (guid_to_bundle or {}).items()
+             if candidate_bundle_id == bundle_id]
+    if len(bases) > 1 and adapter is not None and zip_names:
+        for base in bases:
+            marker = f"{base}/.com.apple.mobile_container_manager.metadata.plist"
+            if any(c in zip_names for c in adapter.user_candidates(marker)):
+                return base
+    return bases[0] if bases else None
+
+
+class _NameSet:
+    """`name in archive` through the archive view's getinfo (an index
+    lookup), not a scan of its name list."""
+
+    def __init__(self, view):
+        self._view = view
+
+    def __contains__(self, name):
+        has_file = getattr(self._view, 'has_file', None)
+        if has_file is not None:       # not recorded as read (RecordingZipView)
+            return has_file(name)
+        try:
+            self._view.getinfo(name)
+            return True
+        except KeyError:
+            return False
+
+    def __bool__(self):
+        return True
 
 
 def _resolve_glob_subpath(app_base: str, subpath: str, adapter,
@@ -2570,7 +2608,8 @@ def resolve_module_file_ui_path(module, file_key: str, guid_to_bundle: dict | No
         if app_base is None:
             return None
     else:
-        app_base = _resolve_app_bundle_base(module.app_bundle_id, guid_to_bundle or {})
+        app_base = _resolve_app_bundle_base(module.app_bundle_id, guid_to_bundle or {},
+                                            adapter, zip_names)
         if app_base is None:
             return None
     subpath = module.files.get(file_key)
@@ -2656,7 +2695,8 @@ def run_artifact(
             if app_base is None:
                 return [], f"{script_name}: app group '{module.app_group}' not present on this device"
         else:
-            app_base = _resolve_app_bundle_base(module.app_bundle_id, guid_to_bundle)
+            app_base = _resolve_app_bundle_base(module.app_bundle_id, guid_to_bundle, adapter,
+                                                _NameSet(zip_obj) if zip_obj is not None else None)
             if app_base is None:
                 return [], f"{script_name}: bundle id '{module.app_bundle_id}' not present on this device"
         zip_names = zip_obj.namelist() if zip_obj is not None else []

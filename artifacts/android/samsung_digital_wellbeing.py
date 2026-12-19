@@ -69,44 +69,6 @@ def _deleted_fields(values):
     return {"event_type": _event_names().get(code, str(code)) if code is not None else None}
 
 
-def run(paths):
-    from artifact_runner import log_note, open_db_readonly
-
-    names = _event_names()
-    conn = open_db_readonly(paths["dwb"])
-    try:
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "usageEvents" not in tables:
-            log_note("dwbCommon.db has no usageEvents table; nothing read")
-            return []
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(usageEvents)")}
-        if "pkgName" in cols:
-            pkg, join = "e.pkgName", ""
-        elif "pkgId" in cols and "foundPackages" in tables:
-            pkg, join = "p.name", "LEFT JOIN foundPackages p ON p.pkgId = e.pkgId"
-        else:
-            log_note("usageEvents has neither pkgName nor pkgId with foundPackages; packages are blank")
-            pkg, join = "NULL", ""
-        cls = "e.className" if "className" in cols else "NULL"
-        inst = "e.instanceId" if "instanceId" in cols else "NULL"
-        rows = []
-        for r in conn.execute(
-                f"SELECT e.eventId, e.timeStamp, e.eventType, {pkg} AS package, {cls} AS class_name, "
-                f"{inst} AS instance_id FROM usageEvents e {join} ORDER BY e.timeStamp, e.eventId"):
-            rows.append({
-                "event_time": r["timeStamp"],
-                "package": r["package"] or "",
-                "event_type": names.get(r["eventType"], str(r["eventType"])),
-                "event_code": r["eventType"],
-                "class_name": r["class_name"] or "",
-                "instance_id": r["instance_id"],
-                "raw_event_id": r["eventId"],
-            })
-    finally:
-        conn.close()
-    return rows
-
-
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
 # declared here, 2026-11-27). Each entry is its own report, named by
 # "script", made by artifact_runner._deleted_table_module and run
@@ -138,7 +100,7 @@ deleted_tables = [{'script': 'samsung_digital_wellbeing_deleted',
                  'app keeps events has not been checked against a test image, so no period is '
                  'stated here.\n'
                  '\n'
-                 'timeStamp is Unix milliseconds, as in Digital Wellbeing (Samsung); '
+                 'Columns are named as in Digital Wellbeing (Samsung): event_time (timeStamp, Unix milliseconds), event_code (eventType), class_name, instance_id, raw_event_id (eventId); '
                  'event_type is named as there (Android UsageEvents codes).\n'
                  '\n'
                  'linked_package: where the foundPackages row this event names (pkgId) was '
@@ -149,15 +111,15 @@ deleted_tables = [{'script': 'samsung_digital_wellbeing_deleted',
                  'Checked 2026-11-28 on the CTF26 Android 14 image (the only one with Samsung Digital Wellbeing): on CTF26, sqlite_sequence says 3,354 event ids were '
                  'handed out and 2,307 events are live; none of the removed ones was '
                  'recovered.',
-  'timestamp_fields': {'timeStamp': 'ms'},
-  'timeline_fields': {'timeStamp': {'meaning': 'timeStamp of a deleted or older usageEvents record '
+  'timestamp_fields': {'event_time': 'ms'},
+  'timeline_fields': {'event_time': {'meaning': 'timeStamp of a deleted or older usageEvents record '
                                                '(Event)',
                                     'event': 'status',
                                     'app_name': 'Digital Wellbeing (Samsung)',
                                     'caution': 'A recovered record: see its Status and How Found. '
                                                'What the column records is as in the main report.'}},
   'core_fields': ['status',
-                  'timeStamp',
+                  'event_time',
                   'event_type',
                   'pkgId',
                   'linked_package',
@@ -167,11 +129,11 @@ deleted_tables = [{'script': 'samsung_digital_wellbeing_deleted',
   'file_key': 'dwb',
   'table': 'usageEvents',
   'label': 'Event',
-  'fields': {'eventId': 'eventId',
-             'timeStamp': 'timeStamp',
-             'eventType': 'eventType',
-             'className': 'className',
-             'instanceId': 'instanceId',
+  'fields': {'eventId': 'raw_event_id',
+             'timeStamp': 'event_time',
+             'eventType': 'event_code',
+             'className': 'class_name',
+             'instanceId': 'instance_id',
              'pkgId': 'pkgId'},
   'decode': '_deleted_fields',
   'decoded_fields': ['event_type'],
@@ -190,3 +152,30 @@ deleted_tables = [{'script': 'samsung_digital_wellbeing_deleted',
              'column': 'pkgId',
              'table': 'foundPackages',
              'key': 'pkgId'}]}]
+
+# The SQLite recipe (sql_recipe): the shared code runs the first query this
+# database's schema has: package names on the event row (newer builds,
+# reported) or in foundPackages (the documented schema), each with and
+# without className/instanceId; the run log says which ran and why the
+# others failed. Event names as Usage Stats (usagestats._EVENT_TYPES).
+_ORDER = "ORDER BY e.timeStamp, e.eventId"
+_BY_ID = "LEFT JOIN foundPackages p ON p.pkgId = e.pkgId"
+sql_file = "dwb"
+sql_query = [
+    f"""SELECT e.timeStamp AS event_time, COALESCE(e.pkgName, '') AS package, e.eventType AS event_code,
+               COALESCE(e.className, '') AS class_name, e.instanceId AS instance_id,
+               e.eventId AS raw_event_id FROM usageEvents e {_ORDER}""",
+    f"""SELECT e.timeStamp AS event_time, COALESCE(p.name, '') AS package, e.eventType AS event_code,
+               COALESCE(e.className, '') AS class_name, e.instanceId AS instance_id,
+               e.eventId AS raw_event_id FROM usageEvents e {_BY_ID} {_ORDER}""",
+    f"""SELECT e.timeStamp AS event_time, COALESCE(e.pkgName, '') AS package, e.eventType AS event_code,
+               '' AS class_name, NULL AS instance_id,
+               e.eventId AS raw_event_id FROM usageEvents e {_ORDER}""",
+    f"""SELECT e.timeStamp AS event_time, COALESCE(p.name, '') AS package, e.eventType AS event_code,
+               '' AS class_name, NULL AS instance_id,
+               e.eventId AS raw_event_id FROM usageEvents e {_BY_ID} {_ORDER}""",
+    f"""SELECT e.timeStamp AS event_time, '' AS package, e.eventType AS event_code,
+               '' AS class_name, NULL AS instance_id,
+               e.eventId AS raw_event_id FROM usageEvents e {_ORDER}""",
+]
+sql_labels = {"event_type": ("event_code", _event_names())}

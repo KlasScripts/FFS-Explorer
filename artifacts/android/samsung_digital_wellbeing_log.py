@@ -63,28 +63,23 @@ def _kind(value: str) -> str:
         return "Boot time"
     return ""
 
+# The SQLite recipe (sql_recipe): the shared code runs this query; below,
+# each line's kind and any boot time in it.
+sql_file = "dwb"
+sql_query = """
+    SELECT CASE WHEN timeStamp > 0 THEN timeStamp END AS log_time,
+           COALESCE(value, '') AS value, COALESCE(key, '') AS key, id AS raw_log_id
+    FROM Logging ORDER BY timeStamp, id
+"""
+
 
 def run(paths):
-    from artifact_runner import log_note, open_db_readonly
+    from sql_recipe import sql_report_rows
 
-    conn = open_db_readonly(paths["dwb"])
-    try:
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "Logging" not in tables:
-            log_note("dwbCommon.db has no Logging table; nothing read")
-            return []
-        rows = []
-        for r in conn.execute("SELECT id, key, value, timeStamp FROM Logging ORDER BY timeStamp, id"):
-            value = r["value"] or ""
-            m = _BOOT.search(value)
-            rows.append({
-                "log_time": r["timeStamp"] if r["timeStamp"] and r["timeStamp"] > 0 else None,
-                "kind": _kind(value),
-                "value": value,
-                "boot_time": int(m.group(1)) if m else None,
-                "key": r["key"] or "",
-                "raw_log_id": r["id"],
-            })
-    finally:
-        conn.close()
+    rows = []
+    for r in sql_report_rows(paths, globals()):
+        boot = _BOOT.search(r["value"])
+        rows.append({"log_time": r["log_time"], "kind": _kind(r["value"]), "value": r["value"],
+                     "boot_time": int(boot.group(1)) if boot else None,
+                     "key": r["key"], "raw_log_id": r["raw_log_id"]})
     return rows

@@ -132,61 +132,6 @@ _INTERRUPT_REASON = {
 }
 
 
-def _column_exists(conn, table, column):
-    return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({table})"))
-
-
-def run(paths):
-    from artifact_runner import open_db_readonly
-
-    conn = open_db_readonly(paths["history"])
-
-    has_last_access = _column_exists(conn, "downloads", "last_access_time")
-    has_tab_url = _column_exists(conn, "downloads", "tab_url")
-
-    select_extra = ""
-    if has_last_access:
-        select_extra += ", last_access_time"
-    if has_tab_url:
-        select_extra += ", tab_url"
-
-    rows = conn.execute(f"""
-        SELECT id, start_time, end_time, target_path, state, danger_type,
-               interrupt_reason, opened, received_bytes, total_bytes
-               {select_extra}
-        FROM downloads
-    """).fetchall()
-    conn.close()
-
-    out = []
-    for r in rows:
-        keys = r.keys()
-        out.append({
-            "start_time": r["start_time"],
-            "end_time": r["end_time"],
-            "last_access_time": r["last_access_time"] if "last_access_time" in keys else None,
-            "tab_url": r["tab_url"] if "tab_url" in keys else "",
-            "target_path": r["target_path"],
-            "state": _STATE.get(r["state"], f"[unknown state: {r['state']}]"),
-            "danger_type": _DANGER_TYPE.get(r["danger_type"], f"[unknown danger_type: {r['danger_type']}]"),
-            "interrupt_reason": _INTERRUPT_REASON.get(
-                r["interrupt_reason"], f"[unknown interrupt_reason: {r['interrupt_reason']}]"
-            ),
-            "opened": bool(r["opened"]),
-            "received_bytes": r["received_bytes"],
-            "total_bytes": r["total_bytes"],
-            "raw_download_id": r["id"],
-            "download_link": _download_link(paths, r["target_path"]),
-        })
-    return out
-
-
-def _download_link(paths, target_path):
-    from artifact_runner import archive_has, device_path_to_ui_path
-    ui = device_path_to_ui_path(target_path)
-    return ui if archive_has(paths, ui) else ""
-
-
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
 # declared here, 2026-11-27). Each entry is its own report, named by
 # "script", made by artifact_runner._deleted_table_module and run
@@ -266,7 +211,7 @@ deleted_tables = [{'script': 'chrome_downloads_deleted',
   'file_key': 'history',
   'table': 'downloads',
   'label': 'Download',
-  'fields': {'id': 'download_id',
+  'fields': {'id': 'raw_download_id',
              'guid': 'guid',
              'target_path': 'target_path',
              'current_path': 'current_path',
@@ -301,3 +246,24 @@ deleted_tables = [{'script': 'chrome_downloads_deleted',
              'column': 'id',
              'table': 'downloads_url_chains',
              'key': 'id'}]}]
+
+# The SQLite recipe (sql_recipe): the shared code runs the first query this
+# History's schema has (older Chrome lacks last_access_time and tab_url;
+# the run log says which ran and why the others failed).
+_DOWNLOAD_REST = """target_path, state, danger_type, interrupt_reason,
+           COALESCE(opened, 0) <> 0 AS opened, received_bytes, total_bytes,
+           id AS raw_download_id FROM downloads"""
+sql_file = "history"
+sql_query = [
+    f"SELECT start_time, end_time, last_access_time, tab_url, {_DOWNLOAD_REST}",
+    f"SELECT start_time, end_time, last_access_time, '' AS tab_url, {_DOWNLOAD_REST}",
+    f"SELECT start_time, end_time, NULL AS last_access_time, tab_url, {_DOWNLOAD_REST}",
+    f"SELECT start_time, end_time, NULL AS last_access_time, '' AS tab_url, {_DOWNLOAD_REST}",
+]
+sql_labels = {
+    "state": ("state", {**_STATE, "*": "[unknown state: {}]"}),
+    "danger_type": ("danger_type", {**_DANGER_TYPE, "*": "[unknown danger_type: {}]"}),
+    "interrupt_reason": ("interrupt_reason", {**_INTERRUPT_REASON, "*": "[unknown interrupt_reason: {}]"}),
+    "opened": ("opened", {0: False, 1: True}),
+}
+sql_paths = {"download_link": ("target_path", {"device_path": True})}

@@ -98,28 +98,6 @@ core_fields = ["field_name", "value", "date_last_used", "inferred_site_title", "
 # autofill has no declared INTEGER PRIMARY KEY of its own (composite
 # name+value natural key) -- uses SQLite's implicit rowid directly, same
 # approach as keyword_search_terms elsewhere in this project.
-record_source = {
-    "label": "Autofill Entry",
-    "file_key": "web_data",
-    "table": "autofill",
-    "rowid_fields": ["raw_rowid"],
-}
-
-
-def _autofill_rows(db_path, source_label):
-    import chrome_shared
-
-    rows = chrome_shared.query_rows(
-        db_path, "SELECT rowid AS rid, name, value, date_created, date_last_used, count FROM autofill")
-    return [{
-        "field_name": r["name"],
-        "value": r["value"],
-        "count": r["count"],
-        "date_created": r["date_created"],
-        "date_last_used": r["date_last_used"],
-        "source": source_label,
-        "raw_rowid": r["rid"],
-    } for r in rows]
 
 
 def _nearest_prior_visit(events, target_seconds):
@@ -138,41 +116,6 @@ def _nearest_prior_visit(events, target_seconds):
     if idx < 0:
         return None
     return events[idx]
-
-
-def run(paths):
-    import chrome_shared
-
-    out = _autofill_rows(paths["web_data"], "Web Data")
-    if "account_web_data" in paths:
-        # Account Web Data doesn't always have an autofill table: absent on
-        # Android 15 CTF25 (schema 141), present but empty on CTF26 (145)
-        # and Android 14 JoshHickman (122). A missing table used to fail
-        # the whole parser, losing the Web Data rows too.
-        tables = {r["name"] for r in chrome_shared.query_rows(
-            paths["account_web_data"], "SELECT name FROM sqlite_master WHERE type='table'")}
-        if "autofill" in tables:
-            out += _autofill_rows(paths["account_web_data"], "Account Web Data (synced)")
-        else:
-            from artifact_runner import log_note
-            log_note("Account Web Data has no autofill table on this device "
-                     "(Chrome doesn't always create it), so no synced-account "
-                     "autofill entries could be read; Web Data was read as normal.")
-
-    history_events = chrome_shared.history_visits(paths["history"]) if "history" in paths else None
-    for row in out:
-        title = url = ""
-        seconds_before = None
-        if history_events is not None:
-            match = _nearest_prior_visit(history_events, row["date_created"])
-            if match is not None:
-                event_seconds, url, title = match
-                seconds_before = row["date_created"] - event_seconds
-        row["inferred_site_title"] = title
-        row["inferred_site_url"] = url
-        row["inferred_site_seconds_before"] = seconds_before
-
-    return out
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
@@ -249,3 +192,46 @@ deleted_tables = [{'script': 'chrome_autofill_deleted',
   'stable_id': ['name', 'value'],
   'version_fields': ['name', 'value'],
   'links': []}]
+
+# The SQLite recipe (sql_recipe): the shared code runs this query on Web
+# Data and on Account Web Data (synced), which Chrome doesn't always give
+# an autofill table (absent on Android 15 CTF25, schema 141; empty on
+# CTF26 and Android 14 JoshHickman): then the run log says so. Below, the
+# page History shows open just before each value was first saved.
+sql_file = "web_data"
+sql_query = """
+    SELECT name AS field_name, value, count, date_created, date_last_used,
+           'Web Data' AS source, rowid AS raw_rowid FROM autofill
+"""
+_ACCOUNT = {"sql_file": "account_web_data", "sql_query": """
+    SELECT name AS field_name, value, count, date_created, date_last_used,
+           'Account Web Data (synced)' AS source, rowid AS raw_rowid FROM autofill
+"""}
+record_source = [
+    {"label": "Autofill Entry", "file_key": "web_data", "table": "autofill",
+     "rowid_fields": ["raw_rowid"], "source_match": ["Web Data"]},
+    {"label": "Autofill Entry (synced)", "file_key": "account_web_data", "table": "autofill",
+     "rowid_fields": ["raw_rowid"], "source_match": ["Account Web Data (synced)"]},
+]
+
+
+def run(paths):
+    import chrome_shared
+    from sql_recipe import sql_report_rows
+
+    out = sql_report_rows(paths, globals())
+    if "account_web_data" in paths:
+        out += sql_report_rows(paths, _ACCOUNT)
+    history_events = chrome_shared.history_visits(paths["history"]) if "history" in paths else None
+    for row in out:
+        title = url = ""
+        seconds_before = None
+        if history_events is not None:
+            match = _nearest_prior_visit(history_events, row["date_created"])
+            if match is not None:
+                event_seconds, url, title = match
+                seconds_before = row["date_created"] - event_seconds
+        row["inferred_site_title"] = title
+        row["inferred_site_url"] = url
+        row["inferred_site_seconds_before"] = seconds_before
+    return out

@@ -34,7 +34,7 @@ def test_queries_are_tried_in_order_and_the_log_says_which(tmp_path):
     rows = sql_recipe.sql_report_rows(_db(tmp_path), {
         'sql_file': 'db', 'sql_query': ["SELECT a, newer_column FROM t", "SELECT a FROM t"]})
     assert [r['a'] for r in rows] == [1, 2]
-    assert any('used query 2 of 2' in n for n in take_open_notes())
+    assert any('used query 2 of 2 (query 1:' in n and 'newer_column' in n for n in take_open_notes())
     with pytest.raises(sqlite3.OperationalError):
         sql_recipe.sql_report_rows(_db(tmp_path), {'sql_file': 'db', 'sql_query': "SELECT nope FROM t"})
 

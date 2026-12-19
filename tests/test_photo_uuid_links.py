@@ -143,8 +143,9 @@ def test_every_path_column_is_linked_or_has_a_reason():
             continue
         declared = set()
         # sql_paths columns are linked by the SQLite recipe; "device_path" is
-        # one of its (and stored_paths') rules, not a column
-        declared |= set(getattr(mod, 'sql_paths', None) or ()) | {'device_path'}
+        # one of its (and stored_paths') rules and "sql_file" a declaration
+        # (a second query's), not columns
+        declared |= set(getattr(mod, 'sql_paths', None) or ()) | {'device_path', 'sql_file'}
         for attr in ('media_fields', 'link_fields', 'photo_uuid_fields'):
             declared |= set(getattr(mod, attr, None) or ())
         rs = getattr(mod, 'record_source', None) or []

@@ -46,11 +46,12 @@
     },
     "android:chrome_autofill": {
       "changelog": {
+        "12": "Declares its query (the SQLite recipe). Fix: Record hex for a synced row now reads Account Web Data; it read the row with the same id in Web Data.",
         "3": "record_source gained an explicit label ('Autofill Entry') -- the Hex panel's joined-record combo is now always visible even for a single entry, so an undeclared label would otherwise surface as a bare '?'.",
         "9": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "6eb32b4cc435e842",
-      "version": 9
+      "hash": "398ebbf401907534",
+      "version": 12
     },
     "android:chrome_autofill_deleted": {
       "changelog": {
@@ -127,17 +128,19 @@
     "android:chrome_downloads": {
       "changelog": {
         "11": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "14": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; each schema version tested against the old script.",
         "6": "record_source gained an explicit label ('Download'), same reason as chrome_autofill.py."
       },
-      "hash": "ad5aaf44ad22c559",
-      "version": 11
+      "hash": "f5b8893a2d7be295",
+      "version": 15
     },
     "android:chrome_downloads_deleted": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "The download id is now raw_download_id, as in Chrome Downloads (was download_id); a saved column layout for it needs redoing."
       },
-      "hash": "e9b77512d34e2ead",
-      "version": 3
+      "hash": "d5fd4d326d25427f",
+      "version": 4
     },
     "android:chrome_favicons": {
       "changelog": {
@@ -562,30 +565,33 @@
     "android:samsung_digital_wellbeing": {
       "changelog": {
         "1": "Adds Digital Wellbeing (Samsung): usage events from Samsung Digital Wellbeing's dwbCommon.db (usageEvents with foundPackages, or pkgName on newer builds), with class name and the UsageEvents name for each code. On the Galaxy A53 image all 251 events in Usage Stats' range match Usage Stats at a fixed 3,275 ms offset.",
+        "10": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; each schema version tested against the old script.",
         "2": "Declares what Event Time means for the Timeline, with the 3.275 s caution. Report output unchanged.",
         "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged.",
         "6": "No change to this report's rows: its file changed for its deleted-records report (events now compare the event itself).",
         "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "92a770504f7e4432",
-      "version": 7
+      "hash": "ae4b79b1677ce0cd",
+      "version": 11
     },
     "android:samsung_digital_wellbeing_deleted": {
       "changelog": {
         "3": "An event is never edited: a record that differs from the live event under its id is now Deleted, not Changed (stable_id).",
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "Columns named as in Digital Wellbeing (Samsung): event_time, event_code, class_name, instance_id, raw_event_id (were timeStamp, eventType, className, instanceId, eventId); a saved column layout for them needs redoing."
       },
-      "hash": "862cb4a04c2f8df4",
-      "version": 4
+      "hash": "2b809d2187b96413",
+      "version": 5
     },
     "android:samsung_digital_wellbeing_log": {
       "changelog": {
         "1": "Adds Digital Wellbeing (Samsung) - Log: Samsung Digital Wellbeing's Logging table, with clock set (TIME_SET), boot, boot time and time zone lines marked by kind and the computed boot time read out. Galaxy A53 image: 130 lines, 20 TIME_SET.",
         "2": "Declares what Log Time means for the Timeline; Boot Time is marked as not an event. Report output unchanged.",
-        "3": "Timeline meaning reworded: the time stored with the log line. Report output unchanged."
+        "3": "Timeline meaning reworded: the time stored with the log line. Report output unchanged.",
+        "6": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; each schema version tested against the old script."
       },
-      "hash": "de575b14340879de",
-      "version": 3
+      "hash": "8be2315e43678e2a",
+      "version": 6
     },
     "android:settings_secure": {
       "changelog": {

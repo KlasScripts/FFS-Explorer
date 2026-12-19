@@ -63,17 +63,19 @@ def sql_report_rows(paths, decl) -> list:
     conn = open_db_readonly(paths[key])
     try:
         last = None
+        failed = []
         for i, query in enumerate(queries, 1):
             try:
                 cur = conn.execute(query)
             except sqlite3.OperationalError as error:   # a column or table this version lacks
                 last = error
+                failed.append(f"query {i}: {error}")
                 continue
             cols = [d[0] for d in cur.description]
             rows = [dict(zip(cols, values)) for values in cur.fetchall()]
             if len(queries) > 1:
                 log_note(f"{key}: used query {i} of {len(queries)}"
-                         + (f" (the earlier ones failed: {last})" if last else ""))
+                         + (f" ({'; '.join(failed)})" if failed else ""))
             if linked:
                 from artifact_runner import archive_path_of
             for row in rows:

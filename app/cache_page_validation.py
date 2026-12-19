@@ -77,7 +77,21 @@ class _PreviewRequests(QWebEngineUrlRequestInterceptor):
 # out replay's 2.5 s (2026-12-15). Each page keeps its own view, and each
 # lane its own preview profile: the preview profile's request filter lets
 # through only the one page it is checking.
-LANES = 4
+# One lane per physical core, 4 to 16 (2026-12-19, 10-core Mac): the verdicts
+# of all 340 CTF23 Safari pages and 141 Android Chrome pages were identical
+# at 4 and 16 lanes (94 s -> 29 s, 62 s -> 18 s); at 24, two pages went from
+# blank to unverified: an overloaded machine draws late, and a late page
+# could be judged blank and left out, so more lanes than tested are not used.
+def _lanes() -> int:
+    try:
+        from worker_counts import physical_cores
+        cores = physical_cores()
+    except Exception:
+        cores = 4
+    return max(4, min(16, cores))
+
+
+LANES = _lanes()
 REPLAY_WAIT_MS = 2500     # how long a replayed page's scripts get to draw
 REPLAY_STEP_MS = 500      # how often replay looks in that time
 

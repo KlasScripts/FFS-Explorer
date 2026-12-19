@@ -14,6 +14,7 @@ finds no rows, which removes the table: rows from an earlier run must never
 be shown as if the latest run had found them.
 """
 
+import os
 import sqlite3
 
 
@@ -64,6 +65,37 @@ def write_artifact_results(
     )
     case_conn.commit()
     return len(rows)
+
+
+def merge_artifact_table(case_conn: sqlite3.Connection, script_name: str, part_path: str) -> int:
+    """Replace artifact_<script_name> in the case database with the table a
+    worker wrote to its own temporary database *part_path*
+    (parallel_reports.run_job), in one transaction and inside SQLite (no
+    rows through Python): the old table is never seen half replaced. No
+    table in the part (no rows) removes the case's table, as
+    write_artifact_results does. Returns the row count. The part file is
+    deleted."""
+    table = f"artifact_{script_name}"
+    case_conn.commit()
+    case_conn.execute("ATTACH DATABASE ? AS part", (part_path,))
+    try:
+        found = case_conn.execute(
+            "SELECT sql FROM part.sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+        count = 0
+        with case_conn:
+            case_conn.execute(f'DROP TABLE IF EXISTS main."{table}"')
+            if found:
+                case_conn.execute(found[0].replace(f'CREATE TABLE "{table}"',
+                                                   f'CREATE TABLE main."{table}"', 1))
+                case_conn.execute(f'INSERT INTO main."{table}" SELECT * FROM part."{table}"')
+                count = case_conn.execute(f'SELECT count(*) FROM main."{table}"').fetchone()[0]
+    finally:
+        case_conn.execute("DETACH DATABASE part")
+    try:
+        os.remove(part_path)
+    except OSError:
+        pass
+    return count
 
 
 def load_artifact_results(

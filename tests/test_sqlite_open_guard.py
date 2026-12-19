@@ -30,6 +30,7 @@ ALLOWED = {
     'app/artifact_viewer.py': (2, 'caseresults.db report table: filter and sort workers'),
     'app/case_names.py': (1, 'casecache.db name update'),
     'app/report_extras.py': (1, 'caseresults.db report table, read-only (saved report extras)'),
+    'app/parallel_reports.py': (1, 'a worker\'s own temporary results file (one report, merged into caseresults.db)'),
     'app/mcp_server.py': (2, 'caseresults.db for the MCP tools (evidence goes through '
                              '_extract_sqlite_ro -> sqlite_reader)'),
     'app/sqlite_carve.py': (2, '_readonly_connection: an in-memory (or temp) read-only copy of '

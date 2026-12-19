@@ -83,6 +83,19 @@ def tree_parent(platform: str, script_name: str):
     return ((_load().get(platform) or {}).get(script_name) or {}).get("under")
 
 
+def run_options(platform: str, script_name: str, mod=None) -> dict:
+    """How Run Artifact Parsers schedules a report (parallel_reports.py),
+    from its entry in the store: "shares_work" (reports naming the same
+    value run in one worker, in order, so the work they share is done once,
+    e.g. one Chrome cache parse for Media and Pages) and "run": "first"
+    (started before the others: the Unified Log, the longest by far). A deleted-records report takes its main report's."""
+    data = _load().get(platform) or {}
+    entry = data.get(script_name) or {}
+    if not entry and getattr(mod, 'deleted_table_of', None):
+        entry = data.get(mod.deleted_table_of) or {}
+    return {k: entry[k] for k in ("shares_work", "run") if k in entry}
+
+
 def is_overview(platform: str, script_name: str, mod=None) -> bool:
     """True for the report an app node opens: the module's own
     is_group_overview, or "group_overview" on its entry in the store (for

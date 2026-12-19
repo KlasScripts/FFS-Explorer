@@ -82,6 +82,8 @@ not finished.
 
 Selecting AirDrop also selects **Unified Logs — Selected Records** when the archive contains Unified Logs. The parent runs first and stores the shared selection in the case database. AirDrop reads its matching records from that database and combines them in one report with Photos and Biome observations.
 
+**Several reports at once.** The reports run on worker processes, one per core but one (the CPU-heavy worker setting, Preferences ▸ Performance), longest first by each report's last run time. A report always runs in the same worker as its deleted-records reports, the report it needs, and any report sharing work with it (Chrome Cache Media and Pages parse the cache once). Each worker writes a report to a temporary file in the case folder; the app copies that table into `caseresults.db` as each report finishes, so only the app writes the case database, and the log lists each report with how long it took. The Unified Log reports start first, because they take longest by far, and the other reports run beside them. A run of one report runs it in the app's own process.
+
 For each report chosen:
 
 | Stage | What it does |
@@ -90,8 +92,8 @@ For each report chosen:
 | Extract | Copies those files from the zip into the case folder, each database with its `-wal`/`-journal` beside it, declared or not. Evidence databases are opened read-only, in the committed view (WAL applied). |
 | Run | Runs the parser script; it returns the report's rows. |
 | Deleted records | For a report that declares deleted tables: the deleted and older records of those tables, each as its own report (one carve per database). |
-| Cache page check | For cache page reports: each rebuilt page is loaded once as a preview and once as an offline replay; a page blank in both is left out. |
-| Save | Writes the rows to `caseresults.db`, with the parser's version and a run log entry. |
+| Cache page check | For cache page reports: each rebuilt page is loaded once as a preview and once as an offline replay; a page blank in both is left out. Done by the app's window (web views), so a worker sends these reports' rows back to the app. |
+| Save | Writes the rows to `caseresults.db` (from a worker's temporary file, in one step), with the parser's version and a run log entry holding when the report started and finished. |
 | Attachment links | Records which files the report's rows point to, for the File Browser's Linked Report column. |
 | Report extras | Saves what opening the report needs: row count, which columns have values, media paths, and the Chat Groups index. |
 

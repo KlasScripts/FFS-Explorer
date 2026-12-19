@@ -1,5 +1,5 @@
 {
-  "_note": "Which category (and, for an app with several reports, which app) each artifact report is listed under in Run Artifact Parsers and the Artifact Viewer. Kept here, not in the parsers, so a parser's version (a hash of its file) does not change. A parser's own `category` / `app_group_label` declaration wins over this file. Categories must be one of 'categories'.",
+  "_note": "Which category (and, for an app with several reports, which app) each artifact report is listed under in Run Artifact Parsers and the Artifact Viewer. Kept here, not in the parsers, so a parser's version (a hash of its file) does not change. A parser's own `category` / `app_group_label` declaration wins over this file. Categories must be one of 'categories'. Two keys say how Run Artifact Parsers schedules a report (app/parallel_reports.py): \"shares_work\" (reports naming the same value run in one worker, in order, so shared work such as one cache parse is done once) and \"run\": \"first\" (started before the other reports, which run beside it).",
   "categories": [
     "Chats & Messaging",
     "Browsers",
@@ -34,11 +34,13 @@
       "app": "Chrome"
     },
     "chrome_cache_media": {
+      "shares_work": "chrome_cache",
       "category": "Browsers",
       "app": "Chrome",
       "label": "Chrome Cache Media"
     },
     "chrome_cache_pages": {
+      "shares_work": "chrome_cache",
       "category": "Browsers",
       "app": "Chrome",
       "label": "Chrome Cache Pages"
@@ -106,6 +108,7 @@
       "category": "Device & App Info"
     },
     "files_by_google_likely_viewer": {
+      "shares_work": "files_by_google_glide",
       "category": "Media & Files",
       "app": "Google Files",
       "label": "Full-screen Views (likely)"
@@ -124,11 +127,13 @@
       "label": "Sessions"
     },
     "files_by_google_thumbs": {
+      "shares_work": "files_by_google_glide",
       "category": "Media & Files",
       "app": "Google Files",
       "label": "Thumbnails"
     },
     "files_by_google_viewer_thumbs": {
+      "shares_work": "files_by_google_glide",
       "category": "Media & Files",
       "app": "Google Files"
     },
@@ -256,9 +261,11 @@
       "label": "Intent Images"
     },
     "safari_cache_media": {
+      "shares_work": "safari_cache",
       "label": "Safari Cache Media"
     },
     "safari_cache_pages": {
+      "shares_work": "safari_cache",
       "label": "Safari Cache Pages"
     },
     "safari_cache_records": {
@@ -280,6 +287,7 @@
       "label": "App Launches"
     },
     "unified_log_important": {
+      "run": "first",
       "label": "Unified Log"
     },
     "unified_log_link_opens": {

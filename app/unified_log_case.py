@@ -158,12 +158,38 @@ def _log_input(temporary, source, entries, open_entry, cancelled=lambda: False):
     return folder if _stage_capture(source, entries, open_entry, folder, cancelled) else None
 
 
+# Memory one decoder worker needs (its string caches), and the helper's own:
+# CTF23 iOS 16.5 peaked at 1.7 GB with 4 workers and 2.8 GB with 10
+# (2026-12-19), about 180 MB a worker over 1 GB.
+_WORKER_BYTES = 400 * 1024 * 1024
+_HELPER_BYTES = 1536 * 1024 * 1024
+
+
+def decoder_workers() -> int:
+    """Decoder threads: one per physical core (the decoding is CPU-bound; the
+    output is the same for any count), fewer when free memory would not hold
+    them. Was at most 8 until 2026-12-19, which left most of a large
+    workstation idle."""
+    try:
+        from worker_counts import physical_cores
+        cores = physical_cores()
+    except Exception:
+        cores = os.cpu_count() or 1
+    try:
+        import psutil
+        free = psutil.virtual_memory().available
+        cores = min(cores, max(1, (free - _HELPER_BYTES) // _WORKER_BYTES))
+    except Exception:
+        pass
+    return max(1, int(cores))
+
+
 def _scan(db, binary, capture, source, entries, open_entry, rule="airdrop"):
     with TemporaryDirectory(prefix="ffs-unified-") as temporary:
         folder = _log_input(temporary, source, entries, open_entry)
         if folder is None:
             return False
-        workers = min(8, os.cpu_count() or 1)
+        workers = decoder_workers()
         options = {"index_path": Path(temporary) / "ranges.json"} if rule == "shared" else {}
         with closing(iter_logarchive(binary, folder, workers=workers, rule=rule, **options)) as records:
             save_log_rows(records, db, capture, rule, prefiltered=True)
@@ -228,7 +254,7 @@ def window_records(zip_path, case_dir, adapter, start_ms, end_ms, cancelled=lamb
     binary = _require_helper()
     version = sha256(binary.read_bytes()).hexdigest()
     open_entry = _make_zip_entry_opener(zip_path, view)
-    workers = min(8, os.cpu_count() or 1)
+    workers = decoder_workers()
     found = False
     for source, entries in sorted(captures.items()):
         if cancelled():
@@ -317,7 +343,7 @@ def search_records(zip_path, case_dir, adapter, term, exact=True, cancelled=lamb
         raise ValueError("No Unified Log capture was found")
     binary = _require_helper()
     open_entry = _make_zip_entry_opener(zip_path, view)
-    workers = os.cpu_count() or 1
+    workers = decoder_workers()
     found = False
     for number, (source, entries) in enumerate(sorted(captures.items()), 1):
         if cancelled():

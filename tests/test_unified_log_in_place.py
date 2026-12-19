@@ -140,3 +140,17 @@ def test_search_all_shows_no_dialog_of_its_own(monkeypatch):
     host.all_mode = True
     host._ul_open_dialog("bob", exact=True)
     assert host._ul_dialog is None and first._button.text() == "Close"
+
+
+def test_decoder_threads_follow_cores_and_free_memory(monkeypatch):
+    import psutil
+    import worker_counts
+    from types import SimpleNamespace
+    monkeypatch.setattr(worker_counts, "physical_cores", lambda: 32)
+    gib = 1024 ** 3
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=64 * gib))
+    assert unified_log_case.decoder_workers() == 32          # no cap of 8 any more
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=int(3.5 * gib)))
+    assert unified_log_case.decoder_workers() == 5           # (3.5 GB - 1.5 GB) / 400 MB
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=gib))
+    assert unified_log_case.decoder_workers() == 1

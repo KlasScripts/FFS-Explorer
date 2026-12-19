@@ -18,6 +18,9 @@ from PySide6.QtWidgets import (
     QTreeWidget, QTreeWidgetItem, QHeaderView,
 )
 import artifact_categories
+import parallel_reports
+import time
+from artifact_db import write_artifact_results
 from PySide6.QtCore import (
     QTimer, Qt, QThread, Signal, Slot, QAbstractTableModel, QModelIndex,
     QSettings, QSize, QSignalBlocker,
@@ -27,7 +30,7 @@ from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QToolButton
 
 from timeline import UNIFIED_LOG_WINDOW_MINUTES, to_unix_seconds
 from db_utils import _open_results_db, start_run_log, complete_run_log, load_last_run
-from zip_cd_cache import CachedZipView, load as _zcd_load, is_capture_alias, capture_marker
+from zip_cd_cache import CachedZipView, load as _zcd_load
 from highlight_delegate import HighlightDelegate
 from artifact_media import (
     MediaThumbnailDelegate, WebpageThumbnailRenderer, THUMB_CELL_SIZE,
@@ -1182,46 +1185,16 @@ _ART_CHATS = "__art_chats__:"      # "Chat Groups (N)" folder: shows the whole r
 _ART_CHAT  = "__art_chat__:"       # one chat: <script>\x1f<key> — the report scoped to it
 
 
-class _RecordingZipView:
-    """Wraps the CachedZipView a parser run reads through and records every
-    entry name it asks for — every artifact_runner read goes through
-    getinfo() (see ArtifactRunnerWorker.run), so this sees exactly which
-    files a parser touched without changing any parser."""
-
-    def __init__(self, view):
-        self._view = view
-        self.touched: set[str] = set()
-
-    def getinfo(self, name):
-        self.touched.add(name)
-        return self._view.getinfo(name)
-
-    def __getattr__(self, attr):
-        return getattr(self._view, attr)
+# moved to parallel_reports (its worker processes use them); same names here
+from parallel_reports import (RecordingZipView as _RecordingZipView,  # noqa: E402
+                              earlier_capture_warnings as _earlier_capture_warnings)
 
 
-def _earlier_capture_warnings(touched, earlier: dict) -> list[str]:
-    """Run-log lines for files a parser read that have an earlier capture in
-    the zip (ASSUMPTIONS.md A-72) — the file itself, or its -wal/-shm/
-    -journal, since an earlier capture of a sidecar holds an earlier state
-    of the same database. *earlier* maps a real entry name to the names
-    zip_cd_cache gave its earlier copies. Parsers read only the latest copy;
-    this tells the examiner the others exist (owner's decision, run log
-    only, 2026-10-20)."""
-    lines = []
-    seen = set()
-    for name in sorted(touched):
-        for cand in (name, name + '-wal', name + '-shm', name + '-journal'):
-            if cand in seen or cand not in earlier:
-                continue
-            seen.add(cand)
-            copies = ', '.join(c.rsplit('/', 1)[-1] for c in earlier[cand])
-            caps = ', '.join(capture_marker(c).strip(' []') for c in earlier[cand])
-            lines.append(
-                f"  WARNING: an earlier capture of {cand.lstrip('/')} exists "
-                f"({caps}). This parser read only the latest copy. You may "
-                f"wish to review the earlier one: {copies}")
-    return lines
+def _run_seconds_text(seconds) -> str:
+    """How long a report took, for the run log ("4.2 s", "2 min 5 s")."""
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    return f"{int(seconds // 60)} min {int(seconds % 60)} s"
 
 
 def with_deleted_reports(selected: list) -> list:
@@ -1312,9 +1285,6 @@ class ArtifactRunnerWorker(QThread):
         return kept
 
     def run(self):
-        from artifact_runner import run_artifact
-        from artifact_db import write_artifact_results, build_attachment_links
-
         try:
             case_conn = _open_results_db(self._case_dir)
         except Exception as exc:
@@ -1323,17 +1293,10 @@ class ArtifactRunnerWorker(QThread):
             return
 
         # CachedZipView (the local .zcd sidecar), never a raw
-        # zipfile.ZipFile on the main archive — this project's own
-        # standing Convention has no exception for this case. Confirmed
-        # safe: every real use of zip_obj in artifact_runner.py
-        # (_make_zip_byte_reader, _extract_candidate) only ever calls
-        # .namelist()/.getinfo() on it — metadata-only, exactly what
-        # CachedZipView provides — routing every actual byte read through
-        # ZipEntry itself, never zip_obj.read(name) directly (the one
-        # convenience method CachedZipView deliberately doesn't
-        # replicate). case_dir is always set for this worker (a parser
-        # run only ever happens inside an already-loaded case), so .zcd
-        # is already guaranteed to exist by the time this runs.
+        # zipfile.ZipFile on the main archive: every use of zip_obj in
+        # artifact_runner.py only calls .namelist()/.getinfo() on it and
+        # reads bytes through ZipEntry. case_dir is always set for this
+        # worker, so the .zcd exists.
         try:
             infos = _zcd_load(self._zip_path, self._case_dir)
             if infos is None:
@@ -1347,10 +1310,7 @@ class ArtifactRunnerWorker(QThread):
 
         # Real entry name -> the names of its earlier captures (A-72).
         # Empty for almost every archive, and then nothing is wrapped.
-        earlier: dict[str, list[str]] = {}
-        for info in infos:
-            if is_capture_alias(info.filename):
-                earlier.setdefault(info.orig_filename, []).append(info.filename)
+        earlier = parallel_reports.earlier_captures(infos)
 
         try:
             required = {getattr(module, 'requires_report', None) for _, module in self._selected}
@@ -1363,113 +1323,224 @@ class ArtifactRunnerWorker(QThread):
                         matches = getattr(module, 'matches_archive_entry', None)
                         if matches is None or any(map(matches, names)):
                             available[script_name] = module
-            failed = set()
-            # work several reports of this run share (run_artifact's *shared*)
+            items = with_deleted_reports(with_required_reports(self._selected, available))
+            jobs = parallel_reports.plan_jobs(
+                self._platform, items, parallel_reports.last_durations(case_conn))
+            if self.parallel and len(jobs) > 1:
+                left = self._run_on_pool(case_conn, jobs)
+            else:
+                left = jobs
+            # work several reports of one in-process run share
+            # (run_artifact's *shared*)
             shared = {}
-            selected = with_required_reports(self._selected, available)
-            for script_name, module in with_deleted_reports(selected):
-                prerequisite = getattr(module, 'requires_report', None)
-                label = getattr(module, 'name', script_name)
-                self.log.emit(f"Running: {label}…")
-                reader = _RecordingZipView(zip_obj) if earlier else zip_obj
-                run_id = None
-                try:
-                    import parser_versions
-                    version = parser_versions.get_current_version(self._platform, script_name)
-                    # device_wide parsers (app_report.py) derive has_parser/
-                    # score from the FULL set of available parsers, not just
-                    # their own script — recording a coverage fingerprint
-                    # alongside the ordinary per-script version lets the
-                    # "newer parser version available" banner also catch a
-                    # DIFFERENT parser having changed since this last ran.
-                    # See parser_versions.get_coverage_fingerprint's own
-                    # docstring.
-                    fingerprint = (parser_versions.get_coverage_fingerprint(self._platform)
-                                  if getattr(module, 'device_wide', False) else None)
-                    run_id = start_run_log(case_conn, f'artifact_{script_name}',
-                                           parser_version=version,
-                                           coverage_fingerprint=fingerprint)
-                except Exception:
-                    pass
-                if prerequisite in failed:
-                    rows, error = [], f"Required report {prerequisite} failed"
-                else:
-                    rows, error = run_artifact(
-                        script_name, module,
-                        self._zip_path, self._adapter,
-                        case_dir=self._case_dir,
-                        zip_obj=reader,
-                        guid_to_bundle=self._guid_to_bundle,
-                        shared=shared,
-                    )
-                if earlier:
-                    for line in _earlier_capture_warnings(reader.touched, earlier):
-                        self.log.emit(line)
-                from artifact_runner import take_open_notes
-                for line in take_open_notes():
-                    self.log.emit(line)
-                if error:
-                    failed.add(script_name)
-                    self.log.emit(f"  Error: {error}")
-                    # The run stays incomplete; its error is kept so the
-                    # report can say why its rows are from an earlier run
-                    # (see _update_art_version_banner).
-                    if run_id is not None:
-                        try:
-                            case_conn.execute('UPDATE run_log SET notes=? WHERE id=?',
-                                              (str(error)[:2000], run_id))
-                            case_conn.commit()
-                        except Exception:
-                            pass
-                else:
-                    replay_fields = getattr(module, 'replay_fields', None)
-                    if rows and replay_fields:
-                        rows = self._filter_cache_pages(rows, replay_fields)
-                        for row in rows:
-                            row.pop('preview_validation')
-                    count = write_artifact_results(case_conn, script_name, rows)
-                    self.log.emit(f"  Done — {count} rows written.")
-                    # What opening the report needs (filled columns, media
-                    # paths, Chat Groups), saved now so opening it never
-                    # scans every row (report_extras.py).
-                    if count:
-                        try:
-                            import report_extras
-                            report_extras.build_all(self._case_dir, script_name, module)
-                        except Exception as exc:
-                            self.log.emit(f"  Report extras not saved ({exc}); they are "
-                                          "worked out when the report is opened.")
-                    if run_id is not None:
-                        try:
-                            complete_run_log(case_conn, run_id,
-                                             processed=count, output_rows=count)
-                        except Exception:
-                            pass
-                    self._register_attachment_links(
-                        case_conn, script_name, module, rows, label)
+            failed = set()
+            for job in left:
+                for script_name, module in job.items:
+                    self._run_here(case_conn, zip_obj, earlier, script_name, module,
+                                   shared, failed)
         except Exception as exc:
             self.log.emit(f"\nUnexpected error: {exc}")
         finally:
             case_conn.close()
-            # CachedZipView holds no real handle of its own (each read
-            # opens/closes its own file internally, see zip_entry.ZipEntry)
-            # -- unlike the raw zipfile.ZipFile this replaced, there is
-            # nothing to close here. A real, self-inflicted regression:
-            # this `zip_obj.close()` call survived the zipfile->CachedZipView
-            # swap and raised AttributeError on every single run since,
-            # which — because it fired inside `finally`, after the `except`
-            # above had already handled the try block's own exceptions —
-            # propagated straight out of run() uncaught, meaning
-            # self.done.emit() a few lines below was NEVER reached. Every
-            # caller waiting on that signal (the Photos.sqlite quick-process
-            # offer's QProgressDialog, and the main "Run Artifact Parsers"
-            # dialog) hung forever with no error shown, since a QThread's
-            # own unhandled exception doesn't crash the app or surface in
-            # the GUI, only prints to stderr. Found via a direct user
-            # report: "went to the DCIM folder... it is not completing."
+            # CachedZipView holds no handle of its own (each read opens
+            # and closes its own file): nothing to close here. A
+            # zip_obj.close() left here once raised in this finally and
+            # done was never emitted, so every caller waited forever.
 
         self.log.emit("\nAll selected parsers finished.")
         self.done.emit()
+
+    # Worker processes for runs of more than one job (parallel_reports.py).
+    # False runs every report in this thread, one at a time.
+    parallel = True
+
+    def _start_log(self, case_conn, script_name, module):
+        try:
+            import parser_versions
+            version = parser_versions.get_current_version(self._platform, script_name)
+            # device_wide parsers (app_report.py) derive has_parser/score
+            # from the FULL set of available parsers: a coverage
+            # fingerprint beside the per-script version lets the "newer
+            # parser version available" banner also catch a DIFFERENT
+            # parser having changed (parser_versions.get_coverage_fingerprint).
+            fingerprint = (parser_versions.get_coverage_fingerprint(self._platform)
+                           if getattr(module, 'device_wide', False) else None)
+            return start_run_log(case_conn, f'artifact_{script_name}',
+                                 parser_version=version, coverage_fingerprint=fingerprint)
+        except Exception:
+            return None
+
+    def _report_error(self, case_conn, run_id, error):
+        self.log.emit(f"  Error: {error}")
+        # The run stays incomplete; its error is kept so the report can say
+        # why its rows are from an earlier run (_update_art_version_banner).
+        if run_id is not None:
+            try:
+                case_conn.execute('UPDATE run_log SET notes=? WHERE id=?',
+                                  (str(error)[:2000], run_id))
+                case_conn.commit()
+            except Exception:
+                pass
+
+    def _report_done(self, case_conn, script_name, module, run_id, count, seconds=None):
+        took = f" ({_run_seconds_text(seconds)})" if seconds is not None else ""
+        self.log.emit(f"  Done — {count} rows written{took}.")
+        # What opening the report needs (filled columns, media paths, Chat
+        # Groups), saved now so opening it never scans every row
+        # (report_extras.py).
+        if count:
+            try:
+                import report_extras
+                report_extras.build_all(self._case_dir, script_name, module)
+            except Exception as exc:
+                self.log.emit(f"  Report extras not saved ({exc}); they are "
+                              "worked out when the report is opened.")
+        if run_id is not None:
+            try:
+                complete_run_log(case_conn, run_id, processed=count, output_rows=count)
+            except Exception:
+                pass
+
+    def _write_page_rows(self, case_conn, script_name, module, rows):
+        """A cache pages report's rows: the page check (window's web views),
+        then written as any report. Returns the count."""
+        if rows:
+            rows = self._filter_cache_pages(rows, module.replay_fields)
+            for row in rows:
+                row.pop('preview_validation')
+        count = write_artifact_results(case_conn, script_name, rows)
+        return count, rows
+
+    def _run_here(self, case_conn, zip_obj, earlier, script_name, module, shared, failed):
+        """One report in this thread (a run of one job, or when worker
+        processes can't be used)."""
+        from artifact_runner import run_artifact, take_open_notes
+        prerequisite = getattr(module, 'requires_report', None)
+        label = getattr(module, 'name', script_name)
+        self.log.emit(f"Running: {label}…")
+        reader = _RecordingZipView(zip_obj) if earlier else zip_obj
+        run_id = self._start_log(case_conn, script_name, module)
+        started = time.monotonic()
+        if prerequisite in failed:
+            rows, error = [], f"Required report {prerequisite} failed"
+        else:
+            rows, error = run_artifact(
+                script_name, module, self._zip_path, self._adapter,
+                case_dir=self._case_dir, zip_obj=reader,
+                guid_to_bundle=self._guid_to_bundle, shared=shared)
+        if earlier:
+            for line in _earlier_capture_warnings(reader.touched, earlier):
+                self.log.emit(line)
+        for line in take_open_notes():
+            self.log.emit(line)
+        if error:
+            failed.add(script_name)
+            self._report_error(case_conn, run_id, error)
+            return
+        if getattr(module, 'replay_fields', None):
+            count, rows = self._write_page_rows(case_conn, script_name, module, rows)
+        else:
+            count = write_artifact_results(case_conn, script_name, rows)
+        self._report_done(case_conn, script_name, module, run_id, count,
+                          time.monotonic() - started)
+        self._register_attachment_links(case_conn, script_name, module, rows, label)
+
+    def _run_on_pool(self, case_conn, jobs):
+        """Run *jobs* on worker processes (parallel_reports.run_job), each
+        report's table merged into caseresults.db here as its job finishes.
+        Returns the jobs not run (worker processes could not be used): the
+        caller runs them here."""
+        import pickle
+        import shutil
+        import tempfile
+        from concurrent.futures import as_completed
+        from parent_watch import spawn_pool
+        try:
+            pickle.dumps((self._adapter, self._guid_to_bundle))
+        except Exception as exc:
+            self.log.emit(f"Running the reports one at a time ({exc}).")
+            return jobs
+        temp_dir = tempfile.mkdtemp(prefix='.report_parts-', dir=self._case_dir)
+        modules = {name: mod for job in jobs for name, mod in job.items}
+        workers = parallel_reports.pool_size(len(jobs))
+        left = []
+        try:
+            try:
+                pool = spawn_pool(workers)
+            except Exception as exc:
+                self.log.emit(f"Running the reports one at a time ({exc}).")
+                return jobs
+            n = sum(len(job.items) for job in jobs)
+            self.log.emit(f"Running {n} reports on {workers} worker processes "
+                          f"(results are listed as each finishes)…")
+            with pool:
+                futures = {}
+                for job in jobs:
+                    spec = {'platform': self._platform, 'names': job.names,
+                            'zip_path': self._zip_path, 'case_dir': self._case_dir,
+                            'adapter': self._adapter, 'guid_to_bundle': self._guid_to_bundle,
+                            'temp_dir': temp_dir, 'failed': []}
+                    futures[pool.submit(parallel_reports.run_job, spec)] = job
+                for future in as_completed(futures):
+                    job = futures[future]
+                    try:
+                        results = future.result()
+                    except Exception as exc:
+                        results = [{'name': name, 'error': "the worker process stopped "
+                                    f"({type(exc).__name__}: {exc})", 'count': 0,
+                                    'log': [], 'seconds': None} for name in job.names]
+                    for result in results:
+                        self._take_result(case_conn, modules[result['name']], result)
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        return left
+
+    def _take_result(self, case_conn, module, result):
+        """One report a worker process ran: logged, its table merged, its
+        run_log row, extras and attachment links saved as _run_here does."""
+        from artifact_db import merge_artifact_table
+        script_name = result['name']
+        label = getattr(module, 'name', script_name)
+        self.log.emit(f"Finished: {label}")
+        run_id = self._start_log(case_conn, script_name, module)
+        if run_id is not None and result.get('seconds') is not None:
+            # run_at is when the worker started it, so run_log keeps how
+            # long each report takes (parallel_reports.last_durations)
+            try:
+                started = datetime.now(timezone.utc) - timedelta(seconds=result['seconds'])
+                case_conn.execute('UPDATE run_log SET run_at=? WHERE id=?',
+                                  (started.strftime('%Y-%m-%dT%H:%M:%S'), run_id))
+                case_conn.commit()
+            except Exception:
+                pass
+        for line in result.get('log') or ():
+            self.log.emit(line)
+        if result.get('error'):
+            self._report_error(case_conn, run_id, result['error'])
+            return
+        try:
+            if 'rows' in result:
+                count, rows = self._write_page_rows(case_conn, script_name, module, result['rows'])
+                links = None
+            else:
+                count = merge_artifact_table(case_conn, script_name, result['part'])
+                rows, links = None, result.get('links')
+        except Exception as exc:
+            self._report_error(case_conn, run_id, f"saving the report failed: {exc}")
+            return
+        self._report_done(case_conn, script_name, module, run_id, count, result.get('seconds'))
+        if rows is not None:
+            self._register_attachment_links(case_conn, script_name, module, rows, label)
+        elif result.get('links_error'):
+            self.log.emit(f"  Attachment linking skipped: {result['links_error']}")
+        else:
+            try:
+                from db_utils import save_attachment_links
+                save_attachment_links(case_conn, script_name, links or [])
+                if links:
+                    self.log.emit(f"  Linked {len(links)} attachment(s) to this report.")
+            except Exception as exc:
+                self.log.emit(f"  Attachment linking skipped: {exc}")
 
     def _register_attachment_links(self, case_conn, script_name: str, module,
                                     rows: list[dict], label: str) -> None:

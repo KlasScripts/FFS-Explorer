@@ -1,6 +1,7 @@
 mod archive;
 mod candidate;
 mod json_rules;
+mod predicate;
 mod search;
 
 use chrono::SecondsFormat;
@@ -17,7 +18,7 @@ use std::error::Error;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -48,24 +49,28 @@ const SHARED_RULES: [&str; 3] = [
 /// Decode *files* (layout paths) of *archive* in order. Oversize payloads
 /// and format strings are read from the whole archive. *done* is told each
 /// file's size once it is decoded.
+/// Decode the files *next* hands out (their index in *files*) until it gives
+/// none, calling *done*(index, size) after each whole file.
 fn visit_files(
     archive: &archive::Archive,
     files: &[String],
-    mut done: impl FnMut(u64),
+    mut next: impl FnMut() -> Option<usize>,
+    mut done: impl FnMut(usize, u64),
     mut callback: impl for<'a, 'b> FnMut(LogEntry<'a, 'b>) -> std::ops::ControlFlow<()>,
 ) -> io::Result<()> {
     let resolver = TimestampResolver::new(load_timesync_data(archive)?);
     let storage = StringStorage::new(archive);
     let strings = StringCatalog::new(&storage);
     let oversize_cache = OversizeCache::with_provider(archive);
-    for file in files {
+    while let Some(index) = next() {
+        let file = &files[index];
         let data = archive.read(file)?;
         let size = data.len() as u64;
         if visit_tracev3(&data, &resolver, &strings, &oversize_cache,
                          Rc::new(PathBuf::from(file)), &mut callback).is_break() {
             return Ok(());
         }
-        done(size);
+        done(index, size);
     }
     Ok(())
 }
@@ -184,20 +189,40 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         None
     };
-    let mut files_by_size = files;
-    files_by_size.sort_by_cached_key(|file| std::cmp::Reverse(archive.size(file)));
+    // The query in Rust (predicate.rs) for shared and important;
+    // important-exact keeps SQLite, the reference. FFS_UL_CHECK_PREDICATE=1
+    // asks both on every record, keeps SQLite's answer and reports any
+    // disagreement on stderr.
+    let predicate = (uses_sql && rule != "important-exact")
+        .then(|| predicate::Predicate::compile(include_str!("ileapp_important.sql")))
+        .flatten();
+    let check_predicate = predicate.is_some()
+        && std::env::var_os("FFS_UL_CHECK_PREDICATE").is_some_and(|v| v == "1");
+    let checked = AtomicU64::new(0);
+    let disagreed = AtomicU64::new(0);
+    let (checked, disagreed) = (&checked, &disagreed);
+    // Files in path order, handed out one at a time from a shared queue (a
+    // worker that finishes early takes the next file), and each file's rows
+    // written out in that order: the output is the same for any worker count
+    // (until 2026-12-19 fixed batches per worker set the order of rows with
+    // the same timestamp, and the slowest batch set the time).
+    let mut files = files;
+    files.sort();
+    let files = &files;
     let progress = Progress {
         files_done: AtomicU64::new(0),
         bytes_done: AtomicU64::new(0),
-        files_total: files_by_size.len() as u64,
-        bytes_total: files_by_size.iter().map(|file| archive.size(file)).sum(),
+        files_total: files.len() as u64,
+        bytes_total: files.iter().map(|file| archive.size(file)).sum(),
         finished: AtomicBool::new(false),
     };
     let progress = &progress;
-    let mut batches = vec![Vec::new(); workers];
-    for (index, file) in files_by_size.into_iter().enumerate() {
-        batches[index % workers].push(file);
-    }
+    let queue = AtomicUsize::new(0);
+    let queue = &queue;
+    let stop = AtomicBool::new(false);
+    let stop = &stop;
+    // (file index, its rows) for each decoded file
+    let (file_rows, finished_files) = channel::<(usize, Vec<serde_json::Value>)>();
     let mut stdout = BufWriter::new(io::stdout().lock());
     let ranges = thread::scope(|scope| -> io::Result<TraceRanges> {
         struct Finish<'a>(&'a Progress);
@@ -215,23 +240,25 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
             });
         }
-        let jobs: Vec<_> = batches.iter().map(|files| {
+        let jobs: Vec<_> = (0..workers).map(|_| {
+            let file_rows = file_rows.clone();
             let archive = &archive;
             let pattern = &pattern;
             let timesync = &timesync;
             let candidate = &candidate;
+            let predicate = &predicate;
             let rules = &rules;
             let window = &window;
             let search = &search;
             let value_files = &value_files;
-            // Unbounded, so no worker waits for the ones before it to be
-            // written out (a 128-row bound made a broad search on CTF23 4x
-            // slower, 12 s to 48 s); worker 0 still streams at once and the
-            // output keeps the worker order.
-            let (send, receive) = channel();
-            let job = scope.spawn(move || -> io::Result<TraceRanges> {
+            // Unbounded, so no worker waits for the files before its own
+            // to be written out (a 128-row bound made a broad search on
+            // CTF23 4x slower, 12 s to 48 s).
+            scope.spawn(move || -> io::Result<TraceRanges> {
+                let rows_of_file = std::cell::RefCell::new(Vec::new());
                 let mut ranges = TraceRanges::new();
-                let db = uses_sql.then(Connection::open_in_memory)
+                let db = (uses_sql && (predicate.is_none() || check_predicate))
+                    .then(Connection::open_in_memory)
                     .transpose().map_err(io::Error::other)?;
                 let mut selection = db.as_ref().map(|db| db.prepare(IMPORTANT_QUERY))
                     .transpose().map_err(io::Error::other)?;
@@ -241,11 +268,24 @@ fn main() -> Result<(), Box<dyn Error>> {
                 // did so for every entry (a fifth of a broad search's time).
                 let mut file: Option<(Rc<PathBuf>, bool)> = None;
                 // Each worker can resolve oversize payloads anywhere in the archive.
-                let done = |size| {
+                let next = || {
+                    if stop.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let index = queue.fetch_add(1, Ordering::Relaxed);
+                    (index < files.len()).then_some(index)
+                };
+                let mut file_failed = false;
+                let done = |index, size| {
                     progress.files_done.fetch_add(1, Ordering::Relaxed);
                     progress.bytes_done.fetch_add(size, Ordering::Relaxed);
+                    let rows = rows_of_file.take();
+                    if file_rows.send((index, rows)).is_err() {
+                        file_failed = true;
+                        stop.store(true, Ordering::Relaxed);
+                    }
                 };
-                visit_files(archive, files, done, |entry| {
+                let visited = visit_files(archive, files, next, done, |entry| {
                     if file.as_ref().is_none_or(|(path, _)| !Rc::ptr_eq(path, &entry.evidence)) {
                         let has_values = value_files.as_ref().is_some_and(|values| {
                             entry.evidence.to_str().is_some_and(|path| values.contains(path))
@@ -282,18 +322,33 @@ fn main() -> Result<(), Box<dyn Error>> {
                         }) {
                             return std::ops::ControlFlow::Continue(());
                         }
-                        match &mut selection {
-                            Some(query) => match query.query_row(
+                        let fast = predicate.as_ref().map(|predicate| predicate.matches(
+                            &message, entry.process, entry.subsystem, entry.category));
+                        match (&mut selection, fast) {
+                            (Some(query), fast) => match query.query_row(
                                 params![message.as_str(), entry.process, entry.subsystem, entry.category],
                                 |row| row.get::<_, bool>(0),
                             ) {
-                                Ok(selected) => selected,
+                                Ok(selected) => {
+                                    if let Some(fast) = fast {
+                                        checked.fetch_add(1, Ordering::Relaxed);
+                                        if fast != selected {
+                                            disagreed.fetch_add(1, Ordering::Relaxed);
+                                            eprintln!("{}", json!({"predicate_disagrees": {
+                                                "sqlite": selected, "message": message.as_str(),
+                                                "process": entry.process, "subsystem": entry.subsystem,
+                                                "category": entry.category}}));
+                                        }
+                                    }
+                                    selected
+                                }
                                 Err(error) => {
                                     worker_error = Some(io::Error::other(error));
                                     return std::ops::ControlFlow::Break(());
                                 }
                             },
-                            None => matches_airdrop(pattern, &message),
+                            (None, Some(fast)) => fast,
+                            (None, None) => matches_airdrop(pattern, &message),
                         }
                     } else {
                         false
@@ -331,27 +386,55 @@ fn main() -> Result<(), Box<dyn Error>> {
                             row["labels"] = json!(names);
                             row["stages"] = json!(stages);
                         }
-                        if send.send(row).is_err() {
-                            worker_error = Some(io::Error::new(io::ErrorKind::BrokenPipe, "result reader closed"));
-                            return std::ops::ControlFlow::Break(());
-                        }
+                        rows_of_file.borrow_mut().push(row);
                     }
                     std::ops::ControlFlow::Continue(())
-                })?;
+                });
+                if visited.is_err() || worker_error.is_some() || file_failed {
+                    // the others stop at their next file; the run fails below
+                    stop.store(true, Ordering::Relaxed);
+                }
+                visited?;
                 if let Some(error) = worker_error {
                     return Err(error);
                 }
+                if file_failed {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, "result reader closed"));
+                }
                 Ok(ranges)
-            });
-            (receive, job)
+            })
         }).collect();
-        let mut ranges = TraceRanges::new();
-        for (rows, job) in jobs {
-            for row in rows {
-                serde_json::to_writer(&mut stdout, &row)?;
-                writeln!(stdout)?;
+        drop(file_rows);
+        // Each file's rows in file order, as soon as every file before it is in.
+        let mut waiting = BTreeMap::new();
+        let mut next_file = 0;
+        let mut written = Ok(());
+        for (index, rows) in finished_files {
+            waiting.insert(index, rows);
+            while let Some(rows) = waiting.remove(&next_file) {
+                next_file += 1;
+                if written.is_ok() {
+                    written = rows.iter().try_for_each(|row| -> io::Result<()> {
+                        serde_json::to_writer(&mut stdout, row)?;
+                        writeln!(stdout)
+                    });
+                    if written.is_err() {
+                        stop.store(true, Ordering::Relaxed);
+                    }
+                }
             }
-            let worker_ranges = job.join().map_err(|_| io::Error::other("decoder worker panicked"))??;
+        }
+        let mut ranges = TraceRanges::new();
+        let mut failure = None;
+        for job in jobs {
+            let worker_ranges = match job.join().map_err(|_| io::Error::other("decoder worker panicked"))
+                .and_then(|result| result) {
+                Ok(worker_ranges) => worker_ranges,
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    continue;
+                }
+            };
             for (trace, (first, last)) in worker_ranges {
                 ranges.entry(trace).and_modify(|bounds| {
                     bounds.0 = bounds.0.min(first);
@@ -359,11 +442,24 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }).or_insert((first, last));
             }
         }
+        written?;
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        if next_file != files.len() {
+            return Err(io::Error::other(format!(
+                "decoded {next_file} of {} trace files", files.len())));
+        }
         stdout.flush()?;
         Ok(ranges)
     })?;
     if search.is_some() {
         progress.report();
+    }
+    if check_predicate {
+        eprintln!("{}", json!({"predicate_check": {
+            "records": checked.load(Ordering::Relaxed),
+            "disagreements": disagreed.load(Ordering::Relaxed)}}));
     }
     if let Some(path) = range_index {
         serde_json::to_writer(std::fs::File::create(path)?, &ranges)?;

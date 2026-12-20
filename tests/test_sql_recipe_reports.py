@@ -228,3 +228,30 @@ def test_line_android_contacts_reactions_and_calls(tmp_path):
          'System event, type 33', None, ''),
         ('[no chat name — raw chat_id=zz]', '[no contact record — raw mid=u2]', 'Me, zz', '1:1',
          'Incoming', 'Location', 59.123456, '')]
+
+
+def test_google_photos_labels_grouped_by_type(tmp_path):
+    db = _db(tmp_path / 'gphotos0.db', """
+        CREATE TABLE local_media (_id INTEGER PRIMARY KEY, dedup_key TEXT, filepath TEXT,
+          filename TEXT, mime_type TEXT, media_store_id INTEGER, utc_timestamp INTEGER);
+        CREATE TABLE search_clusters (_id INTEGER PRIMARY KEY, type INTEGER, chip_id TEXT, label TEXT);
+        CREATE TABLE search_results (search_cluster_id INTEGER, dedup_key TEXT);
+        INSERT INTO local_media VALUES (1, 'k1', '/storage/emulated/0/DCIM/a.jpg', 'a.jpg',
+          'image/jpeg', 5, 1700000000000), (2, 'k2', '/storage/emulated/0/b.png', 'b.png',
+          'image/png', 6, 1700000001000);
+        INSERT INTO search_clusters VALUES (1, 2, '/m/01xyhv', 'Suit'), (2, 16, 'AF1', 'Receipts'),
+          (3, 1, '0x5f', 'Holly Springs'), (4, 4, NULL, NULL), (5, 0, '16777217', 'Ann'),
+          (6, 14, '/m/01zbnw', 'Screenshots');
+        INSERT INTO search_results VALUES (1, 'k1'), (3, 'k1'), (4, 'k1'), (5, 'k1'),
+          (2, 'k2'), (6, 'k2');
+    """)
+    rows = _report('android', 'google_photos_labels').run({'photos': db})
+    got = [{k: r[k] for k in ('path', 'things', 'thing_ids', 'document_kinds', 'document_categories',
+                              'places', 'type_0_groups', 'type_4_groups', 'caption')} for r in rows]
+    assert got == [
+        {'path': '/storage/emulated/0/DCIM/a.jpg', 'things': 'Suit', 'thing_ids': '/m/01xyhv',
+         'document_kinds': None, 'document_categories': None, 'places': 'Holly Springs',
+         'type_0_groups': 'Ann', 'type_4_groups': 1, 'caption': None},       # caption: an older schema
+        {'path': '/storage/emulated/0/b.png', 'things': None, 'thing_ids': None,
+         'document_kinds': 'Screenshots', 'document_categories': 'Receipts', 'places': None,
+         'type_0_groups': None, 'type_4_groups': 0, 'caption': None}]

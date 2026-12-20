@@ -653,6 +653,13 @@
       "hash": "30256e0b076086e9",
       "version": 4
     },
+    "android:google_photos_labels": {
+      "changelog": {
+        "2": "New report: Google Photos' labels per picture on the phone (gphotos0.db search_clusters by type: things with Knowledge Graph ids, document kinds and categories, places; types 0 and 4 by number), captions, linked to the file in the archive."
+      },
+      "hash": "9868eb3761042c9c",
+      "version": 2
+    },
     "android:groupme": {
       "changelog": {
         "11": "Message is message_text exactly as stored. This report's own words moved out of it: calls are named in a new Event column (Call started / Call ended, with the duration), photos and locations too, and the photo URL, location name, latitude, longitude and likes (Liked By) are their own columns. Chat Groups counts calls from Event and media from the photo URL, not from text. Re-run: the message column changes on those rows.",
@@ -700,6 +707,13 @@
       "changelog": {},
       "hash": "5564e4848fe762db",
       "version": 1
+    },
+    "android:media_store": {
+      "changelog": {
+        "2": "New report: every file in MediaProvider's external.db (files table, folders left out), linked to the file in the archive: path, type, size, owner app, added/modified/taken times, download source (download_uri, referer_uri), trashed/pending/favourite."
+      },
+      "hash": "9e9e5143fa28be6f",
+      "version": 2
     },
     "android:media_trash": {
       "changelog": {

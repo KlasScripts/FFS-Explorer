@@ -464,6 +464,9 @@ def _read_android_info(z: zipfile.ZipFile, names: frozenset, ffs_adapter) -> tup
     if make:    fields.append(('Make',            make,    make_src))
     if model:   fields.append(('Model',           model,   model_src))
     if version: fields.append(('Android Version', version, version_src))
+    # The build's own model code (SM-S536DL): what a camera writes in EXIF.
+    if raw_model and raw_model != model:
+        fields.append(('Hardware ID', raw_model, raw_model_src))
     return fields, label
 
 

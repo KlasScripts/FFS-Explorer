@@ -713,10 +713,11 @@
         "2": "New report: every file in MediaProvider's external.db (files table, folders left out), linked to the file in the archive: path, type, size, owner app, added/modified/taken times, download source (download_uri, referer_uri), trashed/pending/favourite.",
         "3": "is_download shown as 'In Downloads collection' (AOSP: the item is in the Downloads collection, not proof it was downloaded); was labelled 'Downloaded'.",
         "4": "Source (worked out) and Source: reasons: FFS Explorer's reading of owner app, folder and download_uri (restored from Google Photos, downloaded, camera app, screenshot, shell user, download manager, saved by an app, unknown); labelled as worked out, not recorded by Android.",
-        "7": "Renamed Media Files: Origin. Adds Camera vs this device (worked out) from the EXIF camera Process Case read against the case's device make/model; files the header scan found on shared storage with no MediaStore row (Source 'Not in Media Store'); Google Photos listing (local_media, cloud list)."
+        "7": "Renamed Media Files: Origin. Adds Camera vs this device (worked out) from the EXIF camera Process Case read against the case's device make/model; files the header scan found on shared storage with no MediaStore row (Source 'Not in Media Store'); Google Photos listing (local_media, cloud list).",
+        "8": "Camera vs this device also matches the build.prop model code (device_info Hardware ID, e.g. SM-S536DL for a Galaxy A53 5G)."
       },
-      "hash": "6b650d0143a9af5c",
-      "version": 7
+      "hash": "1c9f3b6608845c40",
+      "version": 8
     },
     "android:media_trash": {
       "changelog": {

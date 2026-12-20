@@ -45,8 +45,8 @@ description = (
     "Unknown (files from before Android 10 or found by a media scan).\n\n"
     "Camera vs this device (worked out) compares the camera make and model in the file's own "
     "metadata (EXIF, as Process Case read it) with the make and model the case read for this "
-    "device: Same make and model; Same make, model differs (a maker may write a model code in "
-    "EXIF and a marketing name elsewhere: not checked on a test image); Different camera (taken "
+    "device (its name, or its build.prop model code, Hardware ID: a Samsung writes SM-S536DL in "
+    "EXIF for a Galaxy A53 5G, CTF26): Same make and model; Same make, model differs; Different camera (taken "
     "on another device, then came here); No camera in the file's metadata (screenshots, apps "
     "that strip it); EXIF not read (Process Case's media metadata stage has not read the file). "
     "The same model does not prove this handset: another phone of the same model writes the same. "
@@ -188,7 +188,8 @@ _CAMERA = """
                 WHEN mm.ui_path IS NULL THEN 'EXIF not read (Process Case media metadata)'
                 WHEN COALESCE(mm.camera, '') = '' THEN 'No camera in the file''s metadata'
                 WHEN dev.model IS NULL THEN 'This device''s model not known'
-                WHEN lower(mm.camera) IN (lower(dev.make || ' ' || dev.model), lower(dev.model))
+                WHEN lower(mm.camera) IN (lower(dev.make || ' ' || dev.model), lower(dev.model),
+                                          lower(dev.make || ' ' || dev.code), lower(dev.code))
                 THEN 'Same make and model as this device'
                 WHEN lower(mm.camera) LIKE lower(dev.make) || ' %' THEN 'Same make, model differs'
                 ELSE 'Different camera' END AS camera_worked_out"""
@@ -209,8 +210,9 @@ def _query(photos: bool, case: bool) -> str:
     rows = _MEDIA_STORE_ROWS + ("\n    UNION ALL" + _NOT_INDEXED_ROWS if case else "")
     return f"""
     WITH dev AS ({"SELECT max(CASE WHEN field_name = 'Make' THEN data END) AS make, "
-                  "max(CASE WHEN field_name = 'Model' THEN data END) AS model FROM results.device_info"
-                  if case else "SELECT NULL AS make, NULL AS model"}),
+                  "max(CASE WHEN field_name = 'Model' THEN data END) AS model, "
+                  "max(CASE WHEN field_name = 'Hardware ID' THEN data END) AS code FROM results.device_info"
+                  if case else "SELECT NULL AS make, NULL AS model, NULL AS code"}),
          entries AS ({rows})
     SELECT e.*,{_CAMERA if case else _NO_CAMERA},{_PHOTOS if photos else _NO_PHOTOS}
     FROM entries e CROSS JOIN dev

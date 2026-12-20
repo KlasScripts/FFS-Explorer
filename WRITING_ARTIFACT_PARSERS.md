@@ -120,6 +120,13 @@ value, with `:date`, `:text`, `:count` or `:empty`; `"key()"`, `"path()"`,
 `"none()"` for a column `run()` fills) ([Wi-Fi Known Networks](artifacts/ios/wifi_known_networks.py),
 no `run()`; `app/plist_recipe.py`).
 
+**JSON: as plist.** `json_file`, `json_rows`, `json_where`, `json_columns`,
+read the plist recipe's way (`plist_recipe.tree_rows`): a row path may
+step into every value (`"a/*/*"`, with `key(1)`, `key(2)`) or descend a
+tree (`"roots/*/children**"`, with `ancestors(name)`); `offset()` /
+`size()` give the whole file for Record hex ([Chrome Bookmarks](artifacts/android/chrome_bookmarks.py),
+no `run()`; `app/json_recipe.py`).
+
 **Many files across the device** (a `device_wide` report: every user's
 Usage Stats, each conversation's People events): `artifact_runner.archive_files(paths, pattern)`
 gives each matching file's path, named by the adapter as the File Browser

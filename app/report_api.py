@@ -75,6 +75,11 @@ DECLARATIONS = {
     'plist_file': "The files key of the plist.",
     'plist_rows': "The key path of the rows: an array (each dict a row) or a dict (each dict value a row); '' the root.",
     'plist_columns': "{column: 'A/B' | 'A|B' | 'A||B' [':date' | ':text' | ':count' | ':empty'] | 'key()' | 'path()' | 'none()'}.",
+    # the JSON recipe (json_recipe.json_report_rows: no run() needed)
+    'json_file': "The files key of the JSON file.",
+    'json_rows': "The key path of the rows, as plist_rows ('*' every value; 'children**' every node down a key).",
+    'json_where': "{key: value} a row must have.",
+    'json_columns': "{column: what}, as plist_columns (plus key(n), ancestors(name), offset(), size(), :int, :json).",
     # messaging
     'chat_groups': "How rows group into chats (see CHAT_GROUPS_KEYS).",
     # deleted and changed records

@@ -64,52 +64,15 @@ record_source = [
 ]
 
 
-def _to_webkit_int(value):
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _walk_bookmarks(node, folder_path, out):
-    if node.get("type") == "url":
-        out.append({
-            "name": node.get("name"),
-            "url": node.get("url"),
-            "folder": " / ".join(folder_path),
-            "date_added": _to_webkit_int(node.get("date_added")),
-            "date_modified": _to_webkit_int(node.get("date_modified")),
-            "date_last_used": _to_webkit_int(node.get("date_last_used")),
-            "raw_guid": node.get("guid"),
-            "raw_id": node.get("id"),
-        })
-        return
-    for child in node.get("children", []):
-        _walk_bookmarks(child, folder_path + [node.get("name", "")], out)
-
-
-def run(paths):
-    import json
-    import os
-
-    if "bookmarks" not in paths:
-        return []
-
-    with open(paths["bookmarks"], "r", encoding="utf-8") as f:
-        doc = json.load(f)
-
-    out = []
-    for root in doc.get("roots", {}).values():
-        _walk_bookmarks(root, [], out)
-
-    app_base = paths.get("_app_base_ui_path", "")
-    raw_ui_path = f"{app_base}/app_chrome/Default/Bookmarks"
-    # Local extracted copy is a byte-for-byte copy of the real archive
-    # entry (see _extract_candidate) -- its size is the real file's size,
-    # just cheaper to read than re-fetching the archive entry's own size.
-    raw_length = os.path.getsize(paths["bookmarks"])
-    for row in out:
-        row["raw_ui_path"] = raw_ui_path
-        row["raw_offset"] = 0
-        row["raw_length"] = raw_length
-    return out
+# Every bookmark (a "url" node) under any of the roots, at any depth, with
+# the names of the folders above it. Chrome stores the times as WebKit
+# microseconds in strings. The whole file is the row's Record hex span.
+json_file = "bookmarks"
+json_rows = "roots/*/children**"
+json_where = {"type": "url"}
+json_columns = {
+    "name": "name", "url": "url", "folder": "ancestors(name)",
+    "date_added": "date_added:int", "date_modified": "date_modified:int",
+    "date_last_used": "date_last_used:int", "raw_guid": "guid", "raw_id": "id",
+    "raw_ui_path": "path()", "raw_offset": "offset()", "raw_length": "size()",
+}

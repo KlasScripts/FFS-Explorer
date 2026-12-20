@@ -66,10 +66,11 @@
     },
     "android:chrome_bookmarks": {
       "changelog": {
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "JSON recipe: the bookmark nodes, their folder path and times are declared (json_rows roots/*/children**); no run(). Rows unchanged on the test images (none there) and on a test Bookmarks file with nested folders."
       },
-      "hash": "9d0f1a9577fe176c",
-      "version": 4
+      "hash": "28a68d27a8a0ea69",
+      "version": 5
     },
     "android:chrome_cache": {
       "changelog": {
@@ -265,10 +266,11 @@
     },
     "android:chrome_site_settings": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "JSON recipe: the content-setting exceptions are declared (json_rows .../exceptions/*/*); run() keeps the origin. Rows unchanged on the test images."
       },
-      "hash": "a4986f5c2d97de52",
-      "version": 3
+      "hash": "5e3eefffbeb4d320",
+      "version": 4
     },
     "android:chrome_top_sites": {
       "changelog": {

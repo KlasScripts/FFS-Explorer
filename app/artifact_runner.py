@@ -1309,6 +1309,11 @@ def _load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple
                 import plist_recipe
                 if not hasattr(mod, 'run'):
                     mod.run = lambda paths, _m=mod: plist_recipe.plist_report_rows(paths, _m)
+            if getattr(mod, 'json_rows', None) is not None and getattr(mod, 'json_file', None):
+                # the JSON recipe: the shared code reads the declared values
+                import json_recipe
+                if not hasattr(mod, 'run'):
+                    mod.run = lambda paths, _m=mod: json_recipe.json_report_rows(paths, _m)
             if getattr(mod, 'biome_stream', None):
                 # the Biome recipe: the shared code reads the declared stream
                 import segb_records

@@ -77,47 +77,23 @@ def _clean_origin(key: str) -> str:
     return key.split(",", 1)[0]
 
 
-def _webkit_us_or_none(value):
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+# Each content-setting exception: profile/content_settings/exceptions/
+# <category>/<"primary,secondary" pattern>; times are WebKit microseconds
+# in strings. The whole file is the row's Record hex span.
+json_file = "preferences"
+json_rows = "profile/content_settings/exceptions/*/*"
+json_columns = {
+    "category": "key(1)", "origin": "none()",
+    "last_modified": "last_modified:int", "expiration": "expiration:int",
+    "setting_json": "setting:json", "raw_key": "key(2)",
+    "raw_ui_path": "path()", "raw_offset": "offset()", "raw_length": "size()",
+}
 
 
 def run(paths):
-    import json
-    import os
+    from json_recipe import json_report_rows
 
-    with open(paths["preferences"], "r", encoding="utf-8") as f:
-        prefs = json.load(f)
-
-    exceptions = (
-        prefs.get("profile", {}).get("content_settings", {}).get("exceptions", {})
-    )
-
-    app_base = paths.get("_app_base_ui_path", "")
-    raw_ui_path = f"{app_base}/app_chrome/Default/Preferences"
-    # Local extracted copy is a byte-for-byte copy of the real archive
-    # entry (see _extract_candidate) -- its size is the real file's size,
-    # just cheaper to read than re-fetching the archive entry's own size.
-    raw_length = os.path.getsize(paths["preferences"])
-
-    out = []
-    for category, entries in exceptions.items():
-        if not isinstance(entries, dict) or not entries:
-            continue
-        for key, entry in entries.items():
-            if not isinstance(entry, dict):
-                continue
-            out.append({
-                "category": category,
-                "origin": _clean_origin(key),
-                "last_modified": _webkit_us_or_none(entry.get("last_modified")),
-                "expiration": _webkit_us_or_none(entry.get("expiration")),
-                "setting_json": json.dumps(entry.get("setting"), sort_keys=True),
-                "raw_key": key,
-                "raw_ui_path": raw_ui_path,
-                "raw_offset": 0,
-                "raw_length": raw_length,
-            })
-    return out
+    rows = json_report_rows(paths, globals())
+    for row in rows:
+        row["origin"] = _clean_origin(row["raw_key"])
+    return rows

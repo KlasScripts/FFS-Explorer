@@ -17,7 +17,12 @@ description = (
     "for filenames or other recovered metadata. A row ID can be reused or renumbered "
     "across store rebuilds. Confirm with UUID where available. "
     "History coverage varies by acquisition and retention. A deletion transaction "
-    "does not establish which person initiated it or whether image bytes survive."
+    "does not establish which person initiated it or whether image bytes survive. "
+    "Read the same way on Photos.sqlite from iOS 12 to 18 (checked 2026-12-20 on Andrew "
+    "Rathbun's public iOS 12-16 test libraries and the iOS 16.5, 17 and 18 test images); "
+    "iOS 11 has no persistent history. Moved to Trash and Deletion Reason are read only "
+    "from the tombstone layouts recognised on iOS 17 and on an iOS 27.2 simulator; other "
+    "layouts are listed as stored."
 )
 app_path = "mobile/Media/PhotoData"
 files = {"photos_db": "Photos.sqlite"}

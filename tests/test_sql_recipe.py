@@ -202,3 +202,36 @@ def test_marker_optional_join_left_out_when_its_on_column_is_missing(tmp_path):
     c.execute(q)
     with pytest.raises(sqlite3.OperationalError, match='no such table'):
         sql_recipe.resolve_markers(c, "SELECT 1 FROM {ZASSET|ZGENERICASSET} a")
+
+
+def test_entity_marker_reads_core_data_numbers_by_name(tmp_path):
+    """Core Data names join tables after entity numbers, which shift between
+    versions: iOS 11 joins albums to GenericAsset (Z_20ASSETS: Z_20ALBUMS,
+    Z_27ASSETS), iOS 14 and later to Asset (Z_26ASSETS: Z_26ALBUMS, Z_3ASSETS)."""
+    for album, generic, asset in ((20, 27, 28), (26, 25, 3)):
+        p = tmp_path / f'{album}.db'
+        c = sqlite3.connect(p)
+        join_asset = generic if album == 20 else asset
+        c.executescript(f"""
+            CREATE TABLE Z_PRIMARYKEY (Z_ENT INT, Z_NAME TEXT);
+            INSERT INTO Z_PRIMARYKEY VALUES ({album}, 'Album'), ({generic}, 'GenericAsset'), ({asset}, 'Asset');
+            CREATE TABLE Z_{album}ASSETS (Z_{album}ALBUMS INT, Z_{join_asset}ASSETS INT, Z_FOK_{join_asset}ASSETS INT);
+            CREATE TABLE Z_1ASSETS (Z_1KEYWORDS INT, Z_{join_asset}ASSETS INT);
+            INSERT INTO Z_{album}ASSETS VALUES (7, 9, 0);
+        """)
+        c.commit()
+        q, _ = sql_recipe.resolve_markers(c, """
+            SELECT j.{Z_<Album>ALBUMS} AS album, j.{Z_<Asset|GenericAsset>ASSETS} AS asset
+            FROM {Z_<Album>ASSETS} j""")
+        assert c.execute(q).fetchall() == [(7, 9)]
+        assert f'"Z_{album}ASSETS" j' in q and f'j."Z_{join_asset}ASSETS"' in q
+
+
+def test_unmarked_missing_column_names_itself(tmp_path):
+    p = tmp_path / 'p.db'
+    c = sqlite3.connect(p)
+    c.executescript("CREATE TABLE ZGENERICASSET (Z_PK INTEGER PRIMARY KEY);")
+    c.commit(); c.close()
+    with pytest.raises(sqlite3.OperationalError, match='not marked OPTIONAL'):
+        sql_recipe.sql_report_rows({'db': str(p)}, {
+            'sql_file': 'db', 'sql_query': 'SELECT a.ZUUID FROM {ZASSET|ZGENERICASSET} a'})

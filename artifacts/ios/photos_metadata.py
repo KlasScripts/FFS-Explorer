@@ -9,8 +9,8 @@ The Photos.sqlite schema changes every iOS release (the asset table was
 ZGENERICASSET before iOS 14, the album join table is Z_26ASSETS /
 Z_27ASSETS / Z_28ASSETS / … depending on the version), so everything here
 is written with the recipe's schema markers (sql_recipe): {ZASSET|
-ZGENERICASSET} takes the asset table this version has, {Z_[0-9]*ASSETS}
-the album join table, OPTIONAL(a.ZHIDDEN) a column a version may lack.
+ZGENERICASSET} takes the asset table this version has, {Z_<Album>ASSETS}
+the album join table (by Core Data entity number), OPTIONAL(a.ZHIDDEN) a column a version may lack.
 Missing tables or columns simply produce empty values (the run log lists
 the columns shown empty).
 """
@@ -22,6 +22,18 @@ import uuid
 
 
 name           = "Photos Metadata"
+description    = (
+    "Every photo and video in the Photos library (Photos.sqlite) with its Photos ZUUID, "
+    "album(s), original filename, creating app, capture and added dates, GPS, "
+    "reverse-geocoded place, faces and scene labels (psi.sqlite). One query serves every "
+    "iOS version: the asset table, the album join table (named after Core Data entity "
+    "numbers that shift between versions) and columns a version lacks are resolved against "
+    "the library itself; the run log lists columns shown empty. Checked 2026-12-20 on "
+    "Photos.sqlite from iOS 11.1.2, 12, 13, 13.4.1, 14.3, 14.7, 15.2, 15.6 (and a Shared with "
+    "You library), 16.0.2 and 16.1 (Andrew Rathbun's public test libraries) and the iOS "
+    "16.5, 17 and 18 test images: rows, assets with an album and assets with face ages equal "
+    "counts made directly on the tables."
+)
 app_path       = "mobile/Media/PhotoData"
 files          = {"photos_db": "Photos.sqlite"}
 # psi.sqlite is the Photos search index — it holds the human-readable scene /
@@ -242,16 +254,20 @@ def _lookup(file_key, query):
     return {"sql_file": file_key, "sql_query": query, "sql_lookup": True, "sql_optional": True}
 
 
-# {asset_pk: 'Album1, Album2'}. The asset<->album junction table is named
-# Z_##ASSETS with one Z_##ALBUMS and one Z_##ASSETS column (numbers vary
-# per iOS version; Z_FOK_* are Core Data ordering keys, not the asset FK).
-# 3571-3573 are internal progress-sync/-ota-restore/-fs-import albums.
+# {asset_pk: 'Album1, Album2'}. Core Data names the album<->asset join
+# table and its columns after entity numbers, which shift as iOS adds
+# entities: Z_<Album>ASSETS with Z_<Album>ALBUMS and Z_<Asset>ASSETS
+# (GenericAsset before iOS 14). Read on test libraries of iOS 11.1.2
+# (Z_20ASSETS: Z_20ALBUMS, Z_27ASSETS), 12 (Z_23ASSETS), 13 (Z_26ASSETS,
+# Z_34ASSETS), 14 (Z_26ASSETS, Z_3ASSETS), 15 (Z_27ASSETS), 16-17
+# (Z_28ASSETS) and 18 (Z_30ASSETS). 3571-3573 are internal
+# progress-sync/-ota-restore/-fs-import albums.
 _ALBUMS = _lookup("photos_db", """
-    SELECT j.{Z_[0-9]*ASSETS} AS asset, GROUP_CONCAT(g.ZTITLE, ', ') AS albums
-    FROM {Z_[0-9]*ASSETS} j JOIN ZGENERICALBUM g ON g.Z_PK = j.{Z_[0-9]*ALBUMS}
+    SELECT j.{Z_<Asset|GenericAsset>ASSETS} AS asset, GROUP_CONCAT(g.ZTITLE, ', ') AS albums
+    FROM {Z_<Album>ASSETS} j JOIN ZGENERICALBUM g ON g.Z_PK = j.{Z_<Album>ALBUMS}
     WHERE g.ZTITLE IS NOT NULL AND g.ZTITLE != ''
       AND (OPTIONAL(g.ZKIND) IS NULL OR OPTIONAL(g.ZKIND) NOT IN (3571, 3572, 3573))
-    GROUP BY j.{Z_[0-9]*ASSETS}
+    GROUP BY j.{Z_<Asset|GenericAsset>ASSETS}
 """)
 # Each detected face's asset and age type (0 / NULL = not evaluated).
 _FACES = _lookup("photos_db", """

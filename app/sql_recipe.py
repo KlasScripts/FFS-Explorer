@@ -110,7 +110,7 @@ def _connection(paths, decl):
 # For an app whose schema changes every version (Photos.sqlite), a query
 # names its alternatives and the recipe picks what this database has:
 #   FROM {ZASSET|ZGENERICASSET} a   the first table that exists; a name may
-#                                   be a pattern ({Z_[0-9]*ASSETS}): the first
+#                                   be a pattern ({ZCLOUD*}): the first
 #                                   such table, by name, whose column
 #                                   markers below all resolve
 #   JOIN {ZEXTENDEDATTRIBUTES?} e   optional: the join is left out when the
@@ -119,6 +119,13 @@ def _connection(paths, decl):
 #   a.{ZASSET|ZASSETFORFACE}        the first column that exists (a pattern
 #                                   must match exactly one column)
 #   OPTIONAL(a.ZHIDDEN)             the column, or NULL when it is not there
+#   {Z_<Album>ASSETS}, j.{Z_<Asset|GenericAsset>ASSETS}
+#                                   a Core Data entity's number, read by its
+#                                   name from Z_PRIMARYKEY (Core Data names
+#                                   join tables and their columns after
+#                                   entity numbers, which shift between
+#                                   versions as entities are added); the
+#                                   names are tried in order
 # Each alias names one table in the whole query (CTEs included). Names are
 # compared without case. A required table with no match is "no such
 # table"; the run log lists the columns shown empty.
@@ -128,6 +135,22 @@ _TABLE_REF = re.compile(r'(?i)\b(from|join)\s+(\{[^{}]+\}|"?[A-Za-z_]\w*"?)(?:\s
 _COL_MARK = re.compile(r'\b([A-Za-z_]\w*)\.\{([^{}]+)\}')
 _OPTIONAL = re.compile(r'(?i)\bOPTIONAL\(\s*([A-Za-z_]\w*)\.(\{[^{}]+\}|"?[A-Za-z_]\w*"?)\s*\)')
 _PLAIN_COL = re.compile(r'\b([A-Za-z_]\w*)\.("?[A-Za-z_]\w*"?)')
+
+
+def _split_alternatives(spec: str) -> list:
+    """A marker's alternatives: split on '|' outside <Entity|Entity>."""
+    out, cur, depth = [], '', 0
+    for ch in spec:
+        if ch == '<':
+            depth += 1
+        elif ch == '>':
+            depth -= 1
+        if ch == '|' and depth == 0:
+            out.append(cur)
+            cur = ''
+        else:
+            cur += ch
+    return out + [cur]
 
 
 def _has_markers(query: str) -> bool:
@@ -174,11 +197,31 @@ def resolve_markers(conn, query: str):
                 cache[table] = []
         return cache[table]
 
+    entities = None
+
+    def expand(name):
+        """The literal names an <Entity> name stands for, in the listed order."""
+        nonlocal entities
+        m = re.search(r'<([^<>]+)>', name)
+        if not m:
+            return [name]
+        if entities is None:
+            try:
+                entities = {}
+                for ent, ent_name in conn.execute('SELECT Z_ENT, Z_NAME FROM Z_PRIMARYKEY'):
+                    entities.setdefault(str(ent_name).lower(), []).append(ent)
+            except sqlite3.Error:
+                entities = {}
+        out = []
+        for ent_name in m.group(1).split('|'):
+            for ent in entities.get(ent_name.strip().lower(), []):
+                out += expand(name[:m.start()] + str(ent) + name[m.end():])
+        return out
+
     def pick_column(table, spec):
         """The column of *table* for a column spec (alternatives, patterns), or None."""
         cols = columns(table)
-        for alt in spec.split('|'):
-            alt = alt.strip().strip('"')
+        for alt in [x for a in _split_alternatives(spec) for x in expand(a.strip().strip('"'))]:
             if any(c in alt for c in '*?['):
                 hits = [c for c in cols if fnmatch.fnmatchcase(c.upper(), alt.upper())]
                 if len(hits) == 1:
@@ -200,7 +243,7 @@ def resolve_markers(conn, query: str):
             continue
         body = spec[1:-1]
         optional = body.endswith('?')
-        alts = [a.strip() for a in body.rstrip('?').split('|')]
+        alts = [x for a in _split_alternatives(body.rstrip('?')) for x in expand(a.strip())]
         marks = [cm.group(2) for cm in _COL_MARK.finditer(query) if cm.group(1) == alias]
         chosen = None
         for alt in alts:
@@ -211,7 +254,7 @@ def resolve_markers(conn, query: str):
             if chosen:
                 break
         if chosen is None and not optional:
-            raise sqlite3.OperationalError(f"no such table: {'|'.join(alts)}")
+            raise sqlite3.OperationalError(f"no such table: {body.rstrip('?')}")
         alias_table[alias] = chosen
         if optional:
             optional_joins.append((m, alias))
@@ -263,7 +306,7 @@ def resolve_markers(conn, query: str):
         alias, spec = m.group(1), m.group(2)
         t = alias_table.get(alias)
         col = pick_column(t, spec) if t else None
-        return f'{alias}."{col or spec.split("|")[0].strip()}"'
+        return f'{alias}."{col or _split_alternatives(spec)[0].strip()}"'
     query = _COL_MARK.sub(column_mark, query)
 
     def table_mark(m):
@@ -274,6 +317,17 @@ def resolve_markers(conn, query: str):
         return f'{kw} "{name}"' + (f' {alias}' if alias else '')
     query = _TABLE_REF.sub(table_mark, query)
     return query, empty
+
+
+def _check_compiles(conn, query):
+    """SQLite compiles the resolved query without running it (EXPLAIN); a
+    column it does not find was not marked OPTIONAL, and the error says so."""
+    try:
+        conn.execute('EXPLAIN ' + query)
+    except sqlite3.OperationalError as error:
+        if 'no such column' in str(error):
+            raise sqlite3.OperationalError(f"{error} (not in this version and not marked OPTIONAL)") from error
+        raise
 
 
 def sql_report_rows(paths, decl) -> list:
@@ -291,9 +345,12 @@ def sql_report_rows(paths, decl) -> list:
         failed = []
         for i, query in enumerate(queries, 1):
             try:
+                marked = _has_markers(query)
                 query, empty = resolve_markers(conn, query)
                 if empty:
                     log_note(f"{key}: not in this version, shown empty: {', '.join(dict.fromkeys(empty))}")
+                if marked:
+                    _check_compiles(conn, query)
                 cur = conn.execute(query)
             except sqlite3.OperationalError as error:   # a column or table this version lacks
                 last = error

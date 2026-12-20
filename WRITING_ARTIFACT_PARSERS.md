@@ -91,8 +91,8 @@ table an older app version lacks) with `"sql_optional": True` (an error is
 a run-log line and no rows). Each database is opened once for all of a
 report's queries. For an app whose schema changes every version
 (Photos.sqlite), the query names its alternatives and the recipe picks
-what the database has: `FROM {ZASSET|ZGENERICASSET} a` (a pattern such as
-`{Z_[0-9]*ASSETS}` too), `LEFT JOIN {ZEXTENDEDATTRIBUTES?} e ON ...` (left
+what the database has: `FROM {ZASSET|ZGENERICASSET} a` (or a pattern), a Core Data entity's number by its name (`{Z_<Album>ASSETS}`, read from
+`Z_PRIMARYKEY`), `LEFT JOIN {ZEXTENDEDATTRIBUTES?} e ON ...` (left
 out when the table or a column of its ON clause is missing),
 `a.{ZASSET|ZASSETFORFACE}`, and `OPTIONAL(a.ZHIDDEN)` (NULL when missing;
 the run log lists those) — [Photos Metadata](artifacts/ios/photos_metadata.py).

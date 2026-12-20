@@ -495,6 +495,13 @@
       "hash": "3e39d92a3361d577",
       "version": 7
     },
+    "android:downloads": {
+      "changelog": {
+        "1": "New report: Android Download Manager (downloads.db) per download: source URL, referer, requesting app, saved file (linked), type, size, status and destination (AOSP codes), last changed, request headers."
+      },
+      "hash": "88ef99e4247acce5",
+      "version": 1
+    },
     "android:files_by_google_likely_viewer": {
       "changelog": {
         "1": "Adds Likely Full-screen Views: inferred leftovers via content match to a Glide-proven scan, with case screen-size gate, aspect gate, and ambiguity skip. Not Glide-proven; no open time. Separate from Full-screen Views.",

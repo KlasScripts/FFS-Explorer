@@ -403,3 +403,30 @@ def test_samsung_media_provider_scene_ocr_tags_faces(tmp_path):
         {'path': '/storage/emulated/0/DCIM/Camera/c.jpg', 'captured_app': None, 'captured_url': None,
          'camera': 'samsung SM-S536DL', 'scene_labels': 'Dog; Park', 'qr_barcode': 'https://qr.example',
          'ocr_text': None, 'user_tags': 'evidence', 'faces': 2, 'hidden': 'Yes', 'latitude': 44.4}]
+
+
+def test_downloads_codes_headers_and_older_schema(tmp_path):
+    cols = ("_id INTEGER PRIMARY KEY, uri TEXT, referer TEXT, notificationpackage TEXT, _data TEXT, title TEXT, "
+            "description TEXT, mimetype TEXT, total_bytes INTEGER, current_bytes INTEGER, status INTEGER, "
+            "destination INTEGER, deleted INTEGER, lastmod INTEGER, is_visible_in_downloads_ui INTEGER, "
+            "useragent TEXT, etag TEXT, mediastore_uri TEXT, errorMsg TEXT")
+    rows_sql = """INSERT INTO downloads (_id, uri, notificationpackage, _data, status, destination, deleted, lastmod)
+          VALUES (1, 'https://files.slack.com/x', 'com.Slack', '/storage/emulated/0/Download/a.jpg', 200, 4, 0, 5),
+                 (2, 'non-dwnldmngr-download-dont-retry2download', NULL, '/storage/emulated/0/Download/b.jpg',
+                  200, 6, 1, 3),
+                 (3, 'https://play.example/apk', 'com.android.vending', NULL, 190, 4, 0, 9);"""
+    db = _db(tmp_path / 'downloads.db', f"""
+        CREATE TABLE downloads ({cols});
+        CREATE TABLE request_headers (id INTEGER PRIMARY KEY, download_id INTEGER, header TEXT, value TEXT);
+        {rows_sql}
+        INSERT INTO request_headers (download_id, header, value) VALUES (1, 'Authorization', 'Bearer t'),
+          (1, 'Accept', '*/*');
+    """)
+    rows = _report('android', 'downloads').run({'downloads': db})
+    assert [(r['download_id'], r['status'], r['destination'][:22], r['deleted'], r['request_headers'])
+            for r in rows] == [
+        (2, 'Success', 'Registered by an app (', 'Yes', None),
+        (1, 'Success', 'File chosen by the app', '', 'Authorization: Bearer t | Accept: */*'),
+        (3, 'Pending', 'File chosen by the app', '', None)]
+    old = _db(tmp_path / 'old.db', f"CREATE TABLE downloads ({cols}); {rows_sql}")
+    assert len(_report('android', 'downloads').run({'downloads': old})) == 3     # no request_headers table

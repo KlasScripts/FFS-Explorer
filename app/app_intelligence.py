@@ -15,7 +15,6 @@ caller (mcp_server.py's list_apps tool) decides whether raw content is
 allowed and simply omits calling these when it isn't.
 """
 
-import hashlib
 import os
 import plistlib
 import time
@@ -47,11 +46,8 @@ def scan_logic_version() -> str:
     (never hand-authored, so it can't drift from what's actually on disk) —
     not that module's own store/changelog machinery, which is scoped to
     per-script versioning UI this cache-busting use has no need for."""
-    try:
-        with open(__file__, 'rb') as f:
-            return hashlib.blake2b(f.read(), digest_size=8).hexdigest()
-    except OSError:
-        return 'unknown'
+    from source_version import source_version
+    return source_version(__file__)
 
 # Known comms/social apps this project has already had to identify by eye
 # during triage (case reviews 2026-08-23) — bundle-id/app_group SUBSTRINGS,

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidgetAction)
 from app_prefs import _load_prefs, _SETTINGS_APP, _SETTINGS_ORG
 from bg_pools import _CASE_OPEN_POOL
-from dialog_helpers import ERROR_COLOR, show_item_checkboxes
+from dialog_helpers import move_current_item, ERROR_COLOR, show_item_checkboxes
 from duplicate_scan import _format_duplicate_cols
 from evidence_shortcuts import IOS_SHORTCUTS as FORENSIC_SHORTCUTS
 from file_table_model import (
@@ -375,15 +375,6 @@ class FileViewMixin:
             self._commit_order([_col(i) for i in range(lst.count())])
             self._apply_column_order()
 
-        def _move_current(delta: int):
-            row = lst.currentRow()
-            if row < 0 or not (0 <= row + delta < lst.count()):
-                return
-            item = lst.takeItem(row)
-            lst.insertItem(row + delta, item)
-            lst.setCurrentRow(row + delta)
-            _on_reordered()
-
         lst.itemChanged.connect(_on_item_changed)
         lst.model().rowsMoved.connect(_on_reordered)
         lay.addWidget(lst)
@@ -426,11 +417,11 @@ class FileViewMixin:
         btn_row = QHBoxLayout()
         up_btn = QPushButton("↑")
         up_btn.setFixedWidth(36)
-        up_btn.clicked.connect(partial(_move_current, -1))
+        up_btn.clicked.connect(lambda: move_current_item(lst, -1, _on_reordered))
         btn_row.addWidget(up_btn)
         down_btn = QPushButton("↓")
         down_btn.setFixedWidth(36)
-        down_btn.clicked.connect(partial(_move_current, 1))
+        down_btn.clicked.connect(lambda: move_current_item(lst, 1, _on_reordered))
         btn_row.addWidget(down_btn)
         show_all = QPushButton("Show All")
 

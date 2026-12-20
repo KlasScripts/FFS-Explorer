@@ -113,12 +113,8 @@ def scan_logic_version() -> str:
     makes every previously-scanned file eligible for reprocessing again,
     rather than needing this bumped by hand and inevitably forgotten
     once."""
-    import hashlib
-    try:
-        with open(__file__, 'rb') as f:
-            return hashlib.blake2b(f.read(), digest_size=8).hexdigest()
-    except OSError:
-        return 'unknown'
+    from source_version import source_version
+    return source_version(__file__)
 
 
 # ── candidate discovery (no I/O — mirrors _count_header_candidates' own

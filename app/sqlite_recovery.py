@@ -1586,18 +1586,22 @@ def db_cache_key(ui_path: str, raw: bytes, wal: bytes | None, journal: bytes | N
 
 
 def recovery_files(raw: bytes, wal: bytes | None, journal: bytes | None, tmpdir: str,
-                   name: str = 'db.sqlite') -> tuple[dict, list] | None:
+                   name: str = 'db.sqlite', details: dict | None = None) -> tuple[dict, list] | None:
     """(files, tables) for records_for_files, laid out as the Database tab
     lays them out (sqlite_viewer.prepare_database's 'recovery_files': the
     main file, the -wal and -journal when real, the committed image when it
     differs, the committed view's readable copy, the checkpoint view), so the
     records carved from them are the tab's; *tables* includes those only the
     checkpoint view has (the WAL dropped them). None when SQLite cannot
-    open it. Files are written under *tmpdir*, which the caller removes."""
+    open it. Files are written under *tmpdir*, which the caller removes.
+    *details*, when given, gets 'notes' (sqlite_reader's notes on how the
+    file was opened), 'dropped' (the tables only the checkpoint view has)
+    and 'image' (the committed image): the Database tab's own extras
+    (sqlite_viewer.prepare_database, which lays out its files with this)."""
     import os
     st = sqlite_reader.stage(name, raw, wal=wal, journal=journal, parent=tmpdir)
     try:
-        conn, _notes = sqlite_reader.connect_committed(st.path)
+        conn, open_notes = sqlite_reader.connect_committed(st.path)
         try:
             tables = [r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' "
@@ -1617,6 +1621,7 @@ def recovery_files(raw: bytes, wal: bytes | None, journal: bytes | None, tmpdir:
         return path
     db_path = write('committed', sqlite_reader.readable_image(image))
     before_path = wal_copy = None
+    dropped = []
     if st.has_wal:
         before_path = write('before', raw)
         wal_copy = os.path.join(tmpdir, 'wal-frames')
@@ -1630,6 +1635,7 @@ def recovery_files(raw: bytes, wal: bytes | None, journal: bytes | None, tmpdir:
                         "AND name NOT LIKE 'sqlite_%' ORDER BY name"):
                     if t not in tables:
                         tables.append(t)
+                        dropped.append(t)
             finally:
                 before.close()
         except sqlite3.Error:
@@ -1647,6 +1653,8 @@ def recovery_files(raw: bytes, wal: bytes | None, journal: bytes | None, tmpdir:
         committed_copy = os.path.join(tmpdir, 'committed-image')
         with open(committed_copy, 'wb') as f:
             f.write(image)
+    if details is not None:
+        details.update(notes=list(st.notes) + list(open_notes), dropped=dropped, image=image)
     return ({'key': tmpdir, 'main': main_copy, 'wal': wal_copy, 'journal': journal_copy,
              'committed': committed_copy, 'db': db_path, 'before': before_path}, tables)
 

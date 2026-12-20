@@ -800,33 +800,13 @@ class SelectionTicksMixin:
         the automatic Gallery/File-Browser tab-switch behavior last set."""
         self._apply_selected_only(checked)
 
-    def _on_selected_only_recursive_toggled(self, checked: bool) -> None:
-        """Re-renders the currently selected tree folder (if any) so the
-        "Recursive" checkbox's effect is visible immediately, rather than
-        only on the NEXT folder click — added 2026-10-03. Only re-triggers
-        for a real folder selection, never for a placeholder/synthetic
-        root marker — on_folder_selected itself decides whether the new
-        state actually changes anything (it only matters within "Selected
-        Only", regardless of which branch happens to be visible right
-        now)."""
-        idx = self.tree_view.currentIndex()
-        if not idx.isValid():
-            return
-        item = self.tree_model.itemFromIndex(idx)
-        if item is None:
-            return
-        data = item.data(Qt.ItemDataRole.UserRole)
-        if data is None or data in (_TREE_PLACEHOLDER, _SELECTED_ROOT_MARKER):
-            return
-        self.on_folder_selected(idx)
-
-    def _on_selected_only_filter_toggled(self, checked: bool) -> None:
-        """Re-renders the currently selected tree folder so "Only Show
-        Selected"'s effect is visible immediately — identical pattern to
-        _on_selected_only_recursive_toggled just above (added alongside
-        it, same reasoning: only matters within "Selected Only", so a
-        no-op for a placeholder/root-marker selection is correct here
-        too)."""
+    def _rerender_selected_folder(self, _checked: bool = False) -> None:
+        """Re-renders the currently selected tree folder so a "Selected
+        Only" checkbox ("Recursive", "Only Show Selected") takes effect at
+        once rather than on the next folder click (2026-10-03). Only for a
+        real folder selection, never a placeholder or the synthetic root
+        marker; on_folder_selected itself decides whether the new state
+        changes anything."""
         idx = self.tree_view.currentIndex()
         if not idx.isValid():
             return

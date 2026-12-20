@@ -54,6 +54,21 @@ def show_item_checkboxes(view) -> None:
         view.setStyle(style)
 
 
+def move_current_item(lst, delta: int, after=None) -> None:
+    """Move a QListWidget's current item *delta* places (up < 0, down > 0),
+    keep it current, then call *after* (e.g. to save the new order); nothing
+    when the move would leave the list. Shared by the column dialogs (File
+    Browser, Artifact Viewer)."""
+    row = lst.currentRow()
+    if row < 0 or not (0 <= row + delta < lst.count()):
+        return
+    item = lst.takeItem(row)
+    lst.insertItem(row + delta, item)
+    lst.setCurrentRow(row + delta)
+    if after is not None:
+        after()
+
+
 def error_label() -> QLabel:
     """An empty, error-styled label for in-form validation messages set
     later via .setText() (e.g. "Reason cannot be blank") — the shape

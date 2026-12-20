@@ -1046,12 +1046,8 @@ def leveldb_decode_logic_version() -> str:
     NEXT classify_leveldb_value/decode fix automatically invalidates every
     already-indexed folder's cached text, rather than needing this bumped
     by hand and inevitably forgotten once."""
-    import hashlib
-    try:
-        with open(__file__, 'rb') as f:
-            return hashlib.blake2b(f.read(), digest_size=8).hexdigest()
-    except OSError:
-        return 'unknown'
+    from source_version import source_version
+    return source_version(__file__)
 
 
 class LevelDbIndexError(Exception):

@@ -40,7 +40,7 @@ from artifact_media import (
 # artifact_media.py, where it originally lived as this file's own single
 # caller.
 from media_viewer import MediaFullViewDialog
-from dialog_helpers import (note_label, error_label, show_item_checkboxes,
+from dialog_helpers import (move_current_item, note_label, error_label, show_item_checkboxes,
                             ERROR_STYLE, WARNING_COLOR, ACTIVE_BUTTON_STYLE)
 import validation_store
 import parser_validation
@@ -2845,15 +2845,6 @@ class ArtifactViewerMixin:
         def _on_reordered(*_a):
             _apply_and_persist()
 
-        def _move_current(delta: int):
-            row = lst.currentRow()
-            if row < 0 or not (0 <= row + delta < lst.count()):
-                return
-            item = lst.takeItem(row)
-            lst.insertItem(row + delta, item)
-            lst.setCurrentRow(row + delta)
-            _on_reordered()
-
         def _set_all(checked_names: set):
             lst.blockSignals(True)
             for i in range(lst.count()):
@@ -2873,8 +2864,8 @@ class ArtifactViewerMixin:
         move_row = QHBoxLayout()
         up_btn = QPushButton("▲ Move Up")
         down_btn = QPushButton("▼ Move Down")
-        up_btn.clicked.connect(lambda: _move_current(-1))
-        down_btn.clicked.connect(lambda: _move_current(1))
+        up_btn.clicked.connect(lambda: move_current_item(lst, -1, _on_reordered))
+        down_btn.clicked.connect(lambda: move_current_item(lst, 1, _on_reordered))
         move_row.addWidget(up_btn)
         move_row.addWidget(down_btn)
         lay.addLayout(move_row)

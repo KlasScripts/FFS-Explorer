@@ -30,40 +30,6 @@ MAX_PACKETS = 300    # packets demuxed without a decoded picture before giving u
 
 # ── in the worker process ────────────────────────────────────────────────
 
-class _Slice:
-    """read/seek/tell view of bytes data_offset..+size of *path*."""
-
-    def __init__(self, path: str, offset: int, size: int):
-        self._fh = open(path, 'rb')
-        self._base, self._size, self._pos = offset, size, 0
-
-    def read(self, n=-1):
-        if n is None or n < 0:
-            n = self._size - self._pos
-        n = max(0, min(n, self._size - self._pos))
-        if not n:
-            return b''
-        self._fh.seek(self._base + self._pos)
-        data = self._fh.read(n)
-        self._pos += len(data)
-        return data
-
-    def seek(self, offset, whence=0):
-        if whence == 0:
-            self._pos = offset
-        elif whence == 1:
-            self._pos += offset
-        elif whence == 2:
-            self._pos = self._size + offset
-        return self._pos
-
-    def tell(self):
-        return self._pos
-
-    def close(self):
-        self._fh.close()
-
-
 def first_frame(source, max_side: int):
     """(width, height, rgb24 bytes) of *source*'s first decoded frame,
     shrunk to fit max_side and turned by the stream's display rotation
@@ -106,7 +72,8 @@ def _job(where, max_side: int):
     import io
     kind = where[0]
     if kind == 'slice':
-        src = _Slice(where[1], where[2], where[3])
+        from archive_slice import _LazyZipSlice
+        src = _LazyZipSlice(where[1], where[2], where[3])
     elif kind == 'file':
         src = open(where[1], 'rb')
     else:

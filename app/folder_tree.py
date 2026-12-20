@@ -804,7 +804,7 @@ class FolderTreeMixin:
             "Unchecked shows only that folder's own direct files, same "
             "as the full-filesystem tree always does.")
         self._selected_only_recursive_chk.toggled.connect(
-            self._on_selected_only_recursive_toggled)
+            self._rerender_selected_folder)
         _sel_layout.addWidget(self._selected_only_recursive_chk)
         # "Only Show Selected" — added 2026-10-08, direct request: a
         # folder opened via this tree can hold many files besides the
@@ -828,7 +828,7 @@ class FolderTreeMixin:
             "else in that folder. Unchecked (the default) shows every "
             "file in the folder, same as before this existed.")
         self._selected_only_filter_chk.toggled.connect(
-            self._on_selected_only_filter_toggled)
+            self._rerender_selected_folder)
         _sel_layout.addWidget(self._selected_only_filter_chk)
         _sel_layout.addStretch()
         self.tree_view.setIndexWidget(

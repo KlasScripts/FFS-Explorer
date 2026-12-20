@@ -185,7 +185,8 @@ def _open_where(where):
     kind = where[0]
     if kind == 'slice':
         import video_decode
-        return video_decode._Slice(where[1], where[2], where[3]), where[3]
+        from archive_slice import _LazyZipSlice
+        return _LazyZipSlice(where[1], where[2], where[3]), where[3]
     if kind == 'file':
         import os
         return open(where[1], 'rb'), os.path.getsize(where[1])

@@ -1201,15 +1201,6 @@ class ThumbnailWorker(QThread):
     def _is_stopped(self) -> bool:
         return self._stop
 
-    @staticmethod
-    def _encode_jpeg(img):
-        buf = QBuffer()
-        buf.open(QIODevice.OpenModeFlag.WriteOnly)
-        img.save(buf, 'JPEG', 85)
-        data = bytes(buf.data())
-        buf.close()
-        return data
-
     def _locate(self, ui_path, view):
         """(physical, file_size, entry, real_path) for *ui_path*, or None.
         entry is a ZipEntry for an archive file; real_path a local file."""
@@ -1445,7 +1436,7 @@ class ThumbnailWorker(QThread):
                         continue
                     self.thumbnail_ready.emit(ui_path, img)
                     if db is not None:
-                        jpeg = self._encode_jpeg(img)
+                        jpeg = thumb_decode.encode_jpeg(img)
                         if jpeg:
                             pending.append((ui_path, file_size, self.thumb_size, jpeg))
                             if len(pending) >= _THUMB_BATCH_COMMIT:

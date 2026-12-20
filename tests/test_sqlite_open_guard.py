@@ -38,7 +38,7 @@ ALLOWED = {
     'app/sqlite_recovery.py': (3, 'worker process: immutable opens of the Database tab\'s own '
                                   'prepared copies, and recovery_files\' own checkpoint-view '
                                   'copy (as prepare_database makes it)'),
-    'app/sqlite_viewer.py': (7, 'the Database tab\'s own prepared copies (committed and '
+    'app/sqlite_viewer.py': (6, 'the Database tab\'s own prepared copies (committed and '
                                 'checkpoint), made by sqlite_reader'),
 }
 

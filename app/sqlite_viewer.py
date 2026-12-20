@@ -309,37 +309,27 @@ def prepare_database(raw: bytes, name: str, wal: bytes | None = None,
     import sqlite_reader
     import sqlite_recovery
     tmpdir = sqlite_reader.new_temp_dir('ffs_sqlite_')     # removed at exit at the latest
-    try:
-        st = sqlite_reader.stage(name, raw, wal=wal, journal=journal, parent=tmpdir)
-    except Exception as exc:
-        return {'error': f"Could not extract {name}: {exc}", 'tmpdir': tmpdir}
     if stop():
         return {'cancelled': True, 'tmpdir': tmpdir}
+    # The files are laid out by the carver's own sqlite_recovery.recovery_files
+    # (main file, -wal / -journal when real, committed image, the committed
+    # view's readable copy, the checkpoint view), so records carved from them
+    # are the tab's and their cache is shared.
+    details = {}
     try:
-        conn, notes = sqlite_reader.connect_committed(st.path)
-        try:
-            tables = [r[0] for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
-            image = sqlite_reader.committed_image(conn)
-        finally:
-            conn.close()     # never hand a cross-thread sqlite3 connection to the GUI thread
-    except Exception:
+        got = sqlite_recovery.recovery_files(raw, wal, journal, tmpdir, name, details=details)
+    except Exception as exc:
+        return {'error': f"Could not extract {name}: {exc}", 'tmpdir': tmpdir}
+    if got is None:
         return {'error': f"{name} is not a valid SQLite database.", 'tmpdir': tmpdir}
-    notes = list(st.notes) + notes
+    files, all_tables = got
+    dropped = details['dropped']           # tables only the checkpoint view has (the WAL dropped them)
+    tables = [t for t in all_tables if t not in dropped]
+    notes, image = details['notes'], details['image']
 
-    def write(sub, data):
-        d = os.path.join(tmpdir, sub)
-        os.makedirs(d, exist_ok=True)
-        path = os.path.join(d, name)
-        with open(path, 'wb') as f:
-            f.write(data)
-        return path
-
-    # Every query in the tab runs on this plain copy of the committed view.
-    db_path = write('committed', sqlite_reader.readable_image(image))
+    # Every query in the tab runs on the plain copy of the committed view.
     counts = {}
-    c = sqlite3.connect(f'file:{db_path}?immutable=1', uri=True)
+    c = sqlite3.connect(f'file:{files["db"]}?immutable=1', uri=True)
     try:
         for t in tables:
             if stop():
@@ -350,61 +340,22 @@ def prepare_database(raw: bytes, name: str, wal: bytes | None = None,
                 counts[t] = 0
     finally:
         c.close()
+    for t in dropped:
+        counts[t] = 0
 
-    # The checkpoint view (main file alone), only when a WAL was applied;
-    # a table the WAL dropped exists only there.
-    has_wal = st.has_wal
-    before_path = wal_copy = None
-    dropped = []
-    if has_wal:
-        before_path = write('before', raw)
-        wal_copy = os.path.join(tmpdir, 'wal-frames')
-        with open(wal_copy, 'wb') as f:
-            f.write(wal)
-        try:
-            before = sqlite3.connect(f'file:{before_path}?immutable=1', uri=True)
-            try:
-                for (t,) in before.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table' "
-                        "AND name NOT LIKE 'sqlite_%' ORDER BY name"):
-                    if t not in counts:
-                        dropped.append(t)
-                        counts[t] = 0
-            finally:
-                before.close()
-        except Exception:
-            dropped = []
-
-    # The main file as extracted (the in-flight main under a hot journal)
-    # and the rollback journal, for the carver.
-    main_copy = os.path.join(tmpdir, 'main-file')
-    with open(main_copy, 'wb') as f:
-        f.write(raw)
-    journal_copy = None
-    if st.has_journal and journal[:8] == sqlite_reader.JOURNAL_MAGIC:
-        journal_copy = os.path.join(tmpdir, 'journal-pages')
-        with open(journal_copy, 'wb') as f:
-            f.write(journal)
-    committed_copy = None
-    if image != raw:
-        committed_copy = os.path.join(tmpdir, 'committed-image')
-        with open(committed_copy, 'wb') as f:
-            f.write(image)
+    has_wal = files['before'] is not None
     rolled_back = any('SQLITE_READONLY_ROLLBACK' in n for n in notes)
     recovery = sqlite_recovery.FileRecovery(
-        raw, wal if has_wal else None, journal if journal_copy else None,
+        raw, wal if has_wal else None, journal if files['journal'] else None,
         image if image != raw else None)
     return {
-        'tmpdir': tmpdir, 'db_path': db_path, 'before_path': before_path,
-        'wal_copy': wal_copy, 'dropped': dropped,
-        'main_copy': main_copy, 'journal_copy': journal_copy,
+        'tmpdir': tmpdir, 'db_path': files['db'], 'before_path': files['before'],
+        'wal_copy': files['wal'], 'dropped': dropped,
+        'main_copy': files['main'], 'journal_copy': files['journal'],
         'has_wal': has_wal, 'name': name, 'tables': tables + dropped, 'counts': counts,
         'notes': notes, 'rolled_back': rolled_back, 'recovery': recovery,
         # the same files, for carving in the worker process
-        'recovery_files': {'key': tmpdir, 'main': main_copy,
-                           'wal': wal_copy if has_wal else None,
-                           'journal': journal_copy, 'committed': committed_copy,
-                           'db': db_path, 'before': before_path},
+        'recovery_files': files,
     }
 
 

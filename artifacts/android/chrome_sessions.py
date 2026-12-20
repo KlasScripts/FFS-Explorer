@@ -45,6 +45,8 @@ warning = (
     "not the full structural command stream."
 )
 app_path = "data/data/com.android.chrome"
+# Also made for each Chromium-based browser (app/chromium_profiles.py).
+chromium_profiles = True
 files = {}
 optional_files = {}
 existence_check_paths = ["app_chrome/Default/Sessions/"]
@@ -83,7 +85,8 @@ def run(paths):
     if read_bytes is None or not app_base:
         return []
 
-    sessions_ui_prefix = f"{app_base}/app_chrome/Default/Sessions/"
+    # this browser's profile (chromium_profiles; Chrome's app_chrome/Default)
+    sessions_ui_prefix = f"{app_base}/{paths.get('_chromium_profile', 'app_chrome/Default')}/Sessions/"
     out = []
     for ui_path, physical_path in archive_files(paths, "^" + re.escape(sessions_ui_prefix)):
         basename = ui_path.rsplit("/", 1)[-1]

@@ -80,6 +80,7 @@ DECLARATIONS = {
     'json_rows': "The key path of the rows, as plist_rows ('*' every value; 'children**' every node down a key).",
     'json_where': "{key: value} a row must have.",
     'json_columns': "{column: what}, as plist_columns (plus key(n), ancestors(name), offset(), size(), :int, :json).",
+    'chromium_profiles': "True: the report is also made for each Chromium-based browser (app/chromium_profiles.py).",
     # messaging
     'chat_groups': "How rows group into chats (see CHAT_GROUPS_KEYS).",
     # deleted and changed records
@@ -96,6 +97,9 @@ DECLARATIONS = {
 
 # Set by the app on the reports it makes; a report script does not set them.
 APP_SET = {
+    'chromium_of': "Set by artifact_runner on a report made for a Chromium-based browser: the Chrome report it was made from.",
+    'chromium_browser': "Set on a report made for a Chromium-based browser: the browser's name.",
+    'chromium_profile': "Set on a report made for a Chromium-based browser: its profile folder.",
     'unreferenced_of': "Set by artifact_runner on an unreferenced_files report: its main report.",
     'deleted_of': "The main report a deleted-records report belongs to.",
     'deleted_table_of': "The main report whose deleted_tables entry made this report.",

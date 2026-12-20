@@ -34,6 +34,8 @@ warning = (
     "host_key alone as a site the user visited directly."
 )
 app_path = "data/data/com.android.chrome"
+# Also made for each Chromium-based browser (app/chromium_profiles.py).
+chromium_profiles = True
 files = {
     "cookies_db": "app_chrome/Default/Cookies",
 }

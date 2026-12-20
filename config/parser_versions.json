@@ -97,10 +97,31 @@
     "android:chrome_cookies": {
       "changelog": {
         "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
-        "7": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the three Android test images. Record hex from sql_table."
+        "7": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the three Android test images. Record hex from sql_table.",
+        "8": "Also made for each Chromium-based browser (chromium_profiles: Brave, Edge, Opera, Samsung Internet). This report's rows unchanged."
       },
-      "hash": "15ca65a2010c3ac0",
-      "version": 7
+      "hash": "027bf8c7b0d68d25",
+      "version": 8
+    },
+    "android:chrome_cookies__brave": {
+      "changelog": {},
+      "hash": "2c98acd37868f999",
+      "version": 1
+    },
+    "android:chrome_cookies__edge": {
+      "changelog": {},
+      "hash": "980bb3880ac43bc1",
+      "version": 1
+    },
+    "android:chrome_cookies__opera": {
+      "changelog": {},
+      "hash": "4af62addf4bd3884",
+      "version": 1
+    },
+    "android:chrome_cookies__samsung": {
+      "changelog": {},
+      "hash": "a5c0701a508d1410",
+      "version": 1
     },
     "android:chrome_cookies_deleted": {
       "changelog": {
@@ -108,6 +129,26 @@
       },
       "hash": "54964d5c9a3a77a8",
       "version": 4
+    },
+    "android:chrome_cookies_deleted__brave": {
+      "changelog": {},
+      "hash": "36ee9f144eea59aa",
+      "version": 2
+    },
+    "android:chrome_cookies_deleted__edge": {
+      "changelog": {},
+      "hash": "5127b3018cb6bcb2",
+      "version": 2
+    },
+    "android:chrome_cookies_deleted__opera": {
+      "changelog": {},
+      "hash": "59d1d687f35ea57d",
+      "version": 2
+    },
+    "android:chrome_cookies_deleted__samsung": {
+      "changelog": {},
+      "hash": "1b1cfc25e9b41f24",
+      "version": 2
     },
     "android:chrome_deleted_history": {
       "changelog": {
@@ -117,11 +158,51 @@
       "hash": "7092e2d4c3e8b12a",
       "version": 4
     },
+    "android:chrome_deleted_history__brave": {
+      "changelog": {},
+      "hash": "4b0d7b158cd41f5a",
+      "version": 2
+    },
+    "android:chrome_deleted_history__edge": {
+      "changelog": {},
+      "hash": "6d0bb9d0276e88a6",
+      "version": 2
+    },
+    "android:chrome_deleted_history__opera": {
+      "changelog": {},
+      "hash": "3c4238170b828b00",
+      "version": 2
+    },
+    "android:chrome_deleted_history__samsung": {
+      "changelog": {},
+      "hash": "cf21420199d1427c",
+      "version": 2
+    },
     "android:chrome_deleted_history_urls": {
       "changelog": {
         "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
       "hash": "60fbc43c69c45982",
+      "version": 2
+    },
+    "android:chrome_deleted_history_urls__brave": {
+      "changelog": {},
+      "hash": "d69a98b31eb421df",
+      "version": 2
+    },
+    "android:chrome_deleted_history_urls__edge": {
+      "changelog": {},
+      "hash": "2200c236e3c2ccd2",
+      "version": 2
+    },
+    "android:chrome_deleted_history_urls__opera": {
+      "changelog": {},
+      "hash": "dfe23d0e34cd3e11",
+      "version": 2
+    },
+    "android:chrome_deleted_history_urls__samsung": {
+      "changelog": {},
+      "hash": "ad25fd87c3f03f82",
       "version": 2
     },
     "android:chrome_deleted_ukm_urls": {
@@ -132,6 +213,26 @@
       },
       "hash": "32b8bc0c98fedbcc",
       "version": 4
+    },
+    "android:chrome_deleted_ukm_urls__brave": {
+      "changelog": {},
+      "hash": "91128ac542c6bcda",
+      "version": 2
+    },
+    "android:chrome_deleted_ukm_urls__edge": {
+      "changelog": {},
+      "hash": "e087da7284fb2379",
+      "version": 2
+    },
+    "android:chrome_deleted_ukm_urls__opera": {
+      "changelog": {},
+      "hash": "e813560106ce0077",
+      "version": 2
+    },
+    "android:chrome_deleted_ukm_urls__samsung": {
+      "changelog": {},
+      "hash": "c1b539b05167fc34",
+      "version": 2
     },
     "android:chrome_downloads": {
       "changelog": {
@@ -237,11 +338,32 @@
     "android:chrome_search": {
       "changelog": {
         "12": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; older schemas tested against the old script.",
+        "13": "Also made for each Chromium-based browser (chromium_profiles: Brave, Edge, Opera, Samsung Internet). This report's rows unchanged.",
         "4": "record_source gained an explicit label ('Search URL'), same reason as chrome_autofill.py.",
         "8": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "fa72904ba5ea2c56",
-      "version": 12
+      "hash": "b73c9679d22954fc",
+      "version": 13
+    },
+    "android:chrome_search__brave": {
+      "changelog": {},
+      "hash": "68a2a220e08ad3f4",
+      "version": 1
+    },
+    "android:chrome_search__edge": {
+      "changelog": {},
+      "hash": "c43eeca114429f8e",
+      "version": 1
+    },
+    "android:chrome_search__opera": {
+      "changelog": {},
+      "hash": "1c5451b7aa59dc74",
+      "version": 1
+    },
+    "android:chrome_search__samsung": {
+      "changelog": {},
+      "hash": "efdbf2c81de3139c",
+      "version": 1
     },
     "android:chrome_search_deleted": {
       "changelog": {
@@ -249,6 +371,26 @@
       },
       "hash": "483f7f999158ad19",
       "version": 3
+    },
+    "android:chrome_search_deleted__brave": {
+      "changelog": {},
+      "hash": "3d55c0e77ad72676",
+      "version": 2
+    },
+    "android:chrome_search_deleted__edge": {
+      "changelog": {},
+      "hash": "447b72bcebc91365",
+      "version": 2
+    },
+    "android:chrome_search_deleted__opera": {
+      "changelog": {},
+      "hash": "1b09c066d532c442",
+      "version": 2
+    },
+    "android:chrome_search_deleted__samsung": {
+      "changelog": {},
+      "hash": "faabe40697432cfe",
+      "version": 2
     },
     "android:chrome_search_terms": {
       "changelog": {},
@@ -263,10 +405,31 @@
     "android:chrome_sessions": {
       "changelog": {
         "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
-        "4": "Its files are found with artifact_runner.archive_files (as the File Browser names them), not its own archive-name loop. Report rows unchanged on the test images."
+        "4": "Its files are found with artifact_runner.archive_files (as the File Browser names them), not its own archive-name loop. Report rows unchanged on the test images.",
+        "5": "Also made for each Chromium-based browser (chromium_profiles: Brave, Edge, Opera, Samsung Internet). This report's rows unchanged."
       },
-      "hash": "4157c4bd723eb37b",
-      "version": 4
+      "hash": "6720b57725822c4f",
+      "version": 5
+    },
+    "android:chrome_sessions__brave": {
+      "changelog": {},
+      "hash": "135ccf8a966d3ec3",
+      "version": 1
+    },
+    "android:chrome_sessions__edge": {
+      "changelog": {},
+      "hash": "b8b809f1863bcedb",
+      "version": 1
+    },
+    "android:chrome_sessions__opera": {
+      "changelog": {},
+      "hash": "79e9130f90c36e32",
+      "version": 1
+    },
+    "android:chrome_sessions__samsung": {
+      "changelog": {},
+      "hash": "0f1643e995946afb",
+      "version": 1
     },
     "android:chrome_site_settings": {
       "changelog": {
@@ -288,11 +451,32 @@
         "14": "No change to this report's rows: its file changed for its deleted-records report (Segmentation Platform URLs now compare the URL).",
         "15": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "19": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; older schemas tested against the old script.",
+        "20": "Also made for each Chromium-based browser (chromium_profiles: Brave, Edge, Opera, Samsung Internet). This report's rows unchanged.",
         "7": "Carved rows now self-label their source (recovery_source_labels: \"Chrome History (visits table)\" / \"Segmentation Platform (UKM, urls table)\"), flagged \"(unverified match)\" for a header_signature carve -- fixes a blank Source column on recovered rows (core_fields includes source, but a carved row never runs through run() to set it). Generic mechanism added to artifact_runner.py's recoverable_tables loop, reusable by any parser.",
         "9": "Chrome History live rows now populate raw_url_id (was hardcoded None) and record_source gained a third entry, 'Chrome History URL' (History's own urls table -- the actual URL/title text join target, previously undeclared entirely), listed FIRST so it's the default Record-mode jump -- 'Chrome History Visit' (visits, an integer-FK table, never text) is second, reachable via the dropdown. Both entries and the ukm_db one gained source_match so the Hex panel's combo only ever offers the entries relevant to the query that built the selected row."
       },
-      "hash": "82d2909c04d2c006",
-      "version": 19
+      "hash": "824843c763c3c5b7",
+      "version": 20
+    },
+    "android:chrome_web_history__brave": {
+      "changelog": {},
+      "hash": "312f725c69432236",
+      "version": 1
+    },
+    "android:chrome_web_history__edge": {
+      "changelog": {},
+      "hash": "c0b00e5deddde292",
+      "version": 1
+    },
+    "android:chrome_web_history__opera": {
+      "changelog": {},
+      "hash": "d1977857b6f11648",
+      "version": 1
+    },
+    "android:chrome_web_history__samsung": {
+      "changelog": {},
+      "hash": "627f4b583b7f46e8",
+      "version": 1
     },
     "android:chrome_web_visits": {
       "changelog": {},

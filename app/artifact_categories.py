@@ -54,12 +54,15 @@ def categories() -> list:
 def classify(platform: str, script_name: str, mod=None) -> tuple:
     """(category, app or None) for one report."""
     entry = (_load().get(platform) or {}).get(script_name) or {}
-    made_from = getattr(mod, 'deleted_table_of', None) or getattr(mod, 'unreferenced_of', None)
+    made_from = (getattr(mod, 'deleted_table_of', None) or getattr(mod, 'unreferenced_of', None)
+                 or getattr(mod, 'chromium_of', None))
     if not entry and made_from:
         # a deleted-records (deleted_tables) or unreferenced-files report
         # declared in its main report is listed beside that report
         # (A-95, 2026-11-27)
-        entry = (_load().get(platform) or {}).get(made_from) or {}
+        store = _load().get(platform) or {}
+        # a report made for a Chromium browser is named <chrome report>__<browser>
+        entry = store.get(made_from) or store.get(made_from.split('__')[0]) or {}
     cat = getattr(mod, 'category', None) or entry.get("category")
     app = getattr(mod, 'app_group_label', None) or entry.get("app")
     if cat not in (_load().get("categories") or []):
@@ -93,9 +96,10 @@ def run_options(platform: str, script_name: str, mod=None) -> dict:
     (started before the others: the Unified Log, the longest by far). A deleted-records report takes its main report's."""
     data = _load().get(platform) or {}
     entry = data.get(script_name) or {}
-    made_from = getattr(mod, 'deleted_table_of', None) or getattr(mod, 'unreferenced_of', None)
+    made_from = (getattr(mod, 'deleted_table_of', None) or getattr(mod, 'unreferenced_of', None)
+                 or getattr(mod, 'chromium_of', None))
     if not entry and made_from:
-        entry = data.get(made_from) or {}
+        entry = data.get(made_from) or data.get(made_from.split('__')[0]) or {}
     return {k: entry[k] for k in ("shares_work", "run") if k in entry}
 
 

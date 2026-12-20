@@ -45,6 +45,8 @@ description = (
     "instance."
 )
 app_path = "data/data/com.android.chrome"
+# Also made for each Chromium-based browser (app/chromium_profiles.py).
+chromium_profiles = True
 files = {
     "history": "app_chrome/Default/History",
 }

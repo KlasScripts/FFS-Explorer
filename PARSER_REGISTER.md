@@ -83,7 +83,7 @@ None: no function body appears in more than one parser.
 | `burner` | Burner | Chats & Messaging | `data/data/com.adhoclabs.burner` | — | `artifact_runner.archive_has`, `sql_recipe` | 0 |
 | `burner_deleted_dbmessage` (in `burner.py`) | Burner — Deleted & Changed Messages (DbMessage) | Chats & Messaging | `data/data/com.adhoclabs.burner` | SQLite | — | 0 |
 | `burner_messageentity` (in `burner.py`) | Burner — Deleted & Changed Messages (MessageEntity) | Chats & Messaging | `data/data/com.adhoclabs.burner` | SQLite | — | 0 |
-| `chrome_app_tabs` | Chrome App Tabs | Browsers | `data/data/com.android.chrome` | Chromium | `chrome_tabs` | 1 |
+| `chrome_app_tabs` | Chrome App Tabs | Browsers | `data/data/com.android.chrome` | Chromium | `artifact_runner.archive_files`, `chrome_tabs` | 1 |
 | `chrome_autofill` | Chrome Autofill | Browsers | `data/data/com.android.chrome` | — | `sql_recipe` | 2 |
 | `chrome_autofill_deleted` (in `chrome_autofill.py`) | Chrome Autofill — Deleted Entries | Browsers | `data/data/com.android.chrome` | SQLite | — | 0 |
 | `chrome_bookmarks` | Chrome Bookmarks | Browsers | `data/data/com.android.chrome` | — | — | 0 |
@@ -97,7 +97,7 @@ None: no function body appears in more than one parser.
 | `chrome_downloads` | Chrome Downloads | Browsers | `data/data/com.android.chrome` | — | — | 0 |
 | `chrome_downloads_deleted` (in `chrome_downloads.py`) | Chrome Downloads — Deleted & Changed Downloads | Browsers | `data/data/com.android.chrome` | SQLite | — | 0 |
 | `chrome_favicons` | Chrome Favicons | Browsers | `data/data/com.android.chrome` | — | `sql_recipe` | 3 |
-| `chrome_indexeddb_origins` | Chrome IndexedDB Origins | Browsers | `data/data/com.android.chrome` | — | — | 1 |
+| `chrome_indexeddb_origins` | Chrome IndexedDB Origins | Browsers | `data/data/com.android.chrome` | — | `artifact_runner.archive_files` | 1 |
 | `chrome_local_storage` | Chrome Local Storage | Browsers | `data/data/com.android.chrome` | ABX / XML, LevelDB, Chromium | `artifact_runner.open_leveldb`, `artifact_runner.parse_chromium_dom_storage_key` | 3 |
 | `chrome_login_data` | Chrome Login Data | Browsers | `data/data/com.android.chrome` | — | `sql_recipe` | 1 |
 | `chrome_network_action_predictor` | Chrome Typed URLs (Network Action Predictor) | Browsers | `data/data/com.android.chrome` | — | `sql_recipe` | 1 |
@@ -105,7 +105,7 @@ None: no function body appears in more than one parser.
 | `chrome_omnibox_shortcuts` | Chrome Omnibox Shortcuts | Browsers | `data/data/com.android.chrome` | — | — | 0 |
 | `chrome_search` | Chrome Search | Browsers | `data/data/com.android.chrome` | — | `sql_recipe` | 0 |
 | `chrome_search_deleted` (in `chrome_search.py`) | Chrome Search — Deleted & Changed Search Terms | Browsers | `data/data/com.android.chrome` | SQLite | — | 0 |
-| `chrome_sessions` | Chrome Sessions | Browsers | `data/data/com.android.chrome` | Chromium | `chrome_tabs` | 0 |
+| `chrome_sessions` | Chrome Sessions | Browsers | `data/data/com.android.chrome` | Chromium | `artifact_runner.archive_files`, `chrome_tabs` | 0 |
 | `chrome_site_settings` | Chrome Site Settings | Browsers | `data/data/com.android.chrome` | — | `json_recipe` | 1 |
 | `chrome_top_sites` | Chrome Top Sites | Browsers | `data/data/com.android.chrome` | — | — | 0 |
 | `chrome_web_history` | Chrome Web History | Browsers | `data/data/com.android.chrome` | — | `sql_recipe` | 1 |

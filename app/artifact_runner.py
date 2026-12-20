@@ -1332,6 +1332,26 @@ def _load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple
         except Exception as exc:
             errors.append((fname, f"{type(exc).__name__}: {exc}"))
             print(f"[artifact_runner] Could not load {fname}: {exc}")
+    # A Chrome report declaring chromium_profiles (2026-12-20): the same
+    # report for each Chromium-based browser in chromium_profiles.BROWSERS,
+    # listed right after it (its deleted_tables are then made for each too).
+    import chromium_profiles
+    for script_name, mod in list(modules):
+        if not getattr(mod, 'chromium_profiles', None) or getattr(mod, 'chromium_of', None):
+            continue
+        at = modules.index((script_name, mod)) + 1
+        for browser in chromium_profiles.BROWSERS:
+            made = chromium_profiles.browser_module(script_name, mod, browser)
+            modules.insert(at, (made.__name__, made))
+            at += 1
+            try:
+                import parser_versions
+                source = getattr(mod, '__file__', '') or ''
+                with open(source, 'rb') as f:        # the script and the browser it is made for
+                    data = f.read() + repr(sorted(browser.items())).encode()
+                parser_versions.check_version(platform, made.__name__, source, data=data)
+            except Exception:
+                pass
     # A main report's deleted_tables (A-95, 2026-11-27): one deleted-records
     # report per entry, made here, listed right after the main report.
     for script_name, mod in list(modules):
@@ -2942,6 +2962,9 @@ def run_artifact(
         def _ui_path_for(p, _names=_name_set):
             return adapter.ui_path_for(p, _names) if adapter is not None else p.strip('/')
         paths['_app_base_ui_path'] = _ui_path_for(app_base)
+        # a Chromium profile's folder (chromium_profiles), for a report that
+        # builds a profile path in run()
+        paths['_chromium_profile'] = getattr(module, 'chromium_profile', 'app_chrome/Default')
         paths['_ui_path_for'] = _ui_path_for
 
         # Reserved keys for a parser that needs to enumerate/read MANY

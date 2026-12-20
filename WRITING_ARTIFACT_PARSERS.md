@@ -134,6 +134,15 @@ names it, and its archive name to read; never turn archive names into
 paths by hand. Protobuf is read with `protobuf_fields` (`fields`,
 `grouped`, `fields_at` for Record hex).
 
+**Chromium-based browsers.** A Chrome report that declares
+`chromium_profiles = True` is also made for each browser in
+`app/chromium_profiles.py` (Brave, Edge, Opera, Samsung Internet): its
+`files` paths under `app_chrome/Default` (the profile) or `app_chrome` (the
+root) become that browser's, and its deleted-records reports are made for
+each too. A path built in `run()` reads the profile folder from
+`paths["_chromium_profile"]` ([Chrome Sessions](artifacts/android/chrome_sessions.py)).
+Add a browser to the list only once its layout is seen on an image.
+
 **Files no row names.** An app folder whose files the report's rows point
 to (WhatsApp's `Message/Media`) can declare `unreferenced_files`: one
 report per entry, made by the runner and listed under the main report,

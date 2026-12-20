@@ -74,19 +74,9 @@ description = (
 )
 
 
-def _read_ui(read, adapter, ui_path):
-    """Archive bytes for one UI path, or None. adapter.resolve() raises
-    for a path shape this particular archive doesn't have, so it's
-    guarded here rather than at each call site — the same best-effort
-    guard artifact_runner._read_ui_path_bytes already uses."""
-    try:
-        return read(adapter.resolve(ui_path))
-    except Exception:
-        return None
-
-
 def _plist_at(read, adapter, ui_path):
-    raw = _read_ui(read, adapter, ui_path)
+    from artifact_runner import read_ui_bytes
+    raw = read_ui_bytes({"_read_zip_bytes": read, "_adapter": adapter}, ui_path)
     if not raw:
         return {}
     import plistlib

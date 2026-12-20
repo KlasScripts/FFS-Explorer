@@ -673,6 +673,26 @@ def archive_has(paths: dict, ui_path: str) -> bool:
     return physical in names or physical.lstrip('/') in names
 
 
+def archive_files(paths: dict, pattern: str) -> list[tuple[str, str]]:
+    """[(ui_path, archive name)] of every file in the archive whose path
+    matches the regex *pattern* (re.search), in archive order: for a report
+    that reads many files across the device (a device_wide report); read
+    one with paths['_read_zip_bytes'](archive name). The path is the
+    adapter's for this archive's layout, the same as the File Browser's."""
+    import re
+    rx = re.compile(pattern)
+    adapter = paths.get('_adapter')
+    out = []
+    for name in paths.get('_zip_names') or ():
+        if str(name).endswith('/'):
+            continue
+        ui = (adapter.ui_path_from_physical(name) if adapter is not None else None) \
+            or str(name).replace('\\', '/').lstrip('/')
+        if rx.search(ui):
+            out.append((ui, name))
+    return out
+
+
 def read_ui_bytes(paths: dict, ui_path: str) -> bytes | None:
     """Archive bytes for one ui_path, or None when this archive has no
     such file (adapter.resolve raises for a path shape the archive

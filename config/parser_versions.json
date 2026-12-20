@@ -299,10 +299,11 @@
         "3": "Adds a Screen Lock section: whether a PIN, pattern or password file (.pwd in data/system_de/0/spblob) exists, the newest .pwd modified time (and changed time where the extraction keeps it), and when the credential folder was last written. From lab run screenlock-history-001 (Android 16): the .pwd file was written at the second a PIN was set; removing it deleted the .pwd and rewrote the folder. Checked on the lab zips (no PIN, folder written at the removal) and three real images; on the Android 14 JoshHickman Pixel the .pwd time is a minute after the documented Google account add at setup. locksettings.db is left out because it is modified for other reasons.",
         "4": "Timezone lines: Phone Timezone (persist.sys.timezone in data/property/persistent_properties, with its confidence) and Automatic Time Zone (auto_time_zone in settings_global.xml), each with its source. Replaces the single Detected Timezone line; the full detail is the Timezone & time sources report.",
         "5": "Code tidy: databases are still copied out with their -wal/-shm and opened read-only, now by the shared artifact_runner.open_archive_db. Report unchanged on the Android 15, Android 14 and CTF26 images.",
-        "6": "SQLite recipe: the case's own device_info table (sql_file \"_case_db\") and the account, SIM and contact databases (sql_archive_file) are declared queries; the contact email match is made on the declared rows. Report rows unchanged on the test images."
+        "6": "SQLite recipe: the case's own device_info table (sql_file \"_case_db\") and the account, SIM and contact databases (sql_archive_file) are declared queries; the contact email match is made on the declared rows. Report rows unchanged on the test images.",
+        "7": "Reads archive files with the shared artifact_runner.read_ui_bytes. Report rows unchanged on the test images."
       },
-      "hash": "56857380f62776b3",
-      "version": 6
+      "hash": "3e39d92a3361d577",
+      "version": 7
     },
     "android:files_by_google_likely_viewer": {
       "changelog": {
@@ -391,23 +392,25 @@
       "changelog": {
         "1": "Adds Digital Wellbeing (Google): app usage events Google Digital Wellbeing copied from Usage Stats (app_usage events and component_events), with the UsageEvents name for each code. Codes matched to Usage Stats at the same millisecond on the Poco X7 Pro (4,719 of 4,719) and Pixel 7a, and to live dumpsys usagestats for 47 known app openings in lab run wellbeing-usage-001. The warning says copies are made only at a sync and that the whole history moves after a clock change at the next sync.",
         "12": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; older schemas tested against the old script.",
+        "13": "Event names from the shared usage_events.EVENT_TYPES (not borrowed from the Usage Stats script). Report rows unchanged on the test images.",
         "2": "Declares what Event Time means for the Timeline, with the sync caution. Report output unchanged.",
         "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged.",
         "6": "No change to this report's rows: its file changed for its deleted-records report (events now compare the event itself).",
         "7": "Timeline: Android's bookkeeping events (notification interruptions, standby bucket changes, foreground services, day rollover, flush, slice pins, component use) are declared background, hidden unless \"Background events\" is ticked. Report rows unchanged.",
         "8": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "db67c27d2808567f",
-      "version": 12
+      "hash": "1cfc4b8e9d4e146a",
+      "version": 13
     },
     "android:google_digital_wellbeing_deleted": {
       "changelog": {
         "3": "events._id is not AUTOINCREMENT and an event is never edited: a record that differs from the live event under its id is now Deleted, not Changed (stable_id).",
         "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
-        "5": "Columns named as in Digital Wellbeing: event_time, event_code, raw_event_id (were timestamp, type, event_id); a saved column layout for them needs redoing."
+        "5": "Columns named as in Digital Wellbeing: event_time, event_code, raw_event_id (were timestamp, type, event_id); a saved column layout for them needs redoing.",
+        "6": "Event names from the shared usage_events.EVENT_TYPES. Report rows unchanged on the test images."
       },
-      "hash": "295936bad97227dc",
-      "version": 5
+      "hash": "51ac2f30d9730fe1",
+      "version": 6
     },
     "android:google_messages": {
       "changelog": {
@@ -534,10 +537,11 @@
         "3": "A history file that cannot be read is now named in the run log instead of being skipped silently. Rows are unchanged.",
         "4": "Declares what Posted Time means for the Timeline; File Time is marked as not an event. Report output unchanged.",
         "5": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). No test image has notification history files; the shared reader gave the same fields as the old code on 3,000 generated messages, damaged ones included.",
-        "6": "Record hex opens each notification's own bytes in its history file (B-103)."
+        "6": "Record hex opens each notification's own bytes in its history file (B-103).",
+        "7": "Its files are found with artifact_runner.archive_files (paths named by the adapter, as the File Browser names them), not a hand-made archive-name-to-path rule; protobuf read with protobuf_fields directly. Report rows unchanged on the test images."
       },
-      "hash": "0cd6a6c5d7b5a920",
-      "version": 6
+      "hash": "6a728c92c58cf7b7",
+      "version": 7
     },
     "android:notification_history_setting": {
       "changelog": {
@@ -575,10 +579,11 @@
         "5": "An event file that cannot be read or decoded, and a Usage Stats read failure, are now named in the run log instead of being skipped silently. Rows are unchanged.",
         "6": "Declares what Posted Time means for the Timeline, with the lead-only caution. Report output unchanged.",
         "7": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Usage Stats is loaded with the shared sibling_parser helper. Rows unchanged on the Android 15 (50), Android 14 (44) and CTF26 (7) images.",
-        "8": "Record hex opens each posted event's own bytes in its file (B-103)."
+        "8": "Record hex opens each posted event's own bytes in its file (B-103).",
+        "9": "Its files are found with artifact_runner.archive_files (paths named by the adapter); protobuf read with protobuf_fields directly. Report rows unchanged on the test images."
       },
-      "hash": "9ac9139d99d9761d",
-      "version": 8
+      "hash": "f346a0575131d6c8",
+      "version": 9
     },
     "android:safe_folder_deleted": {
       "changelog": {
@@ -592,22 +597,24 @@
       "changelog": {
         "1": "Adds Digital Wellbeing (Samsung): usage events from Samsung Digital Wellbeing's dwbCommon.db (usageEvents with foundPackages, or pkgName on newer builds), with class name and the UsageEvents name for each code. On the Galaxy A53 image all 251 events in Usage Stats' range match Usage Stats at a fixed 3,275 ms offset.",
         "10": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; each schema version tested against the old script.",
+        "12": "Event names from the shared usage_events.EVENT_TYPES (not borrowed from the Usage Stats script). Report rows unchanged on the test images.",
         "2": "Declares what Event Time means for the Timeline, with the 3.275 s caution. Report output unchanged.",
         "5": "Code tidy: Usage Stats is loaded with the shared sibling_parser helper. Report output unchanged.",
         "6": "No change to this report's rows: its file changed for its deleted-records report (events now compare the event itself).",
         "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "ae4b79b1677ce0cd",
-      "version": 11
+      "hash": "9fe1be1c3505ba84",
+      "version": 12
     },
     "android:samsung_digital_wellbeing_deleted": {
       "changelog": {
         "3": "An event is never edited: a record that differs from the live event under its id is now Deleted, not Changed (stable_id).",
         "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
-        "5": "Columns named as in Digital Wellbeing (Samsung): event_time, event_code, class_name, instance_id, raw_event_id (were timeStamp, eventType, className, instanceId, eventId); a saved column layout for them needs redoing."
+        "5": "Columns named as in Digital Wellbeing (Samsung): event_time, event_code, class_name, instance_id, raw_event_id (were timeStamp, eventType, className, instanceId, eventId); a saved column layout for them needs redoing.",
+        "6": "Event names from the shared usage_events.EVENT_TYPES. Report rows unchanged on the test images."
       },
-      "hash": "2b809d2187b96413",
-      "version": 5
+      "hash": "07f74ae2a018c7a0",
+      "version": 6
     },
     "android:samsung_digital_wellbeing_log": {
       "changelog": {
@@ -643,10 +650,11 @@
         "5": "Declares what Event Time means for the Timeline, with the clock-change and shutdown caution. Report output unchanged.",
         "6": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Rows unchanged on the Android 15 (8,747), Android 14 (29,109) and CTF26 (1,325) images.",
         "7": "Record hex opens each event's own bytes, protobuf or XML/ABX (B-103).",
-        "8": "Timeline: Android's bookkeeping events (notification interruptions, standby bucket changes, foreground services, day rollover, flush, slice pins, component use) are declared background, hidden unless \"Background events\" is ticked. Report rows unchanged."
+        "8": "Timeline: Android's bookkeeping events (notification interruptions, standby bucket changes, foreground services, day rollover, flush, slice pins, component use) are declared background, hidden unless \"Background events\" is ticked. Report rows unchanged.",
+        "9": "Its stores are found with artifact_runner.archive_files (paths named by the adapter); event names in the shared usage_events.EVENT_TYPES; protobuf read with protobuf_fields directly. Report rows unchanged on the test images."
       },
-      "hash": "31c9d726f1b5c01f",
-      "version": 8
+      "hash": "e334ccf83282ca74",
+      "version": 9
     },
     "android:viber": {
       "changelog": {
@@ -797,10 +805,11 @@
         "3": "Evidence databases (Accounts3.sqlite, AddressBook.sqlitedb) are now materialized WITH their -wal/-shm sidecars and opened via open_db_readonly, so the report reads each database's real current state rather than its last-checkpointed one -- measured on the IOS17 JoshHickman archive, replaying AddressBook's 1.2 MB WAL surfaces 7 ABMultiValue email rows where the main database alone shows 6. The Apple ID and linked-contact results are unchanged on that archive, but a device whose owner-contact row lived only in the WAL would previously have reported no linked contact. Sources are now written to artifact_parser_files/ for inspection instead of a leaked tempfile. 'FFS Type' now names the detected archive LAYOUT ('Cellebrite-style archive layout') instead of printing the format constant as if it identified the acquisition tool -- a claim this project cannot stand behind (see the FORMAT_GRAYKEY/FORMAT_CELLEBRITE ambiguity Convention).",
         "4": "Timezone lines: Phone Timezone from db/timezone/localtime with its source; Automatic Time Zone shown as not determined (no verified iOS source; timezoneset in com.apple.preferences.datetime.plist is shown raw in the Timezone & time sources report). Replaces the single Detected Timezone line.",
         "5": "Code tidy: databases are copied out with their -wal/-shm and opened by the shared artifact_runner.open_archive_db, as before. Rows unchanged on the IOS17 JoshHickman image.",
-        "6": "SQLite recipe: the case's own device_info table (sql_file \"_case_db\") and the account, SIM and contact databases (sql_archive_file) are declared queries; the contact email match is made on the declared rows. Report rows unchanged on the test images."
+        "6": "SQLite recipe: the case's own device_info table (sql_file \"_case_db\") and the account, SIM and contact databases (sql_archive_file) are declared queries; the contact email match is made on the declared rows. Report rows unchanged on the test images.",
+        "7": "Reads archive files with the shared artifact_runner.read_ui_bytes. Report rows unchanged on the test images."
       },
-      "hash": "30931a54e6d7d59d",
-      "version": 6
+      "hash": "105a348946bc5c62",
+      "version": 7
     },
     "ios:instagram": {
       "changelog": {

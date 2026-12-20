@@ -179,7 +179,7 @@ def test_sibling_parser_is_loaded_once_under_the_old_key():
     mod = sibling_parser(script, 'usagestats')
     assert sys.modules['ffs_android_usagestats'] is mod
     assert sibling_parser(script, 'usagestats') is mod
-    assert hasattr(mod, '_EVENT_TYPES')
+    assert callable(getattr(mod, 'run', None))       # the Usage Stats report itself
 
 
 def _ident(x):

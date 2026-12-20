@@ -31,10 +31,13 @@ def _event(event_type: int, when: int) -> bytes:
 
 
 def _run(files: dict[str, bytes]):
+    from adapters.ffs import FfsAdapter
     mod = _parser()
     return mod.run({
         "_zip_names": list(files),
         "_read_zip_bytes": files.get,
+        # paths as the File Browser names them (this archive's layout)
+        "_adapter": FfsAdapter(FfsAdapter.FORMAT_CELLEBRITE, "Dump", "Dump", False),
     })
 
 

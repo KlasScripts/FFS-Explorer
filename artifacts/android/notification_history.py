@@ -49,22 +49,6 @@ record_source = [
 hidden_fields = ["raw_offset", "raw_length"]
 
 
-def _fields(data: bytes) -> list[tuple[int, object]]:
-    """Varint and length-delimited fields (fixed 32/64-bit ones skipped)."""
-    return _pb_fields(data, fixed=False)
-
-
-def _grouped(data: bytes) -> dict[int, list]:
-    return _pb_grouped(data, fixed=False)
-
-
-def _ui(name: str) -> str:
-    text = str(name).lstrip("/")
-    if text.startswith("Dump/"):
-        text = text[5:]
-    return text
-
-
 def _text(value) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", "replace")
@@ -78,7 +62,7 @@ def _pool(history: dict[int, list]) -> dict[int, str]:
     if not isinstance(raw, bytes):
         return {}
     strings = []
-    for field, value in _fields(raw):
+    for field, value in _pb_fields(raw, fixed=False):
         if field == 2 and isinstance(value, bytes):
             strings.append(_text(value))
     return {index + 1: text for index, text in enumerate(strings)}
@@ -95,7 +79,7 @@ def _lookup(grouped: dict[int, list], pool: dict[int, str], text_field: int, ind
 
 
 def _rows_from_proto(data: bytes, source_path: str) -> list[dict]:
-    history = _grouped(data)
+    history = _pb_grouped(data, fixed=False)
     pool = _pool(history)
     major = _one(history, 2)
     file_name = source_path.rstrip("/").rsplit("/", 1)[-1]
@@ -104,7 +88,7 @@ def _rows_from_proto(data: bytes, source_path: str) -> list[dict]:
     for field, raw, offset, length in _pb_fields_at(data):
         if field != 3 or not isinstance(raw, bytes):
             continue
-        note = _grouped(raw)
+        note = _pb_grouped(raw, fixed=False)
         posted = _one(note, 9)
         rows.append({
             "posted_time": posted if isinstance(posted, int) else "",
@@ -129,19 +113,20 @@ def _rows_from_proto(data: bytes, source_path: str) -> list[dict]:
     return rows
 
 
+# Every file of the notification history store, for every user.
+_FILES = r"/notification_history/history/"
+
+
 def run(paths):
     from artifact_runner import log_note
 
     read = paths.get("_read_zip_bytes")
     if read is None:
         return []
+    from artifact_runner import archive_files
+
     rows = []
-    for name in paths.get("_zip_names") or []:
-        if str(name).endswith("/"):
-            continue
-        ui = _ui(name)
-        if "/notification_history/history/" not in ui:
-            continue
+    for ui, name in archive_files(paths, _FILES):
         try:
             data = read(name)
             rows.extend(_rows_from_proto(data, ui))

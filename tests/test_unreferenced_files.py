@@ -36,3 +36,14 @@ def test_whatsapp_declares_it_under_its_report():
     mods = dict(load_artifacts('ios')[0])
     m = mods['whatsapp_unreferenced_media']
     assert (m.deleted_of, m.link_fields, m.files_folder) == ('whatsapp', ['file_path'], mods['whatsapp'].name)
+
+
+def test_archive_files_names_paths_as_the_file_browser_does():
+    from adapters.ffs import FfsAdapter
+    from artifact_runner import archive_files
+    names = ['Dump/data/system_ce/0/usagestats/daily/1', 'Dump/data/system_ce/0/usagestats/',
+             'Dump/data/system_ce/10/usagestats/mappings', 'Dump/data/other/file']
+    paths = {'_zip_names': names, '_adapter': FfsAdapter(FfsAdapter.FORMAT_CELLEBRITE, 'Dump', 'Dump', False)}
+    assert archive_files(paths, r'/usagestats(/|$)') == [
+        ('data/system_ce/0/usagestats/daily/1', names[0]),
+        ('data/system_ce/10/usagestats/mappings', names[2])]

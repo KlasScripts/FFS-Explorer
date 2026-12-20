@@ -120,6 +120,13 @@ value, with `:date`, `:text`, `:count` or `:empty`; `"key()"`, `"path()"`,
 `"none()"` for a column `run()` fills) ([Wi-Fi Known Networks](artifacts/ios/wifi_known_networks.py),
 no `run()`; `app/plist_recipe.py`).
 
+**Many files across the device** (a `device_wide` report: every user's
+Usage Stats, each conversation's People events): `artifact_runner.archive_files(paths, pattern)`
+gives each matching file's path, named by the adapter as the File Browser
+names it, and its archive name to read; never turn archive names into
+paths by hand. Protobuf is read with `protobuf_fields` (`fields`,
+`grouped`, `fields_at` for Record hex).
+
 **Files no row names.** An app folder whose files the report's rows point
 to (WhatsApp's `Message/Media`) can declare `unreferenced_files`: one
 report per entry, made by the runner and listed under the main report,

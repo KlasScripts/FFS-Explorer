@@ -17,7 +17,7 @@ shifted by clock corrections after Samsung copied the events (the Log report
 on the same image has 20 TIME_SET broadcasts).
 """
 
-from artifact_runner import sibling_parser
+from usage_events import EVENT_TYPES
 
 name = "Digital Wellbeing (Samsung)"
 warning = (
@@ -59,14 +59,10 @@ record_source = {
 }
 
 
-def _event_names() -> dict:
-    return sibling_parser(__file__, "usagestats")._EVENT_TYPES
-
-
 def _deleted_fields(values):
     """deleted_tables 'decode' (A-95): the event type's name, as run() shows it."""
     code = values.get("eventType")
-    return {"event_type": _event_names().get(code, str(code)) if code is not None else None}
+    return {"event_type": EVENT_TYPES.get(code, str(code)) if code is not None else None}
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
@@ -157,7 +153,7 @@ deleted_tables = [{'script': 'samsung_digital_wellbeing_deleted',
 # database's schema has: package names on the event row (newer builds,
 # reported) or in foundPackages (the documented schema), each with and
 # without className/instanceId; the run log says which ran and why the
-# others failed. Event names as Usage Stats (usagestats._EVENT_TYPES).
+# others failed. Event names as Usage Stats (usage_events.EVENT_TYPES).
 _ORDER = "ORDER BY e.timeStamp, e.eventId"
 _BY_ID = "LEFT JOIN foundPackages p ON p.pkgId = e.pkgId"
 sql_file = "dwb"
@@ -178,4 +174,4 @@ sql_query = [
                '' AS class_name, NULL AS instance_id,
                e.eventId AS raw_event_id FROM usageEvents e {_ORDER}""",
 ]
-sql_labels = {"event_type": ("event_code", _event_names())}
+sql_labels = {"event_type": ("event_code", EVENT_TYPES)}

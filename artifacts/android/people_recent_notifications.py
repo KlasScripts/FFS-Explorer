@@ -76,18 +76,6 @@ _UNLOCK_MS = 60_000
 _SAME_SECOND_MS = 1000
 
 
-def _fields(data: bytes) -> list[tuple[int, object]]:
-    """Varint and length-delimited fields (fixed 32/64-bit ones skipped)."""
-    return _pb_fields(data, fixed=False)
-
-
-def _ui(name: str) -> str:
-    text = str(name).replace("\\", "/").lstrip("/")
-    if text.startswith("Dump/"):
-        text = text[5:]
-    return text
-
-
 def _conversation(ui: str) -> tuple[str, str] | None:
     """Package and conversation id from a shortcut or locus recent file."""
     marker = "/people/"
@@ -113,7 +101,7 @@ def _posted(data: bytes, app: str, conversation_id: str, source_path: str) -> li
             continue
         event_type = None
         posted = None
-        for inner, inner_value in _fields(value):
+        for inner, inner_value in _pb_fields(value, fixed=False):
             if inner == 1 and isinstance(inner_value, int):
                 event_type = inner_value
             elif inner == 2 and isinstance(inner_value, int):
@@ -184,17 +172,20 @@ def _mark(rows: list[dict], unlocks: list[int]) -> list[dict]:
     return rows
 
 
+# The People service's per-conversation event files, for every user.
+_FILES = r"/people/.*/events/recent$"
+
+
 def run(paths):
     from artifact_runner import log_note
 
     read = paths.get("_read_zip_bytes")
     if read is None:
         return []
+    from artifact_runner import archive_files
+
     rows = []
-    for name in paths.get("_zip_names") or []:
-        if str(name).endswith("/"):
-            continue
-        ui = _ui(name)
+    for ui, name in archive_files(paths, _FILES):
         found = _conversation(ui)
         if found is None:
             continue

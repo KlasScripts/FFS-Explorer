@@ -21,7 +21,7 @@ Verified 2026-11-14:
   snapshot load seven minutes earlier; they had not moved before the sync.
 """
 
-from artifact_runner import sibling_parser
+from usage_events import EVENT_TYPES
 
 name = "Digital Wellbeing (Google)"
 warning = (
@@ -79,14 +79,10 @@ record_source = {
 }
 
 
-def _event_names() -> dict:
-    return sibling_parser(__file__, "usagestats")._EVENT_TYPES
-
-
 def _deleted_fields(values):
     """deleted_tables 'decode' (A-95): the event type's name, as run() shows it."""
     code = values.get("type")
-    return {"event_type": _event_names().get(code, str(code)) if code is not None else None}
+    return {"event_type": EVENT_TYPES.get(code, str(code)) if code is not None else None}
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
@@ -181,7 +177,7 @@ deleted_tables = [{'script': 'google_digital_wellbeing_deleted',
 # this database's schema has (instance_id and task_root_package_id are not
 # in every version; the run log says which ran and why the others failed),
 # then the component_events query; below, both in time order. Event names
-# as Usage Stats (usagestats._EVENT_TYPES).
+# as Usage Stats (usage_events.EVENT_TYPES).
 _ROOT = "LEFT JOIN packages r ON r._id = e.task_root_package_id"
 _FROM = "FROM events e LEFT JOIN packages p ON p._id = e.package_id"
 _EVENT = "e.timestamp AS event_time, COALESCE(p.package_name, '') AS package, e.type AS event_code, '' AS component"
@@ -193,7 +189,7 @@ sql_query = [
     f"SELECT {_EVENT}, NULL AS instance_id, COALESCE(r.package_name, '') AS task_root_package, {_TAIL} {_FROM} {_ROOT}",
     f"SELECT {_EVENT}, NULL AS instance_id, '' AS task_root_package, {_TAIL} {_FROM}",
 ]
-sql_labels = {"event_type": ("event_code", _event_names())}
+sql_labels = {"event_type": ("event_code", EVENT_TYPES)}
 _COMPONENTS = {"sql_file": "app_usage", "sql_labels": sql_labels, "sql_query": """
     SELECT ce.timestamp AS event_time, COALESCE(p.package_name, '') AS package, ce.type AS event_code,
            COALESCE(c.component_name, '') AS component, NULL AS instance_id, '' AS task_root_package,

@@ -24,6 +24,7 @@ Google Messages it is conversations._id, the id Recent Message
 Notifications shows. A notification row stores no chat id.
 """
 
+from usage_events import EVENT_TYPES
 from protobuf_fields import fields as _pb_fields, fields_at as _pb_fields_at
 
 name = "Usage Stats"
@@ -85,52 +86,6 @@ record_source = [
 hidden_fields = ["raw_offset", "raw_length"]
 
 _INTERVAL_RANK = {"daily": 0, "weekly": 1, "monthly": 2, "yearly": 3}
-_EVENT_TYPES = {
-    0: "NONE",
-    1: "ACTIVITY_RESUMED",
-    2: "ACTIVITY_PAUSED",
-    3: "END_OF_DAY",
-    4: "CONTINUE_PREVIOUS_DAY",
-    5: "CONFIGURATION_CHANGE",
-    6: "SYSTEM_INTERACTION",
-    7: "USER_INTERACTION",
-    8: "SHORTCUT_INVOCATION",
-    9: "CHOOSER_ACTION",
-    10: "NOTIFICATION_SEEN",
-    11: "STANDBY_BUCKET_CHANGED",
-    12: "NOTIFICATION_INTERRUPTION",
-    13: "SLICE_PINNED_PRIV",
-    14: "SLICE_PINNED",
-    15: "SCREEN_INTERACTIVE",
-    16: "SCREEN_NON_INTERACTIVE",
-    17: "KEYGUARD_SHOWN",
-    18: "KEYGUARD_HIDDEN",
-    19: "FOREGROUND_SERVICE_START",
-    20: "FOREGROUND_SERVICE_STOP",
-    21: "CONTINUING_FOREGROUND_SERVICE",
-    22: "ROLLOVER_FOREGROUND_SERVICE",
-    23: "ACTIVITY_STOPPED",
-    24: "ACTIVITY_DESTROYED",
-    25: "FLUSH_TO_DISK",
-    26: "DEVICE_SHUTDOWN",
-    27: "DEVICE_STARTUP",
-    28: "USER_UNLOCKED",
-    29: "USER_STOPPED",
-    30: "LOCUS_ID_SET",
-    31: "APP_COMPONENT_USED",
-}
-
-
-def _fields(data: bytes) -> list[tuple[int, object]]:
-    """Varint and length-delimited fields (fixed 32/64-bit ones skipped)."""
-    return _pb_fields(data, fixed=False)
-
-
-def _ui(name: str) -> str:
-    text = str(name).lstrip("/")
-    if text.startswith("Dump/"):
-        text = text[5:]
-    return text
 
 
 def _i64(value: int) -> int:
@@ -158,7 +113,7 @@ def _interval(ui: str, root: str) -> str:
 
 
 def _event_type(value: int) -> str:
-    return _EVENT_TYPES.get(value, str(value))
+    return EVENT_TYPES.get(value, str(value))
 
 
 def _token_text(packages: dict[int, list[str]], package_token: int, string_token: int = 0) -> str:
@@ -182,12 +137,12 @@ def _extra_text(packages: dict[int, list[str]], package_token: int, string_token
 
 def _mappings(data: bytes) -> dict[int, list[str]]:
     packages: dict[int, list[str]] = {}
-    for field, value in _fields(data):
+    for field, value in _pb_fields(data, fixed=False):
         if field != 2 or not isinstance(value, bytes):
             continue
         token = None
         strings = []
-        for sub, raw in _fields(value):
+        for sub, raw in _pb_fields(value, fixed=False):
             if sub == 1 and isinstance(raw, int):
                 token = raw
             elif sub == 2 and isinstance(raw, bytes):
@@ -208,7 +163,7 @@ def _events_from_proto(data: bytes, interval_begin: int, packages: dict[int, lis
     for field, value, offset, length in _pb_fields_at(data):
         if field != 22 or not isinstance(value, bytes):
             continue
-        event = {sub: raw for sub, raw in _fields(value) if isinstance(raw, int)}
+        event = {sub: raw for sub, raw in _pb_fields(value, fixed=False) if isinstance(raw, int)}
         if 3 not in event:
             continue
         package_token = event.get(1, 0)
@@ -267,6 +222,10 @@ def _user(root: str) -> str:
     return ""
 
 
+# Every Usage Stats store (one per user): its interval files and mappings.
+_FILES = r"/usagestats(/|$)"
+
+
 def run(paths):
     from artifact_runner import log_note
 
@@ -275,12 +234,11 @@ def run(paths):
     if read is None:
         return []
 
+    from artifact_runner import archive_files
+
     grouped: dict[str, list[str]] = {}
     ui_by_name = {}
-    for name in names:
-        if str(name).endswith("/"):
-            continue
-        ui = _ui(name)
+    for ui, name in archive_files(paths, _FILES):
         root = _store_root(ui)
         if not root:
             continue

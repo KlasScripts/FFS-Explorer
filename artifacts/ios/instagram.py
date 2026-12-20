@@ -100,66 +100,36 @@ def _deleted_fields(values):
     return _message_fields(values.get("archive"))
 
 
+sql_file = "direct_db"
+# sender_id, message and timestamp are read from the archive BLOB in run().
+sql_query = """
+    SELECT NULL AS sender_id, NULL AS direction, NULL AS message, NULL AS timestamp,
+           messages.thread_id AS thread_id, messages.message_id AS raw_message_id,
+           messages.row_id AS raw_row_id, 'messages' AS source_table,
+           messages.archive AS _archive, threads.viewer_id AS _viewer_id
+    FROM messages, threads
+    WHERE messages.thread_id = threads.thread_id
+    ORDER BY messages.row_id ASC
+"""
+
+
 def run(paths):
-    from datetime import timezone
-
-    from artifact_runner import decode_plist_blob, open_db_readonly
-
-    conn = open_db_readonly(paths["direct_db"])
-    db_rows = conn.execute("""
-        SELECT messages.message_id, messages.thread_id, messages.archive,
-               messages.row_id, threads.viewer_id
-        FROM messages, threads
-        WHERE messages.thread_id = threads.thread_id
-        ORDER BY messages.row_id ASC
-    """).fetchall()
-    conn.close()
+    from sql_recipe import sql_report_rows, without_working_columns
 
     out = []
-    for r in db_rows:
-        plist = decode_plist_blob(r["archive"])
-        if not isinstance(plist, dict):
-            continue
-        metadata = plist.get("IGDirectPublishedMessageMetadata*metadata")
-        content = plist.get("IGDirectPublishedMessageContent*content")
-        if not isinstance(metadata, dict):
-            continue
-
-        sender_pk = metadata.get("NSString*senderPk")
-        thread_id_val = metadata.get("NSString*threadId") or r["thread_id"]
-        ts = metadata.get("NSDate*serverTimestamp")
-        message = content.get("NSString*string") if isinstance(content, dict) else None
-
-        direction = None
+    for r in sql_report_rows(paths, globals()):
+        fields = _message_fields(r["_archive"])
+        if not fields:
+            continue        # not an archive this reads: not listed
+        r.update(sender_id=fields["sender_id"], message=fields["message"],
+                 timestamp=fields["timestamp"])
+        r["thread_id"] = fields["archive_thread_id"] or r["thread_id"]
         try:
-            direction = "Sent" if int(sender_pk) == int(r["viewer_id"]) else "Received"
+            r["direction"] = "Sent" if int(fields["sender_id"]) == int(r["_viewer_id"]) else "Received"
         except (TypeError, ValueError):
-            pass  # sender_pk/viewer_id missing or non-numeric — leave direction unknown, not guessed
-
-        # NSDate values from plistlib/nska_deserialize come back as naive
-        # Python datetimes representing UTC wall-clock time (Apple's Cocoa
-        # epoch, already converted) — explicitly attaching tzinfo before
-        # .timestamp() is required, or Python would wrongly assume the
-        # ANALYSIS MACHINE's local timezone instead (the exact bug class
-        # this project's own Conventions section warns against).
-        epoch_s = None
-        if ts is not None:
-            try:
-                epoch_s = ts.replace(tzinfo=timezone.utc).timestamp()
-            except Exception:
-                epoch_s = None
-
-        out.append({
-            "sender_id": sender_pk,
-            "direction": direction,
-            "message": message,
-            "timestamp": epoch_s,
-            "thread_id": thread_id_val,
-            "raw_message_id": r["message_id"],
-            "raw_row_id": r["row_id"],
-            "source_table": "messages",
-        })
-    return out
+            pass  # sender_pk/viewer_id missing or non-numeric: direction unknown, not guessed
+        out.append(r)
+    return without_working_columns(out)
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
@@ -226,7 +196,7 @@ deleted_tables = [{'script': 'instagram_deleted_messages',
   'file_key': 'direct_db',
   'table': 'messages',
   'label': 'Message',
-  'fields': {'message_id': 'message_id',
+  'fields': {'message_id': 'raw_message_id',
              'thread_id': 'thread_id',
              'class_name': 'class_name'},
   'decode': '_deleted_fields',

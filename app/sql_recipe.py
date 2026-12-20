@@ -10,6 +10,9 @@ record_source. The declarations (app/report_api.py):
                 list of them tried in order, newest schema first: the first
                 that runs is used and the run log says which
     sql_table   the main table, for Record hex (select `rowid AS raw_rowid`)
+    sql_attach  {schema name: `files` key}: another database of the report,
+                attached read-only, so the query can join its tables as
+                schema.table
     sql_labels  {column: (source column, {value: label})}: a readable column
                 made from another; '*' in the labels is the text for any
                 other value ('{}' is the value), else it is shown as stored
@@ -62,6 +65,8 @@ def sql_report_rows(paths, decl) -> list:
     linked = _decl(decl, 'sql_paths', {})
     conn = open_db_readonly(paths[key])
     try:
+        for schema, file_key in _decl(decl, 'sql_attach', {}).items():
+            conn.execute(f"ATTACH DATABASE ? AS {schema}", (f"file:{paths[file_key]}?mode=ro",))
         last = None
         failed = []
         for i, query in enumerate(queries, 1):

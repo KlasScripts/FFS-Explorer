@@ -47,19 +47,13 @@ record_source = {
 }
 
 # Raw values (never a formatted string) so the Report table can display
-# them per the case's timestamp-display setting. "timestamp" is this
-# module's own run() output; "dateCreated" is the same column's raw SQL
-# name as it appears on a carved/recovered DbMessage row instead (carving
-# dumps the table's own column names verbatim) — both can appear as
-# separate columns once recovered rows are unioned in.
-timestamp_fields = {"timestamp": "ms", "dateCreated": "ms"}
+# them per the case's timestamp-display setting.
+timestamp_fields = {"timestamp": "ms"}
 # What each time means on the Timeline (2026-12-19).
 timeline_fields = {'timestamp': {'meaning': 'Message time (Burner DbMessage.dateCreated)',
                                  'event': 'direction',
                                  'app_name': 'Burner',
                                  'detail': ['conversation', 'sender', 'message', 'event']}}
-timeline_skip = {'dateCreated': 'an older name for this value (deleted-records reports use it); '
-                                'not a column of this report'}
 
 
 # Linked Report: the cached copy of a message's media (see run()).
@@ -70,92 +64,70 @@ hidden_fields = ["chat_members", "media_link"]
 # table of them (see ArtifactViewerMixin._art_chat_groups).
 chat_groups = {"key": "conversation", "name": ["conversation"], "sent": ["Outgoing"], "media": ["media_link", "media_url"], "time": "timestamp", "participants": ["sender"], "members": "chat_members", "deleted": {}, "call_pattern": r"^Call\b", "call_field": "event", "type": "chat_type"}
 
+sql_file = "messages"
+sql_attach = {"main_db": "main"}
+# burnerDatabase.db is attached read-only (its own file: URI: a read-only
+# main connection does not make an attached database read-only, confirmed
+# by direct testing). BurnerEntity.id is the internal burner uuid,
+# phoneNumber the assigned number ("My Burner" in this data). Contact names
+# are keyed by phone number: DbMessage.contactId is the raw phone number,
+# no intermediate id layer; a number's ContactEntity row with a name (the
+# last one, when it has several). The sender of an outgoing message is the
+# burner number it went from; of an incoming one, the contact. message is
+# DbMessage.text exactly as stored; a call or a media message is named in
+# event. No call-duration column exists anywhere in this schema (Burner
+# calls go through the native phone app); `state` (e.g. "CallCompleted")
+# is passed through as stored. chat_members (Chat Groups summary only):
+# always 1:1, the burner number used and the contact.
+sql_query = """
+    SELECT 'Me' || CASE WHEN COALESCE(b.phoneNumber, '') <> '' THEN ' (burner ' || b.phoneNumber || ')'
+                        ELSE '' END
+                || ', ' || COALESCE(m.contact_name, NULLIF(m.contactId, ''), '[unknown contact]')
+               AS chat_members,
+           '1:1' AS chat_type, NULL AS media_link,
+           COALESCE(m.contact_name, m.contactId) AS conversation, m.dateCreated AS timestamp,
+           CASE WHEN m.direction = 'Outbound'
+                THEN COALESCE(b.phoneNumber, '[no burner record — raw burnerId=' || IFNULL(m.burnerId, 'None') || ']')
+                ELSE COALESCE(m.contact_name, NULLIF(m.contactId, ''), '[unknown contact]') END AS sender,
+           CASE m.direction WHEN 'Outbound' THEN 'Outgoing' WHEN 'Inbound' THEN 'Incoming'
+                ELSE '[unrecognized direction: '
+                     || CASE WHEN m.direction IS NULL THEN 'None' ELSE quote(m.direction) END
+                     || ']' END AS direction,
+           m.text AS message,
+           CASE WHEN m.type = 'Voice' THEN 'Call' || CASE WHEN COALESCE(m.state, '') <> ''
+                                                          THEN ', ' || m.state ELSE '' END
+                WHEN COALESCE(m.mediaUrl, '') <> '' THEN 'Media' ELSE '' END AS event,
+           COALESCE(m.mediaUrl, '') AS media_url, COALESCE(m.isRead, 0) <> 0 AS read,
+           m.id AS raw_message_id, m.contactId AS raw_contact_id, 'DbMessage' AS source_table
+    FROM (SELECT d.*, (SELECT c.contactName FROM main_db.ContactEntity c
+                       WHERE c.phoneNumber = d.contactId AND c.contactName <> ''
+                       ORDER BY c.rowid DESC LIMIT 1) AS contact_name
+          FROM DbMessage d) m
+    LEFT JOIN main_db.BurnerEntity b ON b.id = m.burnerId
+    ORDER BY m.dateCreated
+"""
+sql_labels = {"read": ("read", {1: True, 0: False})}
+
+
 def run(paths):
-    from artifact_runner import missing_ref_label, open_db_readonly
+    import hashlib
 
-    conn = open_db_readonly(paths["messages"])
-    # A read-only main connection does NOT make an ATTACHed database
-    # read-only on its own -- confirmed by direct testing, not assumed --
-    # so the attached path must be its own file: URI too, or main.db's
-    # own WAL/SHM would be exposed to the exact same checkpoint-on-close
-    # risk open_db_readonly exists to close for messages.db.
-    conn.execute("ATTACH DATABASE ? AS main_db", (f'file:{paths["main"]}?mode=ro',))
+    from artifact_runner import archive_has
+    from sql_recipe import sql_report_rows
 
-    # Own Burner number(s) — BurnerEntity.id is the internal burner uuid,
-    # phoneNumber is the actual assigned number ("My Burner" in this data).
-    own_numbers = {r["id"]: r["phoneNumber"]
-                  for r in conn.execute("SELECT id, phoneNumber FROM main_db.BurnerEntity")}
-    # Contact display names, keyed by phone number — lives in a separate
-    # database (burnerDatabase.db) from the messages themselves
-    # (com.adhoclabs.burner.messages.db); DbMessage.contactId is the raw
-    # phone number directly, no intermediate id layer.
-    contact_names = {r["phoneNumber"]: r["contactName"]
-                     for r in conn.execute("SELECT phoneNumber, contactName FROM main_db.ContactEntity")
-                     if r["contactName"]}
-
-    rows = conn.execute("""
-        SELECT id, burnerId, contactId, dateCreated, direction, type, state,
-               isRead, mediaUrl, text
-        FROM DbMessage ORDER BY dateCreated
-    """).fetchall()
-
-    out = []
+    rows = sql_report_rows(paths, globals())
     for r in rows:
-        outgoing = r["direction"] == "Outbound"
-        direction = "Outgoing" if outgoing else ("Incoming" if r["direction"] == "Inbound"
-                                                  else f"[unrecognized direction: {r['direction']!r}]")
-        if outgoing:
-            party = own_numbers.get(r["burnerId"], missing_ref_label("burner record", "burnerId", r["burnerId"]))
-        else:
-            party = contact_names.get(r["contactId"], r["contactId"] or "[unknown contact]")
-
-        # message is DbMessage.text exactly as stored. A call or a media
-        # message is named in event, not written into the text.
-        if r["type"] == "Voice":
-            # No call-duration column exists anywhere in this schema — per
-            # the test image's own documentation, Burner calls are placed
-            # through the native phone app, not tracked end-to-end by
-            # Burner's own database. `state` (e.g. "CallCompleted") is
-            # passed through as stored rather than invented.
-            event = f"Call, {r['state']}" if r["state"] else "Call"
-        elif r["mediaUrl"]:
-            event = "Media"
-        else:
-            event = ""
-
-        media_link = ""
-        if r["mediaUrl"]:
-            # The app's Glide image cache names each download by the SHA-256
-            # of its URL + ".0" (verified 2026-10-23 on Android 14
-            # JoshHickman: both media URLs have their PNG/JPEG there).
-            import hashlib
-            from artifact_runner import archive_has
+        # The app's Glide image cache names each download by the SHA-256 of
+        # its URL + ".0" (verified 2026-10-23 on Android 14 JoshHickman:
+        # both media URLs have their PNG/JPEG there).
+        if r["media_url"]:
             cached = (f"{paths.get('_app_base_ui_path', 'data/data/com.adhoclabs.burner')}"
                       f"/cache/image_manager_disk_cache/"
-                      f"{hashlib.sha256(r['mediaUrl'].encode('utf-8')).hexdigest()}.0")
-            media_link = cached if archive_has(paths, cached) else ""
-        # Everyone in the chat (Chat Groups summary only): always 1:1 — the
-        # burner number used (BurnerEntity, by burnerId) and the contact.
-        num = own_numbers.get(r["burnerId"])
-        chat_members = ", ".join([f"Me (burner {num})" if num else "Me",
-                                  contact_names.get(r["contactId"], r["contactId"] or "[unknown contact]")])
-        out.append({
-            "chat_members": chat_members,
-            "chat_type": "1:1",
-            "media_link": media_link,
-            "conversation": contact_names.get(r["contactId"], r["contactId"]),
-            "timestamp": r["dateCreated"],
-            "sender": party,
-            "direction": direction,
-            "message": r["text"],
-            "event": event,
-            "media_url": r["mediaUrl"] or "",
-            "read": bool(r["isRead"]),
-            "raw_message_id": r["id"],
-            "raw_contact_id": r["contactId"],
-            "source_table": "DbMessage",
-        })
-    return out
+                      f"{hashlib.sha256(r['media_url'].encode('utf-8')).hexdigest()}.0")
+            r["media_link"] = cached if archive_has(paths, cached) else ""
+        else:
+            r["media_link"] = ""
+    return rows
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
@@ -183,15 +155,15 @@ deleted_tables = [{'script': 'burner_deleted_dbmessage',
                  'The other Burner store keeps the same messages under the same text id '
                  '(checked 2026-11-27 on the Josh Hickman Android 14 image: the one '
                  'MessageEntity id is also a DbMessage id). The two are separate databases, so '
-                 'no link column is made: compare message_id with the other report by hand.\n'
+                 'no link column is made: compare raw_message_id with the other report\'s message_id by hand.\n'
                  '\n'
                  'What was found before (2026-11-21; carried over): on the extraction this was '
                  'built against, DbMessage had nothing recoverable (no WAL, and carving its '
                  'live pages found nothing).\n'
                  '\n'
-                 'dateCreated is Unix milliseconds, as in the Burner report.',
+                 'timestamp is Unix milliseconds, as in the Burner report.',
   'core_fields': ['status',
-                  'dateCreated',
+                  'timestamp',
                   'message',
                   'direction',
                   'changed_fields',
@@ -199,8 +171,8 @@ deleted_tables = [{'script': 'burner_deleted_dbmessage',
                   'damaged',
                   'how_found',
                   'copies'],
-  'timestamp_fields': {'dateCreated': 'ms'},
-  'timeline_fields': {'dateCreated': {'meaning': 'dateCreated of a deleted or older DbMessage '
+  'timestamp_fields': {'timestamp': 'ms'},
+  'timeline_fields': {'timestamp': {'meaning': 'dateCreated of a deleted or older DbMessage '
                                                  'record (Message (DbMessage))',
                                       'event': 'status',
                                       'app_name': 'Burner',
@@ -210,10 +182,10 @@ deleted_tables = [{'script': 'burner_deleted_dbmessage',
   'file_key': 'messages',
   'table': 'DbMessage',
   'label': 'Message (DbMessage)',
-  'fields': {'id': 'message_id',
+  'fields': {'id': 'raw_message_id',
              'burnerId': 'burner_id',
-             'contactId': 'contact_id',
-             'dateCreated': 'dateCreated',
+             'contactId': 'raw_contact_id',
+             'dateCreated': 'timestamp',
              'direction': 'direction',
              'type': 'type',
              'state': 'state',
@@ -242,7 +214,7 @@ deleted_tables = [{'script': 'burner_deleted_dbmessage',
                  'The other Burner store keeps the same messages under the same text id '
                  '(checked 2026-11-27 on the Josh Hickman Android 14 image: the one '
                  'MessageEntity id is also a DbMessage id). The two are separate databases, so '
-                 'no link column is made: compare message_id with the other report by hand.\n'
+                 'no link column is made: compare message_id with the other report\'s raw_message_id by hand.\n'
                  '\n'
                  'Burner rewrites a message here by delete + insert under a new row id, so '
                  'most "Deleted" records are earlier copies of a message that is still there, '

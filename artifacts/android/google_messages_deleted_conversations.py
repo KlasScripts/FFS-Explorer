@@ -77,70 +77,59 @@ record_source = [
 ]
 
 
-def run(paths):
-    from artifact_runner import open_db_readonly
-
-    conn = open_db_readonly(paths["bugle_db"])
-
-    deleted_ids = [r["conversation_id"] for r in conn.execute("""
-        SELECT DISTINCT conversation_id FROM conversation_to_participants_audit_log
+sql_file = "bugle_db"
+# One row per conversation_id in the audit trail but not in conversations:
+# its first and last audit records (by time, then _id), how many there
+# are, and who it was with: each participant, by _id, named from the live
+# participants table, else from its own latest audit record.
+#
+# operation_type 1/3 line up with join/leave in every case checked on this
+# extraction (paired 1-then-3 per participant, and a conversation missing
+# its own follow-up "1" after the last "3" is exactly the set that's
+# actually gone), but this is inferred from the audit table's own column
+# names (rcs_group_join_status) and observed pairing, not a documented
+# enum, so it's reported as "first/last audit event" rather than asserted
+# as create/delete.
+sql_query = """
+    WITH gone AS (
+        SELECT * FROM conversation_to_participants_audit_log
         WHERE conversation_id NOT IN (SELECT _id FROM conversations)
-    """)]
-
-    out = []
-    for conv_id in deleted_ids:
-        audit_rows = conn.execute("""
-            SELECT _id, operation_datetime, operation_type, participant_id
-            FROM conversation_to_participants_audit_log
-            WHERE conversation_id = ?
-            ORDER BY operation_datetime, _id
-        """, (conv_id,)).fetchall()
-
-        participant_ids = sorted({r["participant_id"] for r in audit_rows})
-        parties = []
-        for pid in participant_ids:
-            live = conn.execute(
-                "SELECT display_destination, normalized_destination, full_name FROM participants WHERE _id = ?",
-                (pid,)).fetchone()
-            if live:
-                parties.append(live["full_name"] or live["display_destination"] or live["normalized_destination"]
-                               or f"[participant _id={pid}, no destination on file]")
-            else:
-                # Participant record itself is also gone (not the case
-                # observed when this was built, but participants aren't
-                # exempt from deletion in general) — fall back to its own
-                # audit log rather than reporting nothing.
-                hist = conn.execute("""
-                    SELECT display_destination, normalized_destination, full_name
-                    FROM participants_audit_log WHERE participant_id = ?
-                    ORDER BY operation_datetime DESC LIMIT 1
-                """, (pid,)).fetchone()
-                parties.append(
-                    (hist["full_name"] or hist["display_destination"] or hist["normalized_destination"]
-                     if hist else None) or f"[participant _id={pid}, no surviving record]")
-
-        first_ts = audit_rows[0]["operation_datetime"]
-        last_ts = audit_rows[-1]["operation_datetime"]
-
-        # operation_type 1/3 line up with join/leave in every case checked
-        # on this extraction (paired 1-then-3 per participant, and a
-        # conversation missing its own follow-up "1" after the last "3" is
-        # exactly the set that's actually gone) — but this is inferred from
-        # the audit table's own column names (rcs_group_join_status) and
-        # observed pairing, not a documented enum, so it's reported as
-        # "first/last audit event" rather than asserted as create/delete.
-        out.append({
-            "conversation_id": conv_id,
-            "conversation_with": ", ".join(parties),
-            "first_audit_event": first_ts,
-            "last_audit_event": last_ts,
-            "audit_event_count": len(audit_rows),
-            "message_content": "[not recoverable — secure_delete zeroed the freed bytes, see report description]",
-            "recovered": True,
-            "source_table": "conversation_to_participants_audit_log",
-            "raw_first_audit_id": audit_rows[0]["_id"],
-            "raw_last_audit_id": audit_rows[-1]["_id"],
-        })
-
-    conn.close()
-    return out
+    ),
+    ends AS (
+        SELECT conversation_id, COUNT(*) AS audit_event_count,
+               (SELECT _id FROM gone f WHERE f.conversation_id = g.conversation_id
+                ORDER BY f.operation_datetime, f._id LIMIT 1) AS first_id,
+               (SELECT _id FROM gone l WHERE l.conversation_id = g.conversation_id
+                ORDER BY l.operation_datetime DESC, l._id DESC LIMIT 1) AS last_id
+        FROM gone g GROUP BY conversation_id
+    ),
+    parties AS (
+        SELECT DISTINCT a.conversation_id, a.participant_id,
+               CASE WHEN p._id IS NOT NULL THEN
+                        COALESCE(NULLIF(p.full_name, ''), NULLIF(p.display_destination, ''),
+                                 NULLIF(p.normalized_destination, ''),
+                                 '[participant _id=' || a.participant_id || ', no destination on file]')
+                    ELSE COALESCE(
+                        (SELECT COALESCE(NULLIF(h.full_name, ''), NULLIF(h.display_destination, ''),
+                                         NULLIF(h.normalized_destination, ''))
+                         FROM participants_audit_log h WHERE h.participant_id = a.participant_id
+                         ORDER BY h.operation_datetime DESC LIMIT 1),
+                        '[participant _id=' || a.participant_id || ', no surviving record]')
+               END AS party
+        FROM gone a LEFT JOIN participants p ON p._id = a.participant_id
+    )
+    SELECT e.conversation_id AS conversation_id,
+           (SELECT group_concat(party, ', ') FROM
+                (SELECT party FROM parties WHERE parties.conversation_id = e.conversation_id
+                 ORDER BY participant_id)) AS conversation_with,
+           f.operation_datetime AS first_audit_event, l.operation_datetime AS last_audit_event,
+           e.audit_event_count AS audit_event_count,
+           '[not recoverable — secure_delete zeroed the freed bytes, see report description]'
+               AS message_content,
+           1 AS recovered, 'conversation_to_participants_audit_log' AS source_table,
+           e.first_id AS raw_first_audit_id, e.last_id AS raw_last_audit_id
+    FROM ends e
+    JOIN gone f ON f._id = e.first_id
+    JOIN gone l ON l._id = e.last_id
+"""
+sql_labels = {"recovered": ("recovered", {1: True})}

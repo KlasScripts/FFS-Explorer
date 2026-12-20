@@ -40,54 +40,32 @@ record_source = {
     "table": "ZCHATMESSAGE",
     "rowid_fields": ["raw_pk"],
 }
+sql_file = "messaging"
+# Direction: Outgoing when the sender is the logged-in member; '' when
+# there is no sender row (not guessed). Sender: first and last name.
+sql_query = """
+    SELECT m.ZDATE AS timestamp,
+           CASE WHEN m.ZSENDER IS NULL OR s.ZISLOGGEDINUSER IS NULL THEN ''
+                WHEN s.ZISLOGGEDINUSER = 1 THEN 'Outgoing' ELSE 'Incoming' END AS direction,
+           COALESCE(s.ZFIRSTNAME, '')
+             || CASE WHEN COALESCE(s.ZFIRSTNAME, '') <> '' AND COALESCE(s.ZLASTNAME, '') <> ''
+                     THEN ' ' ELSE '' END
+             || COALESCE(s.ZLASTNAME, '') AS sender,
+           s.ZPHONE AS sender_phone, m.ZMESSAGETEXT AS message, m.ZMESSAGETYPE AS message_type,
+           c.ZNAME AS circle, m.ZISLOCALLYDELETED AS deleted_in_app, t.ZTHREADID AS thread_id,
+           m.ZMESSAGEID AS life360_message_id, m.ZCLIENTMESSAGEID AS client_message_id,
+           m.ZSENDER AS sender_id, m.ZTHREAD AS thread_pk, m.Z_PK AS raw_pk,
+           'ZCHATMESSAGE' AS source_table
+    FROM ZCHATMESSAGE m
+    LEFT JOIN ZCHATMEMBER s ON s.Z_PK = m.ZSENDER
+    LEFT JOIN ZCHATMESSAGETHREAD t ON t.Z_PK = m.ZTHREAD
+    LEFT JOIN ZCHATCIRCLE c ON c.Z_PK = t.ZCIRCLE
+    ORDER BY m.ZDATE, m.Z_PK
+"""
+sql_labels = {"deleted_in_app": ("deleted_in_app", {1: "Yes", 0: "No", "*": "{}"})}
 chat_groups = {"key": "thread_pk", "name": ["circle"], "sent": ["Outgoing"],
                "time": "timestamp", "participants": ["sender"]}
 
-
-def run(paths):
-    from artifact_runner import open_db_readonly
-
-    conn = open_db_readonly(paths["messaging"])
-    try:
-        rows = conn.execute("""
-            SELECT m.Z_PK, m.ZDATE, m.ZMESSAGETEXT, m.ZMESSAGETYPE, m.ZISLOCALLYDELETED,
-                   m.ZSENDER, m.ZTHREAD, m.ZMESSAGEID, m.ZCLIENTMESSAGEID,
-                   s.ZFIRSTNAME, s.ZLASTNAME, s.ZPHONE, s.ZISLOGGEDINUSER,
-                   t.ZTHREADID, c.ZNAME AS circle
-            FROM ZCHATMESSAGE m
-            LEFT JOIN ZCHATMEMBER s ON s.Z_PK = m.ZSENDER
-            LEFT JOIN ZCHATMESSAGETHREAD t ON t.Z_PK = m.ZTHREAD
-            LEFT JOIN ZCHATCIRCLE c ON c.Z_PK = t.ZCIRCLE
-            ORDER BY m.ZDATE, m.Z_PK
-        """).fetchall()
-    finally:
-        conn.close()
-    out = []
-    for r in rows:
-        name = " ".join(p for p in (r["ZFIRSTNAME"], r["ZLASTNAME"]) if p)
-        if r["ZSENDER"] is None or r["ZISLOGGEDINUSER"] is None:
-            direction = ""          # no sender row: not guessed
-        else:
-            direction = "Outgoing" if r["ZISLOGGEDINUSER"] == 1 else "Incoming"
-        flag = r["ZISLOCALLYDELETED"]
-        out.append({
-            "timestamp": r["ZDATE"],
-            "direction": direction,
-            "sender": name,
-            "sender_phone": r["ZPHONE"],
-            "message": r["ZMESSAGETEXT"],
-            "message_type": r["ZMESSAGETYPE"],
-            "circle": r["circle"],
-            "deleted_in_app": {1: "Yes", 0: "No"}.get(flag, flag),
-            "thread_id": r["ZTHREADID"],
-            "life360_message_id": r["ZMESSAGEID"],
-            "client_message_id": r["ZCLIENTMESSAGEID"],
-            "sender_id": r["ZSENDER"],
-            "thread_pk": r["ZTHREAD"],
-            "raw_pk": r["Z_PK"],
-            "source_table": "ZCHATMESSAGE",
-        })
-    return out
 
 
 # Deleted and changed messages (ASSUMPTIONS.md A-95). Was its own script,
@@ -119,7 +97,7 @@ deleted_tables = [{'script': 'life360_deleted_messages',
                  "proof that the user deleted it; the app's own deleted flag (deleted_in_app) is "
                  'what marks a message the app recorded as deleted, and both documented deletions '
                  'carry it. Each row is the record as found, not joined to members or threads: '
-                 'sender_id and thread_id are the stored ids. Direction is Outgoing when the '
+                 'sender_id and thread_pk are the stored ids. Direction is Outgoing when the '
                  'sender is a member the app marks as the logged-in user.\n'
                  '\n'
                  'Live messages are in Life360 — Messages (iOS). Checked against documented '
@@ -159,7 +137,7 @@ deleted_tables = [{'script': 'life360_deleted_messages',
              'ZISLOCALLYDELETED': 'deleted_in_app',
              'ZMESSAGETYPE': 'message_type',
              'ZSENDER': 'sender_id',
-             'ZTHREAD': 'thread_id',
+             'ZTHREAD': 'thread_pk',
              'ZPHOTO': 'photo_id',
              'ZLOCATION': 'location_id',
              'ZACTION': 'action',

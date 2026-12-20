@@ -60,6 +60,7 @@ DECLARATIONS = {
     'sql_file': "The files key of the database the query runs on.",
     'sql_query': "The SELECT (its columns are the report's), or a list tried in order for older schemas.",
     'sql_table': "The main table, for Record hex (the query selects rowid AS raw_rowid).",
+    'sql_attach': "{schema name: files key} another database the query joins, as schema.table.",
     'sql_labels': "{column: (source column, {value: label, '*': other-value text})} a readable column.",
     'sql_paths': "{column: (source column, how)} the archive file a stored path names (archive_path_of).",
     # messaging

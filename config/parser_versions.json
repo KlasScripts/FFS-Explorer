@@ -14,28 +14,31 @@
         "12": "Message is DbMessage.text exactly as stored. Calls (Call, and the stored state) and media are named in a new Event column, and the media URL is its own column. Chat Groups counts calls from Event and media from the media columns, not from text. Re-run: the message column changes on those rows.",
         "15": "No change to this report's rows: its file changed for its deleted-records report (Burner MessageEntity and DbMessage now compare the message id).",
         "16": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "17": "SQLite recipe: the query is declared in the script (burnerDatabase.db attached with sql_attach); only the media cache link is worked out in run(). Report rows unchanged on the test images. The unused dateCreated time setting is gone (no deleted report uses that name now).",
         "2": "Added record_source: single-table Record-mode hex jump into DbMessage (the parser's live-query table) \u2014 the first non-WhatsApp parser wired for this feature.",
         "3": "Use shared missing_ref_label() instead of inline f-string for the no-burner-record fallback (no output change).",
         "4": "record_source gained an explicit label ('Burner Message'), same reason as chrome_autofill.py -- the combo no longer hides for a single entry."
       },
-      "hash": "9a184c242555813a",
-      "version": 16
+      "hash": "b8f46c45725a8aaa",
+      "version": 17
     },
     "android:burner_deleted_dbmessage": {
       "changelog": {
         "2": "A record whose row id SQLite gave to another message (id differs) is now Deleted, not Changed (stable_id: id).",
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Columns named as in Burner: timestamp, raw_message_id, raw_contact_id (were dateCreated, message_id, contact_id); a saved column layout for them needs redoing."
       },
-      "hash": "be9c6d479cd1699e",
-      "version": 3
+      "hash": "47f8e746851edd6a",
+      "version": 4
     },
     "android:burner_messageentity": {
       "changelog": {
         "4": "A record whose row id SQLite gave to another message is now Deleted, not Changed (stable_id: id). On the Hickman Android 14 image a deleted call (abc6...) showed as Changed under the row of a later text; it is now one Deleted row with 6 copies.",
-        "5": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "5": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "6": "Description: the other Burner report's id column is now raw_message_id. Report rows unchanged."
       },
-      "hash": "0d2a37330201cd0e",
-      "version": 5
+      "hash": "4a93c3325a48b4ee",
+      "version": 6
     },
     "android:chrome_app_tabs": {
       "changelog": {
@@ -431,10 +434,11 @@
     },
     "android:google_messages_deleted_conversations": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "SQLite recipe: the query is declared in the script: one query lists each gone conversation with its first and last audit records and who it was with. Report rows unchanged on the test images."
       },
-      "hash": "ba69bd67640e31b7",
-      "version": 3
+      "hash": "de1507bfe982d556",
+      "version": 4
     },
     "android:google_messages_deleted_participants": {
       "changelog": {},
@@ -772,18 +776,20 @@
     },
     "ios:instagram": {
       "changelog": {
+        "10": "SQLite recipe: the query is declared in the script; run() only reads the message out of the archive BLOB. Report rows unchanged on the test images.",
         "2": "record_source gained an explicit label ('Direct Message'), same reason as chrome_autofill.py.",
         "9": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "c7bbb874ae5555ea",
-      "version": 9
+      "hash": "1011282a45f85f58",
+      "version": 10
     },
     "ios:instagram_deleted_messages": {
       "changelog": {
-        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "7": "Column named as in Instagram Direct Messages: raw_message_id (was message_id); a saved column layout for it needs redoing."
       },
-      "hash": "f9b02002d5e7617e",
-      "version": 6
+      "hash": "6dded181bf862b0b",
+      "version": 7
     },
     "ios:intent_images": {
       "changelog": {
@@ -795,18 +801,20 @@
     "ios:life360_deleted_messages": {
       "changelog": {
         "3": "Now declared in Life360 \u2014 Messages (iOS) (deleted_tables) instead of a script of its own; same columns and recovery. Sits under that report in the tree.",
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "Column named as in Life360 Messages: thread_pk (was thread_id; Life360 Messages' thread_id is the thread's own id); a saved column layout for it needs redoing."
       },
-      "hash": "0dbe4c053ad31f58",
-      "version": 4
+      "hash": "0e697933e627b68a",
+      "version": 5
     },
     "ios:life360_messages": {
       "changelog": {
         "1": "New: live Life360 messages (ZCHATMESSAGE) with sender, circle, direction and the app's deleted flag. Not checked on live rows: the only test image has none.",
-        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "3": "SQLite recipe: the query is declared in the script (direction and sender name in the query, the deleted flag as a label); no run(). Rows unchanged (no test image has live Life360 messages: checked on a test database). An unexpected deleted-flag value now shows as text."
       },
-      "hash": "7e29b39596801dae",
-      "version": 2
+      "hash": "fdc662826daccf6d",
+      "version": 3
     },
     "ios:line": {
       "changelog": {

@@ -211,9 +211,38 @@ def timezone_lines(read, adapter) -> list[str]:
     return lines
 
 
+# Make/Model/Android Version: parsed at case-open time from the device's
+# own UFD/build.prop (ffs-explorer.py's _read_device_info) into the case's
+# own database.
+_DEVICE_FIELDS = {"sql_file": "_case_db", "sql_lookup": True,
+                  "sql_query": "SELECT field_name, data, source FROM device_info"}
+# telephony.db siminfo — EVERY row, not just the first: a dual-SIM device
+# genuinely has several.
+_SIMS = {"sql_archive_file": "data/user_de/0/com.android.providers.telephony/databases/telephony.db",
+         "sql_lookup": True, "sql_optional": True, "sql_query": """
+    SELECT icc_id, number, carrier_name, display_name, imsi, mcc_string, mnc_string, is_embedded
+    FROM siminfo
+"""}
+# accounts_de.db (accounts_ce.db as fallback) — type "com.google" is the
+# Google account signed into the device.
+_GOOGLE_ACCOUNTS = (
+    {"sql_archive_file": "data/system_de/0/accounts_de.db", "sql_lookup": True, "sql_optional": True,
+     "sql_query": "SELECT name FROM accounts WHERE type='com.google' ORDER BY _id LIMIT 1"},
+    {"sql_archive_file": "data/system_ce/0/accounts_ce.db", "sql_lookup": True, "sql_optional": True,
+     "sql_query": "SELECT name FROM accounts WHERE type='com.google' ORDER BY _id LIMIT 1"},
+)
+# contacts2.db — contacts' email addresses.
+_CONTACT_EMAILS = {"sql_archive_file": "data/data/com.android.providers.contacts/databases/contacts2.db",
+                   "sql_lookup": True, "sql_optional": True, "sql_query": """
+    SELECT d.data1 AS email, r.display_name FROM data d
+    JOIN mimetypes m ON m._id = d.mimetype_id
+    JOIN raw_contacts r ON r._id = d.raw_contact_id
+    WHERE m.mimetype = 'vnd.android.cursor.item/email_v2'
+"""}
+
+
 def run(paths):
-    import os
-    from artifact_runner import open_archive_db, open_db_readonly
+    from sql_recipe import sql_report_rows
 
     ctx = paths["_case_context"]
     adapter, read = paths["_adapter"], paths["_read_zip_bytes"]
@@ -222,9 +251,7 @@ def run(paths):
     # Make/Model/Android Version — already parsed at case-open time, from
     # the device's own UFD/build.prop (see ffs-explorer.py's
     # _read_device_info) — no re-parsing needed here.
-    db = open_db_readonly(os.path.join(ctx.case_dir, "caseresults.db"))
-    device_fields = dict((k, v) for k, v, _src in
-                         db.execute("SELECT field_name, data, source FROM device_info"))
+    device_fields = {r["field_name"]: r["data"] for r in sql_report_rows(paths, _DEVICE_FIELDS)}
     lines.append("## Device")
     for label in ("Make", "Model", "Android Version", "Hardware ID"):
         if device_fields.get(label):
@@ -250,24 +277,11 @@ def run(paths):
     lines.append("- **FFS Type:** "
                  f"{_LAYOUT_LABELS.get(adapter.format, adapter.format)} (Android)")
 
-    db.close()
     lines.extend(timezone_lines(read, adapter))
     lines.append("")
 
-    # telephony.db siminfo — EVERY row, not just the first: a dual-SIM
-    # device genuinely has several.
     lines.append("## Cellular")
-    sim_db = open_archive_db(
-        paths, "data/user_de/0/com.android.providers.telephony/databases/telephony.db")
-    sims = []
-    if sim_db:
-        try:
-            sims = sim_db.execute(
-                "SELECT icc_id, number, carrier_name, display_name, imsi, "
-                "mcc_string, mnc_string, is_embedded FROM siminfo").fetchall()
-        except Exception:
-            sims = []
-        sim_db.close()
+    sims = sql_report_rows(paths, _SIMS)
 
     if not sims:
         lines.append("- *No SIM records found in telephony.db.*")
@@ -295,21 +309,10 @@ def run(paths):
     lines.extend(screen_lock_lines(ctx.get_ui_metadata() or {}))
     lines.append("")
 
-    # accounts_de.db (accounts_ce.db as fallback) — type "com.google" is
-    # the Google account signed into the device.
     acct_email = ""
-    for ui_path in ("data/system_de/0/accounts_de.db", "data/system_ce/0/accounts_ce.db"):
-        acct_db = open_archive_db(paths, ui_path)
-        if not acct_db:
-            continue
-        try:
-            row = acct_db.execute(
-                "SELECT name FROM accounts WHERE type='com.google' "
-                "ORDER BY _id LIMIT 1").fetchone()
-            acct_email = row["name"] if row else ""
-        except Exception:
-            acct_email = ""
-        acct_db.close()
+    for decl in _GOOGLE_ACCOUNTS:
+        found = sql_report_rows(paths, decl)
+        acct_email = (found[0]["name"] or "") if found else ""
         if acct_email:
             break
 
@@ -324,22 +327,10 @@ def run(paths):
     # contact? Verified honest-negative on this project's own Android 14
     # JoshHickman archive: it does not, so this section is absent there.
     if acct_email:
-        ab_db = open_archive_db(
-            paths, "data/data/com.android.providers.contacts/databases/contacts2.db")
-        if ab_db:
-            try:
-                row = ab_db.execute(
-                    "SELECT r.display_name FROM data d "
-                    "JOIN mimetypes m ON m._id = d.mimetype_id "
-                    "JOIN raw_contacts r ON r._id = d.raw_contact_id "
-                    "WHERE m.mimetype = 'vnd.android.cursor.item/email_v2' "
-                    "AND d.data1 = ? LIMIT 1", (acct_email,)).fetchone()
-            except Exception:
-                row = None
-            ab_db.close()
-            if row:
-                lines.append("## Linked Contact")
-                lines.append(f"- **Name:** {row['display_name'] or '(no name on contact)'}")
-                lines.append(f"- *Matched by email ({acct_email}) against Contacts.*")
+        row = next((r for r in sql_report_rows(paths, _CONTACT_EMAILS) if r["email"] == acct_email), None)
+        if row:
+            lines.append("## Linked Contact")
+            lines.append(f"- **Name:** {row['display_name'] or '(no name on contact)'}")
+            lines.append(f"- *Matched by email ({acct_email}) against Contacts.*")
 
     return [{"document_markdown": "\n".join(lines)}]

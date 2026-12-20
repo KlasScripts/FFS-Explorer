@@ -2,10 +2,8 @@
 import logging
 from math import isfinite
 import sqlite3
-from contextlib import closing
 from uuid import UUID
 
-from artifact_runner import open_db_readonly
 from segb_records import biome_matches, biome_report_rows
 from timeline import to_unix_seconds
 from airdrop_log_summary import row_kind
@@ -76,31 +74,23 @@ def matches_archive_entry(path):
             or matches_unified_log(path))
 
 
-def _assets(path):
-    if path is None:
+# Photos.sqlite's assets by UUID, with the import details AirDrop rows
+# use; the attributes join is left out where a version lacks it.
+_ASSETS = {"sql_file": "photos_db", "sql_lookup": True, "sql_optional": True, "sql_query": """
+    SELECT a.ZUUID, OPTIONAL(a.ZDIRECTORY) AS ZDIRECTORY, OPTIONAL(a.ZFILENAME) AS ZFILENAME,
+           OPTIONAL(a.ZADDEDDATE) AS ZADDEDDATE, OPTIONAL(aa.ZORIGINALFILENAME) AS ZORIGINALFILENAME,
+           OPTIONAL(aa.ZIMPORTEDBYBUNDLEIDENTIFIER) AS ZIMPORTEDBYBUNDLEIDENTIFIER
+    FROM ZASSET a
+    LEFT JOIN {ZADDITIONALASSETATTRIBUTES?} aa ON aa.Z_PK = a.ZADDITIONALATTRIBUTES
+"""}
+
+
+def _assets(paths):
+    from sql_recipe import sql_report_rows
+    if paths.get("photos_db") is None:
         return {}
-    with closing(open_db_readonly(path)) as db:
-        assets = {row[1] for row in db.execute("PRAGMA table_info(ZASSET)")}
-        attributes = {row[1] for row in db.execute("PRAGMA table_info(ZADDITIONALASSETATTRIBUTES)")}
-        if "ZUUID" not in assets:
-            return {}
-        join_attributes = "ZADDITIONALATTRIBUTES" in assets and "Z_PK" in attributes
-        fields = [
-            ("a", assets, "ZDIRECTORY"), ("a", assets, "ZFILENAME"), ("a", assets, "ZADDEDDATE"),
-            ("aa", attributes if join_attributes else (), "ZORIGINALFILENAME"),
-            ("aa", attributes if join_attributes else (), "ZIMPORTEDBYBUNDLEIDENTIFIER"),
-        ]
-        values = ", ".join(f"{table}.{column}" if column in columns else "NULL"
-                           for table, columns, column in fields)
-        join = ("LEFT JOIN ZADDITIONALASSETATTRIBUTES aa ON aa.Z_PK = a.ZADDITIONALATTRIBUTES"
-                if join_attributes else "")
-        return {
-            uuid.upper(): (directory, filename, added, original, importer)
-            for uuid, directory, filename, added, original, importer in db.execute(
-                f"SELECT a.ZUUID, {values} FROM ZASSET a {join}"
-            )
-            if isinstance(uuid, str)
-        }
+    return {r["ZUUID"].upper(): tuple(list(r.values())[1:])
+            for r in sql_report_rows(paths, _ASSETS) if isinstance(r["ZUUID"], str)}
 
 
 def _uuid(value):
@@ -123,7 +113,7 @@ def _shares(paths):
 
 def run(paths):
     try:
-        assets = _assets(paths.get("photos_db"))
+        assets = _assets(paths)
     except sqlite3.Error as error:
         _LOG.warning("Could not read AirDrop import evidence: %s", error)
         assets = {}

@@ -38,20 +38,19 @@ description = (
 )
 
 
+# The case's own settings (the Acquisition PC and archive time details the
+# case recorded at open); none when the case database has no such table.
+_CASE_SETTINGS = {"sql_file": "_case_db", "sql_lookup": True, "sql_optional": True,
+                  "sql_query": "SELECT key, value FROM case_settings"}
+
+
 def run(paths):
-    import os
-    from artifact_runner import open_db_readonly
     import device_timezone as dt
+    from sql_recipe import sql_report_rows
 
     ctx = paths["_case_context"]
     adapter, read = paths["_adapter"], paths["_read_zip_bytes"]
-
-    db = open_db_readonly(os.path.join(ctx.case_dir, "caseresults.db"))
-    try:
-        settings = dict(db.execute("SELECT key, value FROM case_settings").fetchall())
-    except Exception:
-        settings = {}
-    db.close()
+    settings = {r["key"]: r["value"] for r in sql_report_rows(paths, _CASE_SETTINGS)}
 
     phone = dt.phone_zone_ios(read, adapter)
     zone = (phone or {}).get("zone", "")

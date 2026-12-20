@@ -98,7 +98,13 @@ out when the table or a column of its ON clause is missing),
 the run log lists those) — [Photos Metadata](artifacts/ios/photos_metadata.py). A `files` /
 `optional_files` path may step out of the app folder with `../` (another
 library of the same app); a second file whose name is taken is saved in a
-folder named after its key.
+folder named after its key. A BLOB the report shows as a file is
+declared in `sql_blob_files` (saved in the report's folder) and its File
+Browser copy in `sql_media_links` ([Chrome Favicons](artifacts/android/chrome_favicons.py));
+a database read by its archive path is `sql_archive_file`, and the case's
+own `caseresults.db` is `sql_file: "_case_db"` ([Device Info](artifacts/ios/device_info.py)).
+No report opens a database or runs SQL itself
+(`tests/test_reports_declare_sql.py`).
 A column named with a leading `_`
 is a working value (a label's source) and is left out of the rows. Where a
 deleted-records table shows the same database column as the query, it uses

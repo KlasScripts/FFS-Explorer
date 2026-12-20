@@ -2,7 +2,6 @@
 import logging
 import sqlite3
 from collections import Counter, defaultdict
-from contextlib import closing
 from hashlib import sha256
 from io import BytesIO
 from urllib.parse import parse_qs, urlsplit
@@ -10,7 +9,6 @@ from uuid import UUID
 
 from PIL import Image
 
-from artifact_runner import open_db_readonly
 
 name = "Intents — Image Provenance"
 category = "Media & Files"
@@ -49,12 +47,21 @@ record_source = [
 
 _CACHE_PREFIX = "mobile/Library/Intents/Images/"
 _LOG = logging.getLogger(__name__)
-_REFERENCE_COLUMNS = (
-    ("ZCONTACTS", "ZDISPLAYIMAGEURL", "Contact display image",
-     {"contact_display_name": "ZDISPLAYNAME"}),
-    ("ZINTERACTIONS", "ZCONTENTURL", "Interaction content URL",
-     {"bundle_id": "ZBUNDLEID", "interaction_start": "ZSTARTDATE",
-      "interaction_end": "ZENDDATE", "direction_raw": "ZDIRECTION"}),
+# The CoreDuet rows that name a cached image (an intents-remote-image-proxy
+# URL), with the details each table has (a column a version lacks is
+# empty; a table without the URL column is not read).
+_REFERENCES = (
+    ({"sql_file": "interactions_db", "sql_lookup": True, "sql_optional": True, "sql_query": """
+        SELECT c.Z_PK AS source_row_id, c.ZDISPLAYIMAGEURL AS proxy_url,
+               OPTIONAL(c.ZDISPLAYNAME) AS contact_display_name
+        FROM ZCONTACTS c WHERE c.ZDISPLAYIMAGEURL LIKE 'intents-remote-image-proxy:%'
+    """}, "ZCONTACTS", "Contact display image"),
+    ({"sql_file": "interactions_db", "sql_lookup": True, "sql_optional": True, "sql_query": """
+        SELECT i.Z_PK AS source_row_id, i.ZCONTENTURL AS proxy_url, OPTIONAL(i.ZBUNDLEID) AS bundle_id,
+               OPTIONAL(i.ZSTARTDATE) AS interaction_start, OPTIONAL(i.ZENDDATE) AS interaction_end,
+               OPTIONAL(i.ZDIRECTION) AS direction_raw
+        FROM ZINTERACTIONS i WHERE i.ZCONTENTURL LIKE 'intents-remote-image-proxy:%'
+    """}, "ZINTERACTIONS", "Interaction content URL"),
 )
 
 
@@ -75,36 +82,29 @@ def _proxy_leaf(url):
     return None
 
 
-def _references(db_path):
+def _references(paths):
+    from sql_recipe import sql_report_rows
     indexed = defaultdict(list)
-    if db_path is None:
+    if paths.get("interactions_db") is None:
         return indexed
-    with closing(open_db_readonly(db_path)) as db:
-        for table, url_column, kind, fields in _REFERENCE_COLUMNS:
-            columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
-            if not {"Z_PK", url_column} <= columns:
-                continue
-            selection = ", ".join(column if column in columns else "NULL" for column in fields.values())
-            for row_id, url, *values in db.execute(
-                f"SELECT Z_PK, {url_column}, {selection} FROM {table} "
-                f"WHERE {url_column} LIKE 'intents-remote-image-proxy:%'"
-            ):
-                filename = _proxy_leaf(url)
-                if filename:
-                    details = dict(zip(fields, values))
-                    direction = {0: "Incoming interaction", 1: "Outgoing interaction"}.get(
-                        details.get("direction_raw")
-                    )
-                    indexed[filename].append({
-                        "source_row_id": row_id, "source_table": table, "proxy_url": url,
-                        "reference_kind": kind, "interaction_direction": direction, **details,
-                    })
+    for decl, table, kind in _REFERENCES:
+        for r in sql_report_rows(paths, decl):
+            filename = _proxy_leaf(r["proxy_url"])
+            if filename:
+                details = {k: v for k, v in r.items() if k not in ("source_row_id", "proxy_url")}
+                direction = {0: "Incoming interaction", 1: "Outgoing interaction"}.get(
+                    details.get("direction_raw")
+                )
+                indexed[filename].append({
+                    "source_row_id": r["source_row_id"], "source_table": table, "proxy_url": r["proxy_url"],
+                    "reference_kind": kind, "interaction_direction": direction, **details,
+                })
     return indexed
 
 
 def run(paths):
     try:
-        references = _references(paths.get("interactions_db"))
+        references = _references(paths)
     except sqlite3.Error as error:
         _LOG.warning("Could not read Intents image references: %s", error)
         references = {}

@@ -152,77 +152,37 @@ def _history_coverage(page_url, history_urls, ukm_urls) -> str:
     return "Not in History/UKM"
 
 
-def run(paths):
-    import os
-    import chrome_shared
-    from artifact_runner import embedded_media_path
+sql_file = "favicons_db"
+# One row per icon bitmap of each page's icon mapping. A mapping whose
+# icon_id has no favicon_bitmaps row at all (bitmap since evicted, or never
+# actually downloaded) is still listed, with no image: the page_url is
+# real signal even with no image to show for it.
+sql_query = """
+    SELECT m.page_url AS page_url, f.url AS icon_url, NULL AS icon_type_label,
+           b.width AS width, b.height AS height, b.last_updated AS last_updated,
+           b.last_requested AS last_requested, NULL AS icon_image_path, NULL AS icon_link,
+           NULL AS history_coverage, m.id AS raw_mapping_id,
+           f.icon_type AS _icon_type, m.icon_id AS _icon_id, b.id AS _bitmap_id,
+           b.image_data AS _image_data
+    FROM icon_mapping m
+    LEFT JOIN favicons f ON f.id = m.icon_id
+    LEFT JOIN favicon_bitmaps b ON b.icon_id = m.icon_id
+    ORDER BY m.rowid, b.rowid
+"""
+# Each bitmap saved as a file the report shows, and the File Browser link
+# to the copy the embedded-media sweep extracts.
+sql_blob_files = {"icon_image_path": ("_image_data", "icon_{_icon_id}_{_bitmap_id}.png")}
+sql_media_links = {"icon_link": ("_image_data", "favicon_bitmaps", "image_data", "_bitmap_id")}
 
-    favicons_by_id = {
-        r["id"]: (r["url"], r["icon_type"])
-        for r in chrome_shared.query_rows(paths["favicons_db"], "SELECT id, url, icon_type FROM favicons")
-    }
-    mapping_rows = chrome_shared.query_rows(
-        paths["favicons_db"], "SELECT id, page_url, icon_id FROM icon_mapping")
-    bitmaps_by_icon_id = {}
-    for r in chrome_shared.query_rows(paths["favicons_db"],
-            "SELECT id, icon_id, last_updated, last_requested, width, height, "
-            "image_data FROM favicon_bitmaps"):
-        bitmaps_by_icon_id.setdefault(r["icon_id"], []).append(r)
+
+def run(paths):
+    import chrome_shared
+    from sql_recipe import sql_report_rows, without_working_columns
 
     history_urls = chrome_shared.url_set(paths.get("history"))
     ukm_urls = chrome_shared.url_set(paths.get("ukm_db"))
-
-    parser_dir = paths.get("_parser_files_dir")
-
-    out = []
-    for m in mapping_rows:
-        icon_url, icon_type = favicons_by_id.get(m["icon_id"], (None, None))
-        coverage = _history_coverage(m["page_url"], history_urls, ukm_urls)
-        bitmaps = bitmaps_by_icon_id.get(m["icon_id"], [])
-        if not bitmaps:
-            # A real, if unusual, gap: icon_mapping references an icon_id
-            # with no favicon_bitmaps row at all (bitmap since evicted, or
-            # never actually downloaded). Surface the mapping itself
-            # rather than silently dropping it -- the page_url is still
-            # real signal even with no image to show for it.
-            out.append({
-                "page_url": m["page_url"],
-                "icon_url": icon_url,
-                "icon_type_label": _decode_icon_type(icon_type),
-                "width": None,
-                "height": None,
-                "last_updated": None,
-                "last_requested": None,
-                "icon_image_path": "",
-                "icon_link": "",
-                "history_coverage": coverage,
-                "raw_mapping_id": m["id"],
-            })
-            continue
-        for b in bitmaps:
-            icon_link = embedded_media_path(paths, "favicons_db", "favicon_bitmaps",
-                                            "image_data", b["id"], b["image_data"])
-            icon_image_path = ""
-            if parser_dir and b["image_data"]:
-                dest = os.path.join(
-                    parser_dir, f'icon_{m["icon_id"]}_{b["id"]}.png')
-                try:
-                    with open(dest, "wb") as f:
-                        f.write(b["image_data"])
-                    icon_image_path = dest
-                except OSError:
-                    icon_image_path = ""
-            out.append({
-                "page_url": m["page_url"],
-                "icon_url": icon_url,
-                "icon_type_label": _decode_icon_type(icon_type),
-                "width": b["width"],
-                "height": b["height"],
-                "last_updated": b["last_updated"],
-                "last_requested": b["last_requested"],
-                "icon_image_path": icon_image_path,
-                "icon_link": icon_link,
-                "history_coverage": coverage,
-                "raw_mapping_id": m["id"],
-            })
-    return out
+    rows = sql_report_rows(paths, globals())
+    for r in rows:
+        r["icon_type_label"] = _decode_icon_type(r["_icon_type"])
+        r["history_coverage"] = _history_coverage(r["page_url"], history_urls, ukm_urls)
+    return without_working_columns(rows)

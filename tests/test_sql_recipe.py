@@ -235,3 +235,25 @@ def test_unmarked_missing_column_names_itself(tmp_path):
     with pytest.raises(sqlite3.OperationalError, match='not marked OPTIONAL'):
         sql_recipe.sql_report_rows({'db': str(p)}, {
             'sql_file': 'db', 'sql_query': 'SELECT a.ZUUID FROM {ZASSET|ZGENERICASSET} a'})
+
+
+def test_blob_files_are_saved_and_named_from_the_row(tmp_path):
+    p = tmp_path / 'b.db'
+    c = sqlite3.connect(p)
+    c.execute('CREATE TABLE icons (id INTEGER PRIMARY KEY, data BLOB)')
+    c.executemany('INSERT INTO icons VALUES (?, ?)', [(1, b'\x89PNG'), (2, None)])
+    c.commit(); c.close()
+    out = tmp_path / 'files'
+    rows = sql_recipe.sql_report_rows({'db': str(p), '_parser_files_dir': str(out)}, {
+        'sql_file': 'db', 'sql_query': 'SELECT id AS _id, NULL AS image, data AS _data FROM icons ORDER BY id',
+        'sql_blob_files': {'image': ('_data', 'icon_{_id}.png')}})
+    assert rows[0]['image'] == str(out / 'icon_1.png') and (out / 'icon_1.png').read_bytes() == b'\x89PNG'
+    assert rows[1]['image'] == '' and list(rows[0]) == ['_id', 'image', '_data']
+
+
+def test_missing_tells_unreadable_from_empty(tmp_path):
+    p = tmp_path / 'e.db'
+    sqlite3.connect(p).close()
+    decl = {'sql_file': 'db', 'sql_query': 'SELECT x FROM gone'}
+    assert sql_recipe.sql_report_rows({'db': str(p)}, decl) == []
+    assert sql_recipe.sql_report_rows({'db': str(p)}, decl, missing=None) is None

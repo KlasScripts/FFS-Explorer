@@ -149,10 +149,11 @@
     },
     "android:chrome_favicons": {
       "changelog": {
-        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "8": "SQLite recipe: one declared query (icon mapping, icon and bitmaps joined); each bitmap saved as a file by sql_blob_files and linked to the embedded-media sweep's copy by sql_media_links; run() only decodes the icon type and cross-checks History. Report rows unchanged on the test images."
       },
-      "hash": "c3ed64562636a4cb",
-      "version": 7
+      "hash": "b4a37e95b28efa02",
+      "version": 8
     },
     "android:chrome_history": {
       "changelog": {},
@@ -295,10 +296,11 @@
         "2": "New parser -- the Android counterpart to ios/device_info.py, same four sections from entirely different sources: system/build.prop (build number, security patch level), telephony.db siminfo (every SIM: phone number, carrier, ICCID, IMSI, MCC/MNC, eSIM-vs-physical), accounts_de.db with accounts_ce.db fallback (the Google account), and contacts2.db (email cross-reference). Verified field-by-field against the Android 14 JoshHickman archive and its documented ground truth, and against a real 3-SIM device (Android 15 CTF25 Cellebrite). Reads siminfo.display_name before carrier_name and mcc_string/mnc_string rather than the legacy integer columns -- on the real Pixel 7a carrier_name is empty and mcc/mnc are both 0. States outright that an Android extraction carries no on-disk IMEI rather than leaving a silently missing field.",
         "3": "Adds a Screen Lock section: whether a PIN, pattern or password file (.pwd in data/system_de/0/spblob) exists, the newest .pwd modified time (and changed time where the extraction keeps it), and when the credential folder was last written. From lab run screenlock-history-001 (Android 16): the .pwd file was written at the second a PIN was set; removing it deleted the .pwd and rewrote the folder. Checked on the lab zips (no PIN, folder written at the removal) and three real images; on the Android 14 JoshHickman Pixel the .pwd time is a minute after the documented Google account add at setup. locksettings.db is left out because it is modified for other reasons.",
         "4": "Timezone lines: Phone Timezone (persist.sys.timezone in data/property/persistent_properties, with its confidence) and Automatic Time Zone (auto_time_zone in settings_global.xml), each with its source. Replaces the single Detected Timezone line; the full detail is the Timezone & time sources report.",
-        "5": "Code tidy: databases are still copied out with their -wal/-shm and opened read-only, now by the shared artifact_runner.open_archive_db. Report unchanged on the Android 15, Android 14 and CTF26 images."
+        "5": "Code tidy: databases are still copied out with their -wal/-shm and opened read-only, now by the shared artifact_runner.open_archive_db. Report unchanged on the Android 15, Android 14 and CTF26 images.",
+        "6": "SQLite recipe: the case's own device_info table (sql_file \"_case_db\") and the account, SIM and contact databases (sql_archive_file) are declared queries; the contact email match is made on the declared rows. Report rows unchanged on the test images."
       },
-      "hash": "17b659e364508509",
-      "version": 5
+      "hash": "56857380f62776b3",
+      "version": 6
     },
     "android:files_by_google_likely_viewer": {
       "changelog": {
@@ -622,9 +624,11 @@
       "version": 2
     },
     "android:timezone_report": {
-      "changelog": {},
-      "hash": "ddc5b7fd8a6be5c7",
-      "version": 1
+      "changelog": {
+        "2": "SQLite recipe: the case's settings are a declared query on the case's own database (sql_file \"_case_db\"). Report rows unchanged on the test images."
+      },
+      "hash": "ff7bbf131a9e2048",
+      "version": 2
     },
     "android:usagestats": {
       "changelog": {
@@ -735,13 +739,14 @@
     "ios:airdrop_files": {
       "changelog": {
         "10": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log.",
+        "11": "SQLite recipe: the Photos.sqlite asset lookup is a declared query with OPTIONAL columns and an optional attributes join. Report rows unchanged on the test images.",
         "3": "Combined Photos imports, Biome shares and AirDrop events from the case\u2019s shared Unified Log database. Rows retain their original evidence source.",
         "5": "Shows one chronological set of plain-language AirDrop observations with fewer default columns, raw evidence available through All columns, and a right-click Unified Log context view.",
         "8": "Adds iOS 18.4 transfer outcome rows (accepted, declined, not accepted, completed with size, receiver declined or did not answer) and a Kind column (Transfer / Background). Checked against an owner's iPhone 12 AirDrop test, 2026-12-08.",
         "9": "Biome share rows link to the shared photo through Photos Metadata (by ZUUID) (B-102)."
       },
-      "hash": "6abc72907069b899",
-      "version": 10
+      "hash": "d94d3b522872aa3b",
+      "version": 11
     },
     "ios:airdrop_unified_logs": {
       "changelog": {},
@@ -767,10 +772,11 @@
       "changelog": {
         "5": "Each row links to its photo through Photos Metadata (by ZUUID): the photo names this report in Linked Report, and the asset column shows the photo (B-102).",
         "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
-        "7": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log."
+        "7": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log.",
+        "8": "SQLite recipe: the Photos.sqlite library lookup is a declared query (OPTIONAL trashed date); an unreadable library still gives no library state. Report rows unchanged on the test images."
       },
-      "hash": "0a484190eb561f1f",
-      "version": 7
+      "hash": "340977ce99edcd0f",
+      "version": 8
     },
     "ios:carplay": {
       "changelog": {
@@ -784,10 +790,11 @@
       "changelog": {
         "3": "Evidence databases (Accounts3.sqlite, AddressBook.sqlitedb) are now materialized WITH their -wal/-shm sidecars and opened via open_db_readonly, so the report reads each database's real current state rather than its last-checkpointed one -- measured on the IOS17 JoshHickman archive, replaying AddressBook's 1.2 MB WAL surfaces 7 ABMultiValue email rows where the main database alone shows 6. The Apple ID and linked-contact results are unchanged on that archive, but a device whose owner-contact row lived only in the WAL would previously have reported no linked contact. Sources are now written to artifact_parser_files/ for inspection instead of a leaked tempfile. 'FFS Type' now names the detected archive LAYOUT ('Cellebrite-style archive layout') instead of printing the format constant as if it identified the acquisition tool -- a claim this project cannot stand behind (see the FORMAT_GRAYKEY/FORMAT_CELLEBRITE ambiguity Convention).",
         "4": "Timezone lines: Phone Timezone from db/timezone/localtime with its source; Automatic Time Zone shown as not determined (no verified iOS source; timezoneset in com.apple.preferences.datetime.plist is shown raw in the Timezone & time sources report). Replaces the single Detected Timezone line.",
-        "5": "Code tidy: databases are copied out with their -wal/-shm and opened by the shared artifact_runner.open_archive_db, as before. Rows unchanged on the IOS17 JoshHickman image."
+        "5": "Code tidy: databases are copied out with their -wal/-shm and opened by the shared artifact_runner.open_archive_db, as before. Rows unchanged on the IOS17 JoshHickman image.",
+        "6": "SQLite recipe: the case's own device_info table (sql_file \"_case_db\") and the account, SIM and contact databases (sql_archive_file) are declared queries; the contact email match is made on the declared rows. Report rows unchanged on the test images."
       },
-      "hash": "44e3db51c05fc076",
-      "version": 5
+      "hash": "30931a54e6d7d59d",
+      "version": 6
     },
     "ios:instagram": {
       "changelog": {
@@ -808,10 +815,11 @@
     },
     "ios:intent_images": {
       "changelog": {
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "SQLite recipe: the two CoreDuet reference lookups are declared queries with OPTIONAL columns. Report rows unchanged on the test images."
       },
-      "hash": "3a6aa38befe6ef02",
-      "version": 4
+      "hash": "fdf4e3e424165efa",
+      "version": 5
     },
     "ios:life360_deleted_messages": {
       "changelog": {
@@ -920,9 +928,11 @@
       "version": 7
     },
     "ios:safari_cache_records": {
-      "changelog": {},
-      "hash": "a245c11f29e94ec5",
-      "version": 1
+      "changelog": {
+        "2": "SQLite recipe: the query is declared, with optional-table markers for the blob and receiver-data tables; the decoded body is saved through the recipe's save_blob. Report rows unchanged on the test images."
+      },
+      "hash": "aaad339b95b7bfa3",
+      "version": 2
     },
     "ios:safari_deleted_bookmarks": {
       "changelog": {},
@@ -1027,9 +1037,11 @@
       "version": 16
     },
     "ios:timezone_report": {
-      "changelog": {},
-      "hash": "4e375465396fc7a4",
-      "version": 1
+      "changelog": {
+        "2": "SQLite recipe: the case's settings are a declared query on the case's own database (sql_file \"_case_db\"). Report rows unchanged on the test images."
+      },
+      "hash": "22178f90b4821c64",
+      "version": 2
     },
     "ios:unified_log_app_launches": {
       "changelog": {

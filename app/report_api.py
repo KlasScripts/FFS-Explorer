@@ -63,6 +63,9 @@ DECLARATIONS = {
     'sql_attach': "{schema name: files key} another database the query joins, as schema.table.",
     'sql_labels': "{column: (source column, {value: label, '*': other-value text})} a readable column.",
     'sql_paths': "{column: (source column, how)} the archive file a stored path names (archive_path_of).",
+    'sql_blob_files': "{column: (BLOB column, file name with {column}s)} the BLOB saved in the report's folder; its path.",
+    'sql_media_links': "{column: (BLOB column, table, database column, rowid column)} the embedded-media sweep's file for it.",
+    'sql_archive_file': "Instead of sql_file: a database's path in the archive (copied out with its -wal/-shm).",
     'sql_optional': "True: an error of the query is a run-log line and no rows (the report can do without it).",
     # messaging
     'chat_groups': "How rows group into chats (see CHAT_GROUPS_KEYS).",

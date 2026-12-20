@@ -5,7 +5,12 @@ this only runs it. A report declaring sql_query and no run() gets run() from
 here (artifact_runner); with sql_table its rows get Record hex with no
 record_source. The declarations (app/report_api.py):
 
-    sql_file    the `files` key of the database
+    sql_file    the `files` key of the database ("_case_db": the case's own
+                caseresults.db, for a report on what the case recorded)
+    sql_archive_file  instead of sql_file: a database's path in the archive
+                (artifact_runner.copy_archive_db copies it out with its
+                -wal/-shm); a file the archive lacks is a run-log line and
+                no rows
     sql_query   the SELECT (its column names are the report's columns), or a
                 list of them tried in order, newest schema first: the first
                 that runs is used and the run log says which
@@ -21,6 +26,14 @@ record_source. The declarations (app/report_api.py):
                 or "device_path"; "present_only": False keeps a path to a
                 file the extraction lacks), '' when none; made before the
                 labels, so a label can read it
+    sql_blob_files {column: (BLOB column, file name)}: the BLOB saved in the
+                report's own folder (artifact_parser_files), named by the
+                file name with {column} filled from the row; its path,
+                '' when there is no BLOB
+    sql_media_links {column: (BLOB column, table, database column, rowid
+                column)}: the File Browser path of the image the
+                embedded-media sweep extracts from that value
+                (artifact_runner.embedded_media_path), '' when none
 
 A made column (label or path) sits right after its source column.
 
@@ -81,19 +94,43 @@ def sql_session():
     finally:
         _SESSION.reset(token)
         for conn in open_conns.values():
-            conn.close()
+            if isinstance(conn, sqlite3.Connection):
+                conn.close()
+
+
+def _db_path(paths, decl):
+    """The file a declaration reads, or None when the archive has none."""
+    archive_file = _decl(decl, 'sql_archive_file')
+    if archive_file:
+        from artifact_runner import copy_archive_db
+        session = _SESSION.get()
+        key = ('archive', archive_file)
+        if session is not None and key in session:
+            return session[key]
+        path = copy_archive_db(paths, archive_file)
+        if session is not None:
+            session[key] = path
+        return path
+    key = _decl(decl, 'sql_file')
+    if key == '_case_db' and key not in paths:          # the case's own caseresults.db
+        import os
+        return os.path.join(paths['_case_context'].case_dir, 'caseresults.db')
+    return paths[key]
 
 
 def _connection(paths, decl):
-    """(connection, close it after use?) for a declaration's database."""
+    """(connection, close it after use?) for a declaration's database;
+    (None, False) when the archive has no such file."""
     from artifact_runner import open_db_readonly
+    db_path = _db_path(paths, decl)
+    if db_path is None:
+        return None, False
     attach = _decl(decl, 'sql_attach', {})
-    cache_key = (paths[_decl(decl, 'sql_file')],
-                 tuple(sorted((schema, paths[k]) for schema, k in attach.items())))
+    cache_key = (db_path, tuple(sorted((schema, paths[k]) for schema, k in attach.items())))
     session = _SESSION.get()
     if session is not None and cache_key in session:
         return session[cache_key], False
-    conn = open_db_readonly(paths[_decl(decl, 'sql_file')])
+    conn = open_db_readonly(db_path)
     try:
         for schema, file_key in attach.items():
             conn.execute(f"ATTACH DATABASE ? AS {schema}", (f"file:{paths[file_key]}?mode=ro",))
@@ -330,16 +367,23 @@ def _check_compiles(conn, query):
         raise
 
 
-def sql_report_rows(paths, decl) -> list:
+def sql_report_rows(paths, decl, missing=()) -> list:
     """The rows of a report declaring the SQLite recipe (*decl*: the report
-    module, or its globals(), or a module dict of the same declarations)."""
+    module, or its globals(), or a module dict of the same declarations).
+    When the query cannot run on this version (its table is not there, or
+    an sql_optional query fails) the result is *missing*: [] unless the
+    caller passes e.g. None to tell "not readable" from "no rows"."""
+    missing = [] if missing == () else missing
     from artifact_runner import log_note
-    key = _decl(decl, 'sql_file')
+    key = _decl(decl, 'sql_file') or _decl(decl, 'sql_archive_file')
     queries = _decl(decl, 'sql_query')
     queries = [queries] if isinstance(queries, str) else list(queries)
     labels = _decl(decl, 'sql_labels', {})
     linked = _decl(decl, 'sql_paths', {})
     conn, close = _connection(paths, decl)
+    if conn is None:
+        log_note(f"{key}: not in this extraction; nothing read")
+        return missing
     try:
         last = None
         failed = []
@@ -363,22 +407,49 @@ def sql_report_rows(paths, decl) -> list:
                          + (f" ({'; '.join(failed)})" if failed else ""))
             if linked:
                 from artifact_runner import archive_path_of
+            blob_files = _decl(decl, 'sql_blob_files', {})
+            media_links = _decl(decl, 'sql_media_links', {})
             for row in rows:
                 for col, (source, how) in linked.items():
                     row[col] = archive_path_of(paths, row.get(source), how)
+                for col, (source, name) in blob_files.items():
+                    row[col] = save_blob(paths, row.get(source), name.format(**row))
+                for col, (source, table, column, rowid) in media_links.items():
+                    from artifact_runner import embedded_media_path
+                    row[col] = embedded_media_path(paths, key, table, column, row.get(rowid), row.get(source))
                 apply_labels(row, labels)
-            order = column_order(cols, {**linked, **labels})
+            made = {**linked, **{c: (v[0],) for c, v in blob_files.items()},
+                    **{c: (v[0],) for c, v in media_links.items()}, **labels}
+            order = column_order(cols, made)
             return [{k: row[k] for k in order} for row in rows] if order != cols else rows
         if last is not None and 'no such table' in str(last):
             log_note(f"{key}: {last}; nothing read (an app version without that table)")
-            return []
+            return missing
         if last is not None and _decl(decl, 'sql_optional'):
             log_note(f"{key}: {last}; nothing read (an optional lookup)")
-            return []
+            return missing
         raise sqlite3.OperationalError(f"no query of this report runs on this database: {last}")
     finally:
         if close:
             conn.close()
+
+
+def save_blob(paths, blob, name: str) -> str:
+    """*blob* written as *name* in the report's own folder; its path, ''
+    when there is no BLOB, no folder or it cannot be written."""
+    import os
+    folder = paths.get('_parser_files_dir')
+    if not folder or not blob or not isinstance(blob, (bytes, bytearray, str)):
+        return ''
+    data = blob.encode('utf-8') if isinstance(blob, str) else bytes(blob)
+    dest = os.path.join(folder, os.path.basename(name))
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(dest, 'wb') as f:
+            f.write(data)
+    except OSError:
+        return ''
+    return dest
 
 
 def column_order(cols: list, made: dict) -> list:

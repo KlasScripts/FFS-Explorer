@@ -1,10 +1,7 @@
 import datetime as _dt
-import os
 import plistlib
-from contextlib import closing
 from urllib.parse import parse_qs, urlsplit
 
-from artifact_runner import open_db_readonly
 
 name = "Safari Cache.db Records"
 app_group_label = "Safari"
@@ -109,7 +106,26 @@ def _sniff(body):
     return None
 
 
+sql_file = "cache"
+# The cached responses, with the stored response object and the body
+# (in Cache.db, or the name of its file in fsCachedData); the blob and
+# receiver-data tables, and partition, are left out where a version
+# lacks them.
+sql_query = """
+    SELECT r.entry_ID AS _entry_id, r.time_stamp AS _stamp, r.request_key AS _url,
+           OPTIONAL(r.partition) AS _partition, r.storage_policy AS _policy,
+           OPTIONAL(b.response_object) AS _response, OPTIONAL(d.isDataOnFS) AS _on_fs,
+           OPTIONAL(d.receiver_data) AS _data
+    FROM cfurl_cache_response r
+    LEFT JOIN {cfurl_cache_blob_data?} b ON b.entry_ID = r.entry_ID
+    LEFT JOIN {cfurl_cache_receiver_data?} d ON d.entry_ID = r.entry_ID
+    ORDER BY r.entry_ID
+"""
+
+
 def run(paths):
+    from sql_recipe import save_blob, sql_report_rows
+
     base = paths.get("_app_base_ui_path", "")
     fs_dir = f"{base}/Library/Caches/com.apple.mobilesafari/fsCachedData"
     read = paths.get("_read_zip_bytes")
@@ -119,59 +135,38 @@ def run(paths):
     if adapter is not None and base:
         physical_dir = adapter.resolve(fs_dir) + "/"
         ui_path_for_physical = {n.rsplit("/", 1)[-1]: n for n in names if n.startswith(physical_dir)}
-    out_dir = paths.get("_parser_files_dir")
 
     rows = []
-    with closing(open_db_readonly(paths["cache"])) as db:
-        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "cfurl_cache_response" not in tables:
-            return rows
-        cols = {r[1] for r in db.execute("PRAGMA table_info(cfurl_cache_response)")}
-        partition = "r.partition" if "partition" in cols else "NULL"
-        has_blob = "cfurl_cache_blob_data" in tables
-        has_data = "cfurl_cache_receiver_data" in tables
-        query = (f"SELECT r.entry_ID, r.time_stamp, r.request_key, {partition}, r.storage_policy, "
-                 f"{'b.response_object' if has_blob else 'NULL'}, "
-                 f"{'d.isDataOnFS, d.receiver_data' if has_data else 'NULL, NULL'} "
-                 "FROM cfurl_cache_response r "
-                 + ("LEFT JOIN cfurl_cache_blob_data b ON b.entry_ID = r.entry_ID " if has_blob else "")
-                 + ("LEFT JOIN cfurl_cache_receiver_data d ON d.entry_ID = r.entry_ID " if has_data else "")
-                 + "ORDER BY r.entry_ID")
-        for entry_id, stamp, url, part, policy, response, on_fs, data in db.execute(query):
-            array = _array(response)
-            headers = _headers(array)
-            body, stored_in, raw_ui_path = None, None, None
-            if on_fs:
-                file_name = (data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data or "")).strip()
-                stored_in = f"fsCachedData/{file_name}" if file_name else "fsCachedData (no name)"
-                physical = ui_path_for_physical.get(file_name)
-                if physical:
-                    raw_ui_path = f"{fs_dir}/{file_name}"
-                    if read is not None:
-                        try:
-                            body = read(physical)
-                        except Exception:
-                            body = None
-                elif file_name:
-                    stored_in += " (file not in the extraction)"
-            elif data is not None:
-                stored_in = "Cache.db"
-                body = bytes(data) if not isinstance(data, str) else data.encode("utf-8", "replace")
-            decoded = None
-            ext = _sniff(body) if body else None
-            if ext and out_dir:
-                os.makedirs(out_dir, exist_ok=True)
-                decoded = os.path.join(out_dir, f"cache_entry_{entry_id}{ext}")
-                if not os.path.exists(decoded):
-                    with open(decoded, "wb") as f:
-                        f.write(body)
-            rows.append({
-                "cached": _utc_seconds(stamp), "cached_raw": stamp, "url": url,
-                "suggestion_image_url": _suggestion_image(url),
-                "status": _status(array), "content_type": _mime(array) or headers.get("Content-Type"),
-                "server_date": headers.get("Date"), "last_modified": headers.get("Last-Modified"),
-                "body_size": len(body) if body is not None else None, "stored_in": stored_in,
-                "decoded_media_path": decoded, "partition": part, "storage_policy": policy,
-                "raw_ui_path": raw_ui_path, "entry_id": entry_id,
-            })
+    for r in sql_report_rows(paths, globals()):
+        entry_id, stamp, url, part, policy, response, on_fs, data = r.values()
+        array = _array(response)
+        headers = _headers(array)
+        body, stored_in, raw_ui_path = None, None, None
+        if on_fs:
+            file_name = (data.decode("utf-8", "replace") if isinstance(data, bytes) else str(data or "")).strip()
+            stored_in = f"fsCachedData/{file_name}" if file_name else "fsCachedData (no name)"
+            physical = ui_path_for_physical.get(file_name)
+            if physical:
+                raw_ui_path = f"{fs_dir}/{file_name}"
+                if read is not None:
+                    try:
+                        body = read(physical)
+                    except Exception:
+                        body = None
+            elif file_name:
+                stored_in += " (file not in the extraction)"
+        elif data is not None:
+            stored_in = "Cache.db"
+            body = bytes(data) if not isinstance(data, str) else data.encode("utf-8", "replace")
+        ext = _sniff(body) if body else None
+        decoded = save_blob(paths, body, f"cache_entry_{entry_id}{ext}") if ext else None
+        rows.append({
+            "cached": _utc_seconds(stamp), "cached_raw": stamp, "url": url,
+            "suggestion_image_url": _suggestion_image(url),
+            "status": _status(array), "content_type": _mime(array) or headers.get("Content-Type"),
+            "server_date": headers.get("Date"), "last_modified": headers.get("Last-Modified"),
+            "body_size": len(body) if body is not None else None, "stored_in": stored_in,
+            "decoded_media_path": decoded or None, "partition": part, "storage_policy": policy,
+            "raw_ui_path": raw_ui_path, "entry_id": entry_id,
+        })
     return rows

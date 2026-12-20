@@ -1,9 +1,6 @@
 """Written local Biome Photos records and their current library state."""
 import logging
-import sqlite3
-from contextlib import closing
 
-from artifact_runner import open_db_readonly
 from segb_records import biome_report_rows
 from segb_schemas import PHOTOS_TYPES
 
@@ -54,29 +51,29 @@ biome_columns = {"asset_identifier": "1", "_subset": "2", "type_code": "3"}
 _LOG = logging.getLogger(__name__)
 
 
-def _library(db_path):
-    if not db_path:
+# Photos.sqlite's assets, to say whether a Biome event's asset is still in
+# the library, trashed or gone (a version without ZTRASHEDDATE: empty).
+_LIBRARY = {"sql_file": "photos_db", "sql_lookup": True, "sql_optional": True, "sql_query": """
+    SELECT a.ZUUID, a.ZFILENAME, a.ZTRASHEDSTATE, OPTIONAL(a.ZTRASHEDDATE) AS ZTRASHEDDATE
+    FROM ZASSET a
+"""}
+
+
+def _library(paths):
+    """{UUID: (filename, trashed state, trashed date)}, or None when there is
+    no Photos.sqlite or it cannot be read this way."""
+    from sql_recipe import sql_report_rows
+    if not paths.get("photos_db"):
         return None
-    with closing(open_db_readonly(db_path)) as db:
-        columns = {row[1] for row in db.execute("PRAGMA table_info(ZASSET)")}
-        if not {"ZUUID", "ZFILENAME", "ZTRASHEDSTATE"} <= columns:
-            return None
-        trash_date = "ZTRASHEDDATE" if "ZTRASHEDDATE" in columns else "NULL"
-        return {
-            uuid.upper(): (filename, trashed, date)
-            for uuid, filename, trashed, date in db.execute(
-                f"SELECT ZUUID, ZFILENAME, ZTRASHEDSTATE, {trash_date} FROM ZASSET"
-            )
-            if isinstance(uuid, str)
-        }
+    rows = sql_report_rows(paths, _LIBRARY, missing=None)
+    if rows is None:
+        return None
+    return {r["ZUUID"].upper(): (r["ZFILENAME"], r["ZTRASHEDSTATE"], r["ZTRASHEDDATE"])
+            for r in rows if isinstance(r["ZUUID"], str)}
 
 
 def run(paths):
-    try:
-        library = _library(paths.get("photos_db"))
-    except sqlite3.Error as error:
-        _LOG.warning("Could not read Photos.sqlite for Biome correlation: %s", error)
-        library = None
+    library = _library(paths)
     rows = []
     for row in biome_report_rows(paths, globals()):
         stream, code, identifier = row["stream"], row["type_code"], row["asset_identifier"]

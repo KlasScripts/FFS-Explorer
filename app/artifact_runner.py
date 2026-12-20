@@ -697,6 +697,14 @@ def open_archive_db(paths: dict, ui_path: str) -> sqlite3.Connection | None:
     a stale -wal against fresh main-file bytes is worse than none. The
     copies stay in the files folder, so the bytes a report was built from
     can be checked."""
+    db_path = copy_archive_db(paths, ui_path)
+    return open_db_readonly(db_path) if db_path else None
+
+
+def copy_archive_db(paths: dict, ui_path: str) -> str | None:
+    """The database at *ui_path* copied into the parser's files folder with
+    its -wal/-shm (see open_archive_db); its path, or None if the archive
+    has no such file. The SQLite recipe's sql_archive_file reads it."""
     raw = read_ui_bytes(paths, ui_path)
     if not raw:
         return None
@@ -710,7 +718,7 @@ def open_archive_db(paths: dict, ui_path: str) -> sqlite3.Connection | None:
                 f.write(side)
         elif os.path.exists(db_path + suffix):
             os.remove(db_path + suffix)
-    return open_db_readonly(db_path)
+    return db_path
 
 
 def sibling_parser(script_file: str, name: str):

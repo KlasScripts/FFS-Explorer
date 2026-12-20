@@ -111,7 +111,29 @@ def timezone_lines(read, adapter) -> list[str]:
     return lines
 
 
+# Make/Model/iOS Version: parsed at case-open time from the device's own
+# UFD/MobileGestalt/SystemVersion plist (ffs-explorer.py's _read_device_info)
+# into the case's own database.
+_DEVICE_FIELDS = {"sql_file": "_case_db", "sql_lookup": True,
+                  "sql_query": "SELECT field_name, data, source FROM device_info"}
+# mobile/Library/Accounts/Accounts3.sqlite -- ZACCOUNTTYPE=26 is
+# specifically com.apple.account.AppleIDAuthentication.
+_APPLE_ID = {"sql_archive_file": "mobile/Library/Accounts/Accounts3.sqlite", "sql_lookup": True,
+             "sql_query": "SELECT ZUSERNAME FROM ZACCOUNT WHERE ZACCOUNTTYPE=26 AND ZACTIVE=1 LIMIT 1"}
+# mobile/Library/AddressBook/AddressBook.sqlitedb -- contacts' email
+# addresses: property=4 is email in ABMultiValue (confirmed against this
+# real database's own rows).
+_CONTACT_EMAILS = {"sql_archive_file": "mobile/Library/AddressBook/AddressBook.sqlitedb",
+                   "sql_lookup": True, "sql_query": """
+    SELECT m.value AS email, p.First, p.Last FROM ABMultiValue m
+    JOIN ABPerson p ON p.ROWID = m.record_id
+    WHERE m.property = 4
+"""}
+
+
 def run(paths):
+    from sql_recipe import sql_report_rows
+
     ctx = paths["_case_context"]
     adapter, read = paths["_adapter"], paths["_read_zip_bytes"]
     lines = ["# Device Info", ""]
@@ -119,11 +141,7 @@ def run(paths):
     # Make/Model/iOS Version — already parsed at case-open time, from the
     # device's own UFD/MobileGestalt/SystemVersion plist (see
     # ffs-explorer.py's _read_device_info) — no re-parsing needed here.
-    import os
-    from artifact_runner import open_archive_db, open_db_readonly
-    db = open_db_readonly(os.path.join(ctx.case_dir, "caseresults.db"))
-    device_fields = dict((k, v) for k, v, _src in
-                         db.execute("SELECT field_name, data, source FROM device_info"))
+    device_fields = {r["field_name"]: r["data"] for r in sql_report_rows(paths, _DEVICE_FIELDS)}
     lines.append("## Device")
     for label in ("Make", "Model", "iOS Version", "Hardware ID"):
         if device_fields.get(label):
@@ -138,7 +156,6 @@ def run(paths):
     lines.append("- **FFS Type:** "
                  f"{_LAYOUT_LABELS.get(adapter.format, adapter.format)} (iOS)")
 
-    db.close()
     lines.extend(timezone_lines(read, adapter))
     lines.append("")
 
@@ -166,16 +183,8 @@ def run(paths):
         lines.append("- *No cellular service configured on this device.*")
     lines.append("")
 
-    # mobile/Library/Accounts/Accounts3.sqlite -- ZACCOUNTTYPE=26 is
-    # specifically com.apple.account.AppleIDAuthentication.
-    acct_email = ""
-    acct_db = open_archive_db(paths, "mobile/Library/Accounts/Accounts3.sqlite")
-    if acct_db:
-        row = acct_db.execute(
-            "SELECT ZUSERNAME FROM ZACCOUNT WHERE ZACCOUNTTYPE=26 "
-            "AND ZACTIVE=1 LIMIT 1").fetchone()
-        acct_email = row["ZUSERNAME"] if row else ""
-        acct_db.close()
+    acct = sql_report_rows(paths, _APPLE_ID)
+    acct_email = (acct[0]["ZUSERNAME"] or "") if acct else ""
 
     lines.append("## Device Account")
     if acct_email:
@@ -184,22 +193,13 @@ def run(paths):
         lines.append("- *No active Apple ID found.*")
     lines.append("")
 
-    # mobile/Library/AddressBook/AddressBook.sqlitedb -- does the Apple
-    # ID's own email match a saved contact? property=4 is email in
-    # ABMultiValue (confirmed against this real database's own rows).
+    # Does the Apple ID's own email match a saved contact?
     if acct_email:
-        ab_db = open_archive_db(paths, "mobile/Library/AddressBook/AddressBook.sqlitedb")
-        if ab_db:
-            row = ab_db.execute(
-                "SELECT p.First, p.Last FROM ABMultiValue m "
-                "JOIN ABPerson p ON p.ROWID = m.record_id "
-                "WHERE m.property = 4 AND m.value = ? LIMIT 1",
-                (acct_email,)).fetchone()
-            ab_db.close()
-            if row:
-                name_str = " ".join(x for x in (row["First"], row["Last"]) if x)
-                lines.append("## Linked Contact")
-                lines.append(f"- **Name:** {name_str or '(no name on contact)'}")
-                lines.append(f"- *Matched by email ({acct_email}) against Contacts.*")
+        row = next((r for r in sql_report_rows(paths, _CONTACT_EMAILS) if r["email"] == acct_email), None)
+        if row:
+            name_str = " ".join(x for x in (row["First"], row["Last"]) if x)
+            lines.append("## Linked Contact")
+            lines.append(f"- **Name:** {name_str or '(no name on contact)'}")
+            lines.append(f"- *Matched by email ({acct_email}) against Contacts.*")
 
     return [{"document_markdown": "\n".join(lines)}]

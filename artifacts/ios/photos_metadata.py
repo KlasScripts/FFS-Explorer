@@ -32,7 +32,10 @@ description    = (
     "Photos.sqlite from iOS 11.1.2, 12, 13, 13.4.1, 14.3, 14.7, 15.2, 15.6 (and a Shared with "
     "You library), 16.0.2 and 16.1 (Andrew Rathbun's public test libraries) and the iOS "
     "16.5, 17 and 18 test images: rows, assets with an album and assets with face ages equal "
-    "counts made directly on the tables."
+    "counts made directly on the tables. The Shared with You library (photos received or "
+    "sent in Messages and other apps) is a Photos.sqlite of its own and is read the same "
+    "way; Source says which library a row is from. Its originals are not kept on the test "
+    "images, so its rows have a thumbnail (the library's derivative) and no file."
 )
 app_path       = "mobile/Media/PhotoData"
 files          = {"photos_db": "Photos.sqlite"}
@@ -43,7 +46,14 @@ optional_files = {"photos_wal": "Photos.sqlite-wal",
                   "photos_shm": "Photos.sqlite-shm",
                   "psi_db":     "Caches/search/psi.sqlite",
                   "psi_wal":    "Caches/search/psi.sqlite-wal",
-                  "psi_shm":    "Caches/search/psi.sqlite-shm"}
+                  "psi_shm":    "Caches/search/psi.sqlite-shm",
+                  # The Shared with You library (photos received or sent in
+                  # Messages and other apps): a second Photos.sqlite of its
+                  # own, read with the same queries. Its originals are not
+                  # in the test extractions, only its derivatives.
+                  "swy_db": "../../Library/Photos/Libraries/Syndication.photoslibrary/database/Photos.sqlite"}
+# Which library a row is from (record_source picks that database by it).
+_LIBRARIES = (("photos_db", "Photos library"), ("swy_db", "Shared with You library"))
 
 # psi.sqlite group categories worth surfacing as image classification.
 # 1500 = canonical scene/object labels; 1005/1006 = high-level scene types.
@@ -151,31 +161,24 @@ media_fields = ["attachment_path"]
 # with the report already showing nothing for that joined table on that
 # row, never a false claim. No recoverable_tables declared for this
 # parser, so no carved-row fallback rowid field is needed for any entry.
+# Each library's rows point into its own database (source_match on "source").
 record_source = [
-    {
-        "label":        "Asset",
-        "file_key":     "photos_db",
-        "table_field":  "source_table",
-        "rowid_fields": ["raw_asset_id"],
-    },
-    {
-        "label":        "Additional Attributes",
-        "file_key":     "photos_db",
-        "table":        "ZADDITIONALASSETATTRIBUTES",
-        "rowid_fields": ["raw_additional_attrs_id"],
-    },
-    {
-        "label":        "Media Analysis",
-        "file_key":     "photos_db",
-        "table":        "ZMEDIAANALYSISASSETATTRIBUTES",
-        "rowid_fields": ["raw_media_analysis_id"],
-    },
-    {
-        "label":        "Extended Attributes",
-        "file_key":     "photos_db",
-        "table":        "ZEXTENDEDATTRIBUTES",
-        "rowid_fields": ["raw_extended_attrs_id"],
-    },
+    {"label": "Asset", "file_key": "photos_db", "table_field": "source_table",
+     "rowid_fields": ["raw_asset_id"], "source_match": ["Photos library"]},
+    {"label": "Additional Attributes", "file_key": "photos_db", "table": "ZADDITIONALASSETATTRIBUTES",
+     "rowid_fields": ["raw_additional_attrs_id"], "source_match": ["Photos library"]},
+    {"label": "Media Analysis", "file_key": "photos_db", "table": "ZMEDIAANALYSISASSETATTRIBUTES",
+     "rowid_fields": ["raw_media_analysis_id"], "source_match": ["Photos library"]},
+    {"label": "Extended Attributes", "file_key": "photos_db", "table": "ZEXTENDEDATTRIBUTES",
+     "rowid_fields": ["raw_extended_attrs_id"], "source_match": ["Photos library"]},
+    {"label": "Asset (Shared with You)", "file_key": "swy_db", "table_field": "source_table",
+     "rowid_fields": ["raw_asset_id"], "source_match": ["Shared with You library"]},
+    {"label": "Additional Attributes (Shared with You)", "file_key": "swy_db", "table": "ZADDITIONALASSETATTRIBUTES",
+     "rowid_fields": ["raw_additional_attrs_id"], "source_match": ["Shared with You library"]},
+    {"label": "Media Analysis (Shared with You)", "file_key": "swy_db", "table": "ZMEDIAANALYSISASSETATTRIBUTES",
+     "rowid_fields": ["raw_media_analysis_id"], "source_match": ["Shared with You library"]},
+    {"label": "Extended Attributes (Shared with You)", "file_key": "swy_db", "table": "ZEXTENDEDATTRIBUTES",
+     "rowid_fields": ["raw_extended_attrs_id"], "source_match": ["Shared with You library"]},
 ]
 
 # The three joined-table rowids exist ONLY to feed record_source above —
@@ -290,17 +293,17 @@ _PSI_LABELS = _lookup("psi_db", f"""
 """)
 
 
-def _load_albums(paths) -> dict:
-    """{asset_pk: 'Album1, Album2'}"""
+def _load_albums(paths, key="photos_db") -> dict:
+    """{asset_pk: 'Album1, Album2'} of one library."""
     from sql_recipe import sql_report_rows
-    return {r["asset"]: r["albums"] for r in sql_report_rows(paths, _ALBUMS) if r["albums"]}
+    return {r["asset"]: r["albums"] for r in sql_report_rows(paths, {**_ALBUMS, "sql_file": key}) if r["albums"]}
 
 
-def _load_face_ages(paths) -> dict:
-    """{asset_pk: 'Adult ×2, Child'}"""
+def _load_face_ages(paths, key="photos_db") -> dict:
+    """{asset_pk: 'Adult ×2, Child'} of one library."""
     from sql_recipe import sql_report_rows
     counts: dict = {}
-    for r in sql_report_rows(paths, _FACES):
+    for r in sql_report_rows(paths, {**_FACES, "sql_file": key}):
         # ZAGETYPE 0 / NULL = not evaluated — count the face, skip the label
         label = _AGE_LABELS.get(r["age"])
         counts.setdefault(r["asset"], {}).setdefault(label, 0)
@@ -365,21 +368,45 @@ sql_query = """
 
 
 def run(paths):
+    labels = _load_classifications(paths) if paths.get('psi_db') else {}
+    out = []
+    for key, source in _LIBRARIES:
+        if key in paths:
+            out += _library_rows(paths, key, source, labels)
+    return out
+
+
+def _swy_thumbnail(paths, swy_root, directory, filename):
+    """A Shared with You asset's derivative (its original is not kept in the
+    library on the test images): <stem>_1_102_o.jpeg, else the masters'
+    <stem>_4_5005_c.jpeg, as found on the iOS 16.5 and 17 test images."""
+    from artifact_runner import archive_has
+    stem = filename.rsplit('.', 1)[0]
+    base = f"{swy_root}/scopes/syndication/resources/derivatives"
+    for candidate in (f"{base}/{directory}/{stem}_1_102_o.jpeg",
+                      f"{base}/masters/{directory}/{stem}_4_5005_c.jpeg"):
+        if archive_has(paths, candidate):
+            return candidate
+    return ""
+
+
+def _library_rows(paths, key, source, labels):
     from artifact_runner import embedded_media_path
     from sql_recipe import sql_report_rows
 
+    ui_path_for = paths.get('_ui_path_for', lambda p: p)
     # 'mobile/Media' in this archive's own layout ('private/var/...' on GrayKey iOS).
-    media_root = paths.get('_ui_path_for', lambda p: p)('mobile/Media')
-    rows = sql_report_rows(paths, globals())
-    albums    = _load_albums(paths)
-    face_ages = _load_face_ages(paths)
+    media_root = ui_path_for('mobile/Media')
+    swy_root = ui_path_for('mobile/Library/Photos/Libraries/Syndication.photoslibrary')
+    rows = sql_report_rows(paths, {"sql_file": key, "sql_query": sql_query})
+    albums    = _load_albums(paths, key)
+    face_ages = _load_face_ages(paths, key)
     face_crops: dict = {}
-    for r in sql_report_rows(paths, _FACE_CROPS):
-        link = embedded_media_path(paths, 'photos_db', 'ZFACECROP',
+    for r in sql_report_rows(paths, {**_FACE_CROPS, "sql_file": key}):
+        link = embedded_media_path(paths, key, 'ZFACECROP',
                                    'ZRESOURCEDATA', r["Z_PK"], r["ZRESOURCEDATA"])
         if link:
             face_crops.setdefault(r["ZASSET"], []).append(link)
-    labels    = _load_classifications(paths) if paths.get('psi_db') else {}
 
     out = []
     for r in rows:
@@ -408,7 +435,7 @@ def run(paths):
             camera = md or mk
         out.append({
             "asset_path":       f"{directory}/{filename}",
-            "attachment_path":  f"{media_root}/{directory}/{filename}",
+            "attachment_path":  (f"{media_root}/{directory}/{filename}" if key == "photos_db" else ""),
             # Already selected above for the psi.sqlite label lookup.
             # Shown as stored; scene labels still match it case-insensitively.
             "ZUUID":         asset_uuid or '',
@@ -433,11 +460,13 @@ def run(paths):
             "Hidden":        'Hidden' if hidden == 1 else '',
             "Trashed":       'Recently Deleted' if trashed == 1 else '',
             "raw_asset_id":  pk,
+            "source":        source,
             "source_table":  asset_t,
             "raw_additional_attrs_id": aa_pk,
             "raw_media_analysis_id":   ma_pk,
             "raw_extended_attrs_id":   ext_pk,
-            "thumbnail_link":  _thumbnail_link(paths, media_root, directory, filename),
+            "thumbnail_link":  (_thumbnail_link(paths, media_root, directory, filename) if key == "photos_db"
+                                else _swy_thumbnail(paths, swy_root, directory, filename)),
             "face_crop_links": "\n".join(face_crops.get(pk, ())),
         })
     return out

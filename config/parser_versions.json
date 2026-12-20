@@ -882,13 +882,14 @@
     },
     "ios:photos_deletion_history": {
       "changelog": {
+        "10": "Tombstones are read by the library's own Core Data model (the properties it keeps on deletion, in name order), not by position: Asset UUID is now the asset's uuid \u2014 before, on iOS 14-16 it was mostly the iCloud id (on the iOS 15.6 test library 225 of 275 deletions), and blank for Shared with You photos. New columns Cloud Asset GUID, Cloud Delete State, Trashed Reason and Tombstones Read As; Deletion Reason now read on iOS 16.0/16.1 too. The Shared with You library is read as well (Source says which library). Re-run: values change on iOS 14-16 libraries; iOS 16.5-18 main-library values unchanged.",
         "6": "A deleted asset whose file is still in the case links to it through Photos Metadata (by ZUUID) (B-102).",
         "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "8": "SQLite recipe: the query is declared in the script with schema markers (optional transaction tables, OPTIONAL tombstone columns; a second query without ZTOMBSTONE6). Report rows unchanged on the test images and on iOS 27.2-style and older test schemas.",
         "9": "Description: the versions it was checked on (iOS 12 to 18; iOS 11 has no persistent history). Rows unchanged."
       },
-      "hash": "3eb9428bb43eda56",
-      "version": 9
+      "hash": "c55dcad72a2dac6a",
+      "version": 10
     },
     "ios:photos_metadata": {
       "changelog": {
@@ -897,10 +898,11 @@
         "12": "Photos \u2014 Deleted & Changed Assets rows link to a file still in the case, by ZUUID (B-102).",
         "13": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "14": "SQLite recipe: the queries are declared in the script with schema markers ({ZASSET|ZGENERICASSET}, the album join table {Z_[0-9]*ASSETS}, optional joins, OPTIONAL(column)) instead of being built from the schema in code; the run log lists columns this version lacks. Report rows unchanged on iOS 16.5, 17 and 18 and on older and mixed test schemas.",
-        "15": "The album join table is found by Core Data entity name (Z_<Album>ASSETS, read from Z_PRIMARYKEY) instead of a name pattern; a description lists the versions checked. Rows unchanged; checked on iOS 11.1.2 to 18 libraries against direct counts."
+        "15": "The album join table is found by Core Data entity name (Z_<Album>ASSETS, read from Z_PRIMARYKEY) instead of a name pattern; a description lists the versions checked. Rows unchanged; checked on iOS 11.1.2 to 18 libraries against direct counts.",
+        "16": "Reads the Shared with You library too (a second Photos.sqlite), with a thumbnail from its derivatives; new Source column says which library a row is from. Main-library rows unchanged."
       },
-      "hash": "7b8fd2efa60f64f5",
-      "version": 15
+      "hash": "68ae3690329ba7c6",
+      "version": 16
     },
     "ios:safari_bookmarks": {
       "changelog": {},

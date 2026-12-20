@@ -8,31 +8,42 @@ category = "Media & Files"
 app_group_label = "Photos"
 description = (
     "Photos.sqlite persistent-history delete events for the Asset entity. "
-    "Deletion Recorded is the transaction time. Moved to Trash and Deletion Reason come "
-    "from the asset tombstone when its layout can be recognised. "
-    "Deletion Reason is the stored Photos reason string and may differ from the UI route. "
-    "Asset Row Inserted is the time of a single earlier insert for the same entity and row "
-    "ID, when available. It is a database event, not the camera capture time. "
-    "Use Asset UUID and Asset Row ID to cross-check Photos — Deleted & Changed Assets "
-    "for filenames or other recovered metadata. A row ID can be reused or renumbered "
-    "across store rebuilds. Confirm with UUID where available. "
-    "History coverage varies by acquisition and retention. A deletion transaction "
-    "does not establish which person initiated it or whether image bytes survive. "
-    "Read the same way on Photos.sqlite from iOS 12 to 18 (checked 2026-12-20 on Andrew "
-    "Rathbun's public iOS 12-16 test libraries and the iOS 16.5, 17 and 18 test images); "
-    "iOS 11 has no persistent history. Moved to Trash and Deletion Reason are read only "
-    "from the tombstone layouts recognised on iOS 17 and on an iOS 27.2 simulator; other "
-    "layouts are listed as stored."
+    "Deletion Recorded is the transaction time. A deleted row keeps a few of its values "
+    "(ZTOMBSTONE0..n); which value is in which slot is read from the library's own Core Data "
+    "model (Z_MODELCACHE): the properties it marks as kept on deletion, in name order "
+    "(Tombstones Read As lists them). So Asset UUID is the asset's uuid, Cloud Asset GUID its "
+    "iCloud id (empty for a photo not in iCloud Photos, such as Shared with You), Deletion "
+    "Reason the stored reason string (from iOS 16), Moved to Trash its trashedDate and "
+    "Trashed Reason the stored code (from iOS 16.5). That slot order is observed, not "
+    "documented by Apple: checked 2026-12-20 on 820 deletion rows of 11 libraries, iOS 14.7 "
+    "to 18 (Andrew Rathbun's public test libraries and the iOS 16.5, 17 and 18 test images, "
+    "Shared with You libraries included). Without a readable model, only the iOS 17 and iOS "
+    "27.2 simulator layouts are read, by position. iOS 11 has no persistent history. "
+    "Deletion Reason may differ from the UI route. Asset Row Inserted is the time of a "
+    "single earlier insert for the same entity and row ID, when available. It is a database "
+    "event, not the camera capture time. Use Asset UUID and Asset Row ID to cross-check "
+    "Photos — Deleted & Changed Assets for filenames or other recovered metadata. A row ID "
+    "can be reused or renumbered across store rebuilds. Confirm with UUID where available. "
+    "Shared with You photos (received or sent in Messages and other apps) have a library of "
+    "their own; Source says which library a row is from. "
+    "History coverage varies by acquisition and retention. A deletion transaction does not "
+    "establish which person initiated it or whether image bytes survive."
 )
 app_path = "mobile/Media/PhotoData"
 files = {"photos_db": "Photos.sqlite"}
-optional_files = {"photos_wal": "Photos.sqlite-wal", "photos_shm": "Photos.sqlite-shm"}
+optional_files = {"photos_wal": "Photos.sqlite-wal", "photos_shm": "Photos.sqlite-shm",
+                  # The Shared with You library: a Photos.sqlite of its own,
+                  # with its own history and model.
+                  "swy_db": "../../Library/Photos/Libraries/Syndication.photoslibrary/database/Photos.sqlite"}
+# Which library a row is from (record_source picks that database by it).
+_LIBRARIES = (("photos_db", "Photos library"), ("swy_db", "Shared with You library"))
 
 # A deleted asset whose file is still in the case (trashed, not yet purged)
 # links to it through Photos Metadata, by ZUUID (B-102).
 photo_uuid_fields = ["asset_uuid"]
 core_fields = ["deletion_recorded", "asset_uuid", "asset_row_id", "moved_to_trash",
-               "deletion_reason", "asset_row_inserted", "transaction_context"]
+               "deletion_reason", "asset_row_inserted", "transaction_context",
+               "cloud_asset_guid"]
 timestamp_fields = {field: "cocoa_s" for field in
                     ("deletion_recorded", "moved_to_trash", "asset_row_inserted")}
 timeline_fields = {'deletion_recorded': {'meaning': 'Photos recorded deletion of an Asset row',
@@ -53,13 +64,20 @@ timeline_fields = {'deletion_recorded': {'meaning': 'Photos recorded deletion of
                                           'caution': 'When the database row was written: for a '
                                                      'synced or imported library this can be later '
                                                      'than the photo itself.'}}
+# Each library's rows point into its own database (source_match on "source").
 record_source = [
     {"label": "Deletion change", "file_key": "photos_db", "table": "ACHANGE",
-     "rowid_fields": ["change_id"]},
+     "rowid_fields": ["change_id"], "source_match": ["Photos library"]},
     {"label": "Deletion transaction", "file_key": "photos_db", "table": "ATRANSACTION",
-     "rowid_fields": ["transaction_id"]},
+     "rowid_fields": ["transaction_id"], "source_match": ["Photos library"]},
     {"label": "Earlier insert change", "file_key": "photos_db", "table": "ACHANGE",
-     "rowid_fields": ["insert_change_id"]},
+     "rowid_fields": ["insert_change_id"], "source_match": ["Photos library"]},
+    {"label": "Deletion change (Shared with You)", "file_key": "swy_db", "table": "ACHANGE",
+     "rowid_fields": ["change_id"], "source_match": ["Shared with You library"]},
+    {"label": "Deletion transaction (Shared with You)", "file_key": "swy_db", "table": "ATRANSACTION",
+     "rowid_fields": ["transaction_id"], "source_match": ["Shared with You library"]},
+    {"label": "Earlier insert change (Shared with You)", "file_key": "swy_db", "table": "ACHANGE",
+     "rowid_fields": ["insert_change_id"], "source_match": ["Shared with You library"]},
 ]
 
 
@@ -139,30 +157,60 @@ sql_query = [_HISTORY.format(t6_inner=", ch.ZTOMBSTONE6 AS ZTOMBSTONE6", t6_oute
 sql_optional = True
 
 
+# The library's own Core Data model (Z_MODELCACHE): it names the Asset
+# properties persistent history keeps in ZTOMBSTONE0..n (coredata_model).
+_MODEL = {"sql_file": "photos_db", "sql_query": "SELECT Z_CONTENT FROM Z_MODELCACHE",
+          "sql_lookup": True, "sql_optional": True}
+
+
 def run(paths):
+    from coredata_model import history_tombstones
     from sql_recipe import sql_report_rows
-    return [_event(tuple(r.values())) for r in sql_report_rows(paths, globals())]
+    out = []
+    for key, source in _LIBRARIES:
+        if key not in paths:
+            continue
+        model = sql_report_rows(paths, {**_MODEL, "sql_file": key})
+        names = history_tombstones(model[0]["Z_CONTENT"], "Asset") if model else None
+        decl = {"sql_file": key, "sql_query": sql_query, "sql_optional": True}
+        out += [{**_event(tuple(r.values()), names), "source": source}
+                for r in sql_report_rows(paths, decl)]
+    return out
 
 
-def _event(row):
+def _event(row, names=None):
     change_id, asset_id, transaction_id, recorded, context, insert_id, inserted, *raw = row
     tombstones = [_text(value) for value in raw]
-    asset_uuid = _uuid(raw[0])
-    # Recognised in the iOS 17 Josh Hickman image. Require the UUID in
-    # both slots and the trash flag before interpreting positional fields.
-    legacy_layout = asset_uuid and asset_uuid == _uuid(raw[5]) and tombstones[1] == "1"
-    trash_time = _timestamp(tombstones[3]) if legacy_layout else None
-    reason = tombstones[2] if legacy_layout else None
-    # Both iOS 27.2 simulator purges used this slot pattern. Leave
-    # other layouts as raw values until they can be verified.
-    if (len(raw) == 7 and raw[0] is None and tombstones[1] == "0"
-            and tombstones[3] == "3" and tombstones[5] == "1"):
-        candidate_uuid = _uuid(raw[6])
-        candidate_date = _timestamp(tombstones[4])
-        if candidate_uuid and candidate_date is not None and tombstones[2]:
-            asset_uuid = candidate_uuid
-            trash_time = candidate_date
-            reason = tombstones[2]
+    cloud_guid = cloud_state = trashed_reason = None
+    if names:
+        # Each slot named by the library's own model (coredata_model).
+        kept = dict(zip(names, raw))
+        asset_uuid = _uuid(kept.get("uuid"))
+        cloud_guid = _text(kept.get("cloudAssetGUID"))
+        cloud_state = kept.get("cloudDeleteState")
+        reason = _text(kept.get("deleteReason"))
+        trash_time = _timestamp(kept.get("trashedDate"))
+        trashed_reason = kept.get("trashedReason")
+        read_as = ", ".join(names[:len(raw)])
+    else:
+        # No readable model: the layouts recognised by position only.
+        asset_uuid = _uuid(raw[0])
+        # Recognised in the iOS 17 Josh Hickman image. Require the UUID in
+        # both slots and the trash flag before interpreting positional fields.
+        legacy_layout = asset_uuid and len(raw) > 5 and asset_uuid == _uuid(raw[5]) and tombstones[1] == "1"
+        trash_time = _timestamp(tombstones[3]) if legacy_layout else None
+        reason = tombstones[2] if legacy_layout else None
+        # Both iOS 27.2 simulator purges used this slot pattern. Leave
+        # other layouts as raw values until they can be verified.
+        if (len(raw) == 7 and raw[0] is None and tombstones[1] == "0"
+                and tombstones[3] == "3" and tombstones[5] == "1"):
+            candidate_uuid = _uuid(raw[6])
+            candidate_date = _timestamp(tombstones[4])
+            if candidate_uuid and candidate_date is not None and tombstones[2]:
+                asset_uuid = candidate_uuid
+                trash_time = candidate_date
+                reason = tombstones[2]
+        read_as = "no model: by position"
     deletion_time = _timestamp(recorded)
     if trash_time is not None and deletion_time is not None and trash_time > deletion_time:
         trash_time = None
@@ -174,6 +222,10 @@ def _event(row):
         "deletion_reason": reason,
         "asset_row_inserted": _timestamp(inserted),
         "transaction_context": context,
+        "cloud_asset_guid": cloud_guid,
+        "cloud_delete_state": cloud_state,
+        "trashed_reason": trashed_reason,
+        "tombstones_read_as": read_as,
         "change_id": change_id,
         "transaction_id": transaction_id,
         "insert_change_id": insert_id,

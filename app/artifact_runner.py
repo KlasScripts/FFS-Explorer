@@ -293,6 +293,7 @@ from zip_cd_cache import is_capture_alias
 import importlib.util
 import io
 import os
+import posixpath
 import plistlib
 import re
 import sqlite3
@@ -2703,7 +2704,8 @@ def resolve_module_file_ui_path(module, file_key: str, guid_to_bundle: dict | No
         resolved = _resolve_glob_subpath(app_base, subpath, adapter, zip_names)
         if resolved is not None:
             subpath = resolved
-    return f"{app_base}/{subpath.lstrip('/')}"
+    ui = f"{app_base}/{subpath.lstrip('/')}"
+    return posixpath.normpath(ui) if '/../' in ui else ui     # '../': another folder of the app
 
 
 def run_artifact(
@@ -2905,13 +2907,32 @@ def run_artifact(
         if nested_errors:
             paths['_nested_archive_errors'] = nested_errors
 
+        used_names: set = set()
+
+        def _dest_for(key, resolved):
+            """Where a file is saved: by its name, or, when another file of
+            this report has that name (Photos.sqlite of two libraries), in a
+            folder named after its key."""
+            name = os.path.basename(resolved)
+            if name in used_names:
+                os.makedirs(os.path.join(dest_dir, key), exist_ok=True)
+                return os.path.join(dest_dir, key, name)
+            used_names.add(name)
+            return os.path.join(dest_dir, name)
+
+        def _ui_path_of(resolved):
+            """The file's path; a files entry may step out of the app folder
+            with '../' (another library of the same app)."""
+            ui = f"{app_base}/{resolved.lstrip('/')}"
+            return posixpath.normpath(ui) if '/../' in ui else ui
+
         for key, subpath in module.files.items():
             resolved = _resolve_glob_subpath(app_base, subpath, adapter, zip_names)
             if resolved is None:
                 return [], f"{script_name}: file not found (glob {subpath!r} matched nothing): {app_base}"
-            ui_path    = f"{app_base}/{resolved.lstrip('/')}"
+            ui_path    = _ui_path_of(resolved)
             candidates = adapter.user_candidates(ui_path)
-            dest_path  = os.path.join(dest_dir, os.path.basename(resolved))
+            dest_path  = _dest_for(key, resolved)
             if not _extract_candidate(candidates, zip_path, dest_path, zip_obj):
                 return [], f"{script_name}: file not found: {ui_path}"
             _extract_db_sidecars(dest_path, candidates, zip_path, zip_obj, _name_set)
@@ -2921,9 +2942,9 @@ def run_artifact(
             resolved = _resolve_glob_subpath(app_base, subpath, adapter, zip_names)
             if resolved is None:
                 continue
-            ui_path    = f"{app_base}/{resolved.lstrip('/')}"
+            ui_path    = _ui_path_of(resolved)
             candidates = adapter.user_candidates(ui_path)
-            dest_path  = os.path.join(dest_dir, os.path.basename(resolved))
+            dest_path  = _dest_for(key, resolved)
             if _extract_candidate(candidates, zip_path, dest_path, zip_obj):
                 _extract_db_sidecars(dest_path, candidates, zip_path, zip_obj, _name_set)
                 paths[key] = dest_path

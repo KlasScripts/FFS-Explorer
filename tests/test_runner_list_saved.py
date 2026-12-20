@@ -25,7 +25,8 @@ def _fake(monkeypatch, calls):
     def matched(platform, zip_names, adapter, guid):
         calls.append(1)
         return [mods[0]], []
-    monkeypatch.setattr(av, "parsers_for_case", matched)
+    import artifact_run                 # parsers_for_case_saved looks it up here (split step 3b)
+    monkeypatch.setattr(artifact_run, "parsers_for_case", matched)
     return mods
 
 

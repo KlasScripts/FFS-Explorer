@@ -27,7 +27,7 @@ ALLOWED = {
     'app/freeze_check.py': (1, 'caseresults.db, read-only: row counts to pick the biggest report'),
     'app/chat_flags.py': (2, 'caseresults.db report rows and casecache.db red_flags (read-only fingerprint and kept red flags)'),
     'app/app_intelligence.py': (1, 'caseresults.db, read-only'),
-    'app/artifact_viewer.py': (2, 'caseresults.db report table: filter and sort workers'),
+    'app/artifact_table_model.py': (2, 'caseresults.db report table: filter and sort workers'),
     'app/case_names.py': (1, 'casecache.db name update'),
     'app/report_extras.py': (1, 'caseresults.db report table, read-only (saved report extras)'),
     'app/parallel_reports.py': (1, 'a worker\'s own temporary results file (one report, merged into caseresults.db)'),

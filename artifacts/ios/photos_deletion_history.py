@@ -1,9 +1,7 @@
 """Asset deletion events retained in the Photos persistent history."""
-from contextlib import closing
 from math import isfinite
 from uuid import UUID
 
-from artifact_runner import open_db_readonly
 
 name = "Photos — Deletion History"
 category = "Media & Files"
@@ -85,69 +83,60 @@ def _timestamp(value):
     return seconds if isfinite(seconds) and 200_000_000 <= seconds < 3_000_000_000 else None
 
 
+sql_file = "photos_db"
+# Delete events (ZCHANGETYPE 2) of the Asset entity in Photos' persistent
+# history, with the transaction's time and context name and the single
+# earlier insert of the same entity row, when there is one. Written with
+# the recipe's schema markers: the transaction tables, and the context
+# name on ATRANSACTIONSTRING, are left out where a version lacks them; a
+# version without the required ACHANGE / Z_PRIMARYKEY columns lists
+# nothing (sql_optional). iOS 27.2 has an additional tombstone column
+# (ZTOMBSTONE6): kept for examination without assigning it a meaning; the
+# second query is for a version without it.
+_HISTORY = """
+    WITH asset_changes AS (
+        SELECT ch.Z_PK, ch.ZENTITY, ch.ZENTITYPK, ch.ZCHANGETYPE, ch.ZTRANSACTIONID,
+               OPTIONAL(ch.ZTOMBSTONE0) AS ZTOMBSTONE0, OPTIONAL(ch.ZTOMBSTONE1) AS ZTOMBSTONE1,
+               OPTIONAL(ch.ZTOMBSTONE2) AS ZTOMBSTONE2, OPTIONAL(ch.ZTOMBSTONE3) AS ZTOMBSTONE3,
+               OPTIONAL(ch.ZTOMBSTONE4) AS ZTOMBSTONE4, OPTIONAL(ch.ZTOMBSTONE5) AS ZTOMBSTONE5{t6_inner}
+        FROM ACHANGE ch JOIN Z_PRIMARYKEY e ON e.Z_ENT = ch.ZENTITY
+        WHERE e.Z_NAME = 'Asset' AND e.Z_SUPER = 0 AND ch.ZCHANGETYPE IN (0, 2)
+    ),
+    history AS (
+        SELECT ac.*, OPTIONAL(t.ZTIMESTAMP) AS history_time,
+               COALESCE(OPTIONAL(s.ZNAME), OPTIONAL(t.ZCONTEXTNAME)) AS history_context
+        FROM asset_changes ac
+        LEFT JOIN {{ATRANSACTION?}} t ON t.Z_PK = ac.ZTRANSACTIONID
+        LEFT JOIN {{ATRANSACTIONSTRING?}} s ON s.Z_PK = t.ZCONTEXTNAMETS
+    ),
+    candidate_inserts AS (
+        SELECT ZENTITY, ZENTITYPK,
+               MIN(CASE WHEN ZCHANGETYPE = 0 THEN Z_PK END) AS insert_id,
+               MIN(CASE WHEN ZCHANGETYPE = 0 THEN history_time END) AS insert_time,
+               MIN(CASE WHEN ZCHANGETYPE = 2 THEN Z_PK END) AS first_delete_id
+        FROM history
+        GROUP BY ZENTITY, ZENTITYPK
+        HAVING SUM(ZCHANGETYPE = 0) = 1
+    )
+    SELECT h.Z_PK, h.ZENTITYPK, h.ZTRANSACTIONID, h.history_time,
+           h.history_context, i.insert_id, i.insert_time,
+           h.ZTOMBSTONE0, h.ZTOMBSTONE1, h.ZTOMBSTONE2, h.ZTOMBSTONE3, h.ZTOMBSTONE4,
+           h.ZTOMBSTONE5{t6_outer}
+    FROM history h
+    LEFT JOIN candidate_inserts i ON i.ZENTITY = h.ZENTITY AND i.ZENTITYPK = h.ZENTITYPK
+        AND i.first_delete_id = h.Z_PK AND i.insert_id < h.Z_PK
+        AND i.insert_time <= h.history_time
+    WHERE h.ZCHANGETYPE = 2
+    ORDER BY h.history_time DESC, h.Z_PK DESC
+"""
+sql_query = [_HISTORY.format(t6_inner=", ch.ZTOMBSTONE6 AS ZTOMBSTONE6", t6_outer=", h.ZTOMBSTONE6"),
+             _HISTORY.format(t6_inner="", t6_outer="")]
+sql_optional = True
+
+
 def run(paths):
-    with closing(open_db_readonly(paths["photos_db"])) as db:
-        change = {row[1] for row in db.execute("PRAGMA table_info(ACHANGE)")}
-        if not {"Z_PK", "ZENTITY", "ZENTITYPK", "ZCHANGETYPE", "ZTRANSACTIONID"} <= change:
-            return []
-        entities = {row[1] for row in db.execute("PRAGMA table_info(Z_PRIMARYKEY)")}
-        if not {"Z_ENT", "Z_NAME", "Z_SUPER"} <= entities:
-            return []
-
-        transaction = {row[1] for row in db.execute("PRAGMA table_info(ATRANSACTION)")}
-        strings = {row[1] for row in db.execute("PRAGMA table_info(ATRANSACTIONSTRING)")}
-        has_transaction = "Z_PK" in transaction
-        has_context = (has_transaction and "ZCONTEXTNAMETS" in transaction
-                       and {"Z_PK", "ZNAME"} <= strings)
-        transaction_join = (
-            "LEFT JOIN ATRANSACTION t ON t.Z_PK = c.ZTRANSACTIONID" if has_transaction else ""
-        )
-        context_join = (
-            "LEFT JOIN ATRANSACTIONSTRING s ON s.Z_PK = t.ZCONTEXTNAMETS" if has_context else ""
-        )
-        timestamp = "t.ZTIMESTAMP" if has_transaction and "ZTIMESTAMP" in transaction else "NULL"
-        context = "s.ZNAME" if has_context else "NULL"
-        inline_context = "t.ZCONTEXTNAME" if has_transaction and "ZCONTEXTNAME" in transaction else "NULL"
-        # iOS 27.2 has an additional tombstone column. Keep its stored
-        # value for examination without assigning it a meaning.
-        slots = range(7 if "ZTOMBSTONE6" in change else 6)
-        tombstones = ", ".join(
-            f"c.{column}" if column in change else "NULL"
-            for column in (f"ZTOMBSTONE{i}" for i in slots)
-        )
-
-        rows = db.execute(f"""
-            WITH asset_changes AS (
-                SELECT c.*
-                FROM ACHANGE c JOIN Z_PRIMARYKEY e ON e.Z_ENT = c.ZENTITY
-                WHERE e.Z_NAME = 'Asset' AND e.Z_SUPER = 0 AND c.ZCHANGETYPE IN (0, 2)
-            ),
-            history AS (
-                SELECT c.*, {timestamp} AS history_time,
-                       COALESCE({context}, {inline_context}) AS history_context
-                FROM asset_changes c
-                {transaction_join}
-                {context_join}
-            ),
-            candidate_inserts AS (
-                SELECT ZENTITY, ZENTITYPK,
-                       MIN(CASE WHEN ZCHANGETYPE = 0 THEN Z_PK END) AS insert_id,
-                       MIN(CASE WHEN ZCHANGETYPE = 0 THEN history_time END) AS insert_time,
-                       MIN(CASE WHEN ZCHANGETYPE = 2 THEN Z_PK END) AS first_delete_id
-                FROM history
-                GROUP BY ZENTITY, ZENTITYPK
-                HAVING SUM(ZCHANGETYPE = 0) = 1
-            )
-            SELECT c.Z_PK, c.ZENTITYPK, c.ZTRANSACTIONID, c.history_time,
-                   c.history_context, i.insert_id, i.insert_time, {tombstones}
-            FROM history c
-            LEFT JOIN candidate_inserts i ON i.ZENTITY = c.ZENTITY AND i.ZENTITYPK = c.ZENTITYPK
-                AND i.first_delete_id = c.Z_PK AND i.insert_id < c.Z_PK
-                AND i.insert_time <= c.history_time
-            WHERE c.ZCHANGETYPE = 2
-            ORDER BY c.history_time DESC, c.Z_PK DESC
-        """)
-        return [_event(row) for row in rows]
+    from sql_recipe import sql_report_rows
+    return [_event(tuple(r.values())) for r in sql_report_rows(paths, globals())]
 
 
 def _event(row):

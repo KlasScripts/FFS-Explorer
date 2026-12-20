@@ -511,10 +511,11 @@
         "3": "Declares what Trashed Time means for the Timeline; Expires and Files Open From/To are marked as not events. Report output unchanged.",
         "5": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Usage Stats is loaded with the shared sibling_parser helper. Rows unchanged on the Android 15 image (9 rows; the other test images have none).",
         "6": "No change to this report's rows: its file changed for its deleted-records report (is_pending no longer makes a record Changed).",
-        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "8": "SQLite recipe: the MediaStore and Google Photos queries are declared in the script (OPTIONAL for columns a version may lack); a Google Photos database without local_media or action_queue is a run-log note. Report rows unchanged on the test images."
       },
-      "hash": "57d21fd5382e1923",
-      "version": 7
+      "hash": "ea02a9ceeae256fa",
+      "version": 8
     },
     "android:media_trash_deleted_files": {
       "changelog": {
@@ -882,20 +883,22 @@
     "ios:photos_deletion_history": {
       "changelog": {
         "6": "A deleted asset whose file is still in the case links to it through Photos Metadata (by ZUUID) (B-102).",
-        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "8": "SQLite recipe: the query is declared in the script with schema markers (optional transaction tables, OPTIONAL tombstone columns; a second query without ZTOMBSTONE6). Report rows unchanged on the test images and on iOS 27.2-style and older test schemas."
       },
-      "hash": "2755724fced86285",
-      "version": 7
+      "hash": "0d1bf0f3f3a4531c",
+      "version": 8
     },
     "ios:photos_metadata": {
       "changelog": {
         "10": "Shows each asset's Photos ZUUID (ZASSET.ZUUID) and marks Live Photos (ZKINDSUBTYPE 2); the File Browser shows a Live Photo's ZUUID on its same-named .MOV, labelled. Re-run Photos Metadata to fill them.",
         "11": "No change to this report's rows: its file changed for its deleted-records report (ZREVERSELOCATIONDATA no longer makes a record Changed).",
         "12": "Photos \u2014 Deleted & Changed Assets rows link to a file still in the case, by ZUUID (B-102).",
-        "13": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "13": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "14": "SQLite recipe: the queries are declared in the script with schema markers ({ZASSET|ZGENERICASSET}, the album join table {Z_[0-9]*ASSETS}, optional joins, OPTIONAL(column)) instead of being built from the schema in code; the run log lists columns this version lacks. Report rows unchanged on iOS 16.5, 17 and 18 and on older and mixed test schemas."
       },
-      "hash": "ef62c21e1c9a53bd",
-      "version": 13
+      "hash": "e150cac72d6dbfd8",
+      "version": 14
     },
     "ios:safari_bookmarks": {
       "changelog": {},

@@ -8,18 +8,18 @@ categories).
 The Photos.sqlite schema changes every iOS release (the asset table was
 ZGENERICASSET before iOS 14, the album join table is Z_26ASSETS /
 Z_27ASSETS / Z_28ASSETS / … depending on the version), so everything here
-is discovered at runtime from sqlite_master and PRAGMA table_info —
-nothing is hardcoded.  Missing tables or columns simply produce empty
-values.
+is written with the recipe's schema markers (sql_recipe): {ZASSET|
+ZGENERICASSET} takes the asset table this version has, {Z_[0-9]*ASSETS}
+the album join table, OPTIONAL(a.ZHIDDEN) a column a version may lack.
+Missing tables or columns simply produce empty values (the run log lists
+the columns shown empty).
 """
 
 import plistlib
-import sqlite3
 import struct
 import unicodedata
 import uuid
 
-from artifact_runner import open_db_readonly
 
 name           = "Photos Metadata"
 app_path       = "mobile/Media/PhotoData"
@@ -191,39 +191,6 @@ def _thumbnail_link(paths, media_root, directory, filename):
 
 # ── Schema discovery helpers ──────────────────────────────────────────────────
 
-def _tables(db) -> set:
-    return {r[0] for r in
-            db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-
-
-def _columns(db, table: str) -> set:
-    try:
-        return {r[1].upper() for r in
-                db.execute(f'PRAGMA table_info("{table}")')}
-    except sqlite3.Error:
-        return set()
-
-
-def _find_album_join(db, tables: set):
-    """Return (join_table, asset_col, album_col) or None.
-
-    The asset↔album junction table is named Z_##ASSETS with one column
-    containing 'ALBUMS' and one containing 'ASSETS' (numbers vary per iOS
-    version)."""
-    for t in sorted(tables):
-        if not (t.startswith('Z_') and t.upper().endswith('ASSETS')):
-            continue
-        cols = [r[1] for r in db.execute(f'PRAGMA table_info("{t}")')]
-        album_cols = [c for c in cols if 'ALBUMS' in c.upper()]
-        # Z_FOK_* are Core Data ordering keys, not the asset FK
-        asset_cols = [c for c in cols if 'ASSETS' in c.upper()
-                      and 'ALBUMS' not in c.upper()
-                      and not c.upper().startswith('Z_FOK')]
-        if len(album_cols) == 1 and len(asset_cols) == 1:
-            return t, asset_cols[0], album_cols[0]
-    return None
-
-
 # ── Reverse-geocode decoding ──────────────────────────────────────────────────
 
 def _decode_reverse_location(blob) -> str:
@@ -267,50 +234,61 @@ def _decode_reverse_location(blob) -> str:
         return ''
 
 
-# ── Sub-queries ───────────────────────────────────────────────────────────────
+# ── Queries ───────────────────────────────────────────────────────────────────
 
-def _load_albums(db, tables: set) -> dict:
+def _lookup(file_key, query):
+    """A query whose columns feed run() (sql_lookup); the report does
+    without it when this version lacks what it reads (sql_optional)."""
+    return {"sql_file": file_key, "sql_query": query, "sql_lookup": True, "sql_optional": True}
+
+
+# {asset_pk: 'Album1, Album2'}. The asset<->album junction table is named
+# Z_##ASSETS with one Z_##ALBUMS and one Z_##ASSETS column (numbers vary
+# per iOS version; Z_FOK_* are Core Data ordering keys, not the asset FK).
+# 3571-3573 are internal progress-sync/-ota-restore/-fs-import albums.
+_ALBUMS = _lookup("photos_db", """
+    SELECT j.{Z_[0-9]*ASSETS} AS asset, GROUP_CONCAT(g.ZTITLE, ', ') AS albums
+    FROM {Z_[0-9]*ASSETS} j JOIN ZGENERICALBUM g ON g.Z_PK = j.{Z_[0-9]*ALBUMS}
+    WHERE g.ZTITLE IS NOT NULL AND g.ZTITLE != ''
+      AND (OPTIONAL(g.ZKIND) IS NULL OR OPTIONAL(g.ZKIND) NOT IN (3571, 3572, 3573))
+    GROUP BY j.{Z_[0-9]*ASSETS}
+""")
+# Each detected face's asset and age type (0 / NULL = not evaluated).
+_FACES = _lookup("photos_db", """
+    SELECT f.{ZASSET|ZASSETFORFACE} AS asset, OPTIONAL(f.ZAGETYPE) AS age
+    FROM ZDETECTEDFACE f
+    WHERE f.{ZASSET|ZASSETFORFACE} IS NOT NULL
+""")
+_FACE_CROPS = _lookup("photos_db", """
+    SELECT Z_PK, ZASSET, ZRESOURCEDATA FROM ZFACECROP WHERE ZRESOURCEDATA IS NOT NULL
+""")
+# psi.sqlite: the on-device scene/object classifier's labels, by asset
+# UUID (stored as two little-endian 64-bit halves).
+_PSI_LABELS = _lookup("psi_db", f"""
+    SELECT a.uuid_0, a.uuid_1, g.content_string
+    FROM ga
+    JOIN groups g ON g.rowid = ga.groupid
+    JOIN assets a ON a.rowid = ga.assetid
+    WHERE g.category IN ({', '.join(str(c) for c in _PSI_LABEL_CATEGORIES)})
+      AND g.content_string IS NOT NULL
+""")
+
+
+def _load_albums(paths) -> dict:
     """{asset_pk: 'Album1, Album2'}"""
-    if 'ZGENERICALBUM' not in tables:
-        return {}
-    join = _find_album_join(db, tables)
-    if join is None:
-        return {}
-    jt, asset_col, album_col = join
-    # 3571-3573 are internal progress-sync/-ota-restore/-fs-import albums
-    kind_filter = (' AND (g.ZKIND IS NULL OR g.ZKIND NOT IN (3571, 3572, 3573))'
-                   if 'ZKIND' in _columns(db, 'ZGENERICALBUM') else '')
-    try:
-        rows = db.execute(
-            f'SELECT j."{asset_col}", GROUP_CONCAT(g.ZTITLE, \', \') '
-            f'FROM "{jt}" j JOIN ZGENERICALBUM g ON g.Z_PK = j."{album_col}" '
-            f"WHERE g.ZTITLE IS NOT NULL AND g.ZTITLE != ''{kind_filter} "
-            f'GROUP BY j."{asset_col}"').fetchall()
-        return {r[0]: r[1] for r in rows if r[1]}
-    except sqlite3.Error:
-        return {}
+    from sql_recipe import sql_report_rows
+    return {r["asset"]: r["albums"] for r in sql_report_rows(paths, _ALBUMS) if r["albums"]}
 
 
-def _load_face_ages(db, tables: set) -> dict:
+def _load_face_ages(paths) -> dict:
     """{asset_pk: 'Adult ×2, Child'}"""
-    if 'ZDETECTEDFACE' not in tables:
-        return {}
-    cols = _columns(db, 'ZDETECTEDFACE')
-    fk = next((c for c in ('ZASSET', 'ZASSETFORFACE') if c in cols), None)
-    if fk is None:
-        return {}
-    age_col = 'ZAGETYPE' if 'ZAGETYPE' in cols else 'NULL'
+    from sql_recipe import sql_report_rows
     counts: dict = {}
-    try:
-        for pk, age in db.execute(
-                f'SELECT "{fk}", {age_col} FROM ZDETECTEDFACE '
-                f'WHERE "{fk}" IS NOT NULL'):
-            # ZAGETYPE 0 / NULL = not evaluated — count the face, skip the label
-            label = _AGE_LABELS.get(age)
-            counts.setdefault(pk, {}).setdefault(label, 0)
-            counts[pk][label] += 1
-    except sqlite3.Error:
-        return {}
+    for r in sql_report_rows(paths, _FACES):
+        # ZAGETYPE 0 / NULL = not evaluated — count the face, skip the label
+        label = _AGE_LABELS.get(r["age"])
+        counts.setdefault(r["asset"], {}).setdefault(label, 0)
+        counts[r["asset"]][label] += 1
     out = {}
     for pk, by_label in counts.items():
         labelled = {l: n for l, n in by_label.items() if l}
@@ -321,199 +299,132 @@ def _load_face_ages(db, tables: set) -> dict:
     return out
 
 
-def _load_classifications(psi_path: str) -> dict:
+def _load_classifications(paths) -> dict:
     """Return {UPPERCASE_UUID: 'Beach, Dog, Person'} from the Photos search
-    index (psi.sqlite).  Labels come from the on-device scene/object
-    classifier.  Returns {} on any problem — never raises."""
-    try:
-        psi = open_db_readonly(psi_path)
-    except sqlite3.Error:
-        return {}
-    try:
-        tabs = {r[0] for r in
-                psi.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if not {'assets', 'ga', 'groups'} <= tabs:
-            return {}
-        placeholders = ','.join('?' * len(_PSI_LABEL_CATEGORIES))
-        rows = psi.execute(
-            f"SELECT a.uuid_0, a.uuid_1, g.content_string "
-            f"FROM ga "
-            f"JOIN groups g ON g.rowid = ga.groupid "
-            f"JOIN assets a ON a.rowid = ga.assetid "
-            f"WHERE g.category IN ({placeholders}) "
-            f"AND g.content_string IS NOT NULL",
-            _PSI_LABEL_CATEGORIES).fetchall()
-        by_uuid: dict = {}
-        for u0, u1, label in rows:
-            label = (label or '').rstrip('\x00').strip()
-            if not label:
-                continue
-            try:
-                key = str(uuid.UUID(bytes=struct.pack('<qq', u0, u1))).upper()
-            except (struct.error, ValueError):
-                continue
-            by_uuid.setdefault(key, set()).add(label)
-        return {k: ', '.join(sorted(v)) for k, v in by_uuid.items()}
-    except sqlite3.Error:
-        return {}
-    finally:
-        psi.close()
+    index (psi.sqlite); {} when it is not there or not readable."""
+    from sql_recipe import sql_report_rows
+    by_uuid: dict = {}
+    for r in sql_report_rows(paths, _PSI_LABELS):
+        label = (r["content_string"] or '').rstrip('\x00').strip()
+        if not label:
+            continue
+        try:
+            key = str(uuid.UUID(bytes=struct.pack('<qq', r["uuid_0"], r["uuid_1"]))).upper()
+        except (struct.error, ValueError):
+            continue
+        by_uuid.setdefault(key, set()).add(label)
+    return {k: ', '.join(sorted(v)) for k, v in by_uuid.items()}
 
 
 # ── Main entry point ──────────────────────────────────────────────────────────
 
+sql_file = "photos_db"
+# Dates are the raw Cocoa-seconds value, not a formatted string — see
+# timestamp_fields above. Both this report table and the file browser's
+# merged Taken/Added columns format it at display time, per the case's
+# UTC/handset/acquisition setting. _source_table: the asset table this
+# version has (the one {ZASSET|ZGENERICASSET} picks). The columns are
+# read by position in run(), which names the report's columns.
+sql_query = """
+    SELECT a.Z_PK AS _pk, OPTIONAL(a.ZUUID) AS _asset_uuid, OPTIONAL(a.ZDIRECTORY) AS _directory,
+           OPTIONAL(a.ZFILENAME) AS _filename, OPTIONAL(a.ZDATECREATED) AS _taken,
+           OPTIONAL(a.ZADDEDDATE) AS _added, OPTIONAL(a.ZLATITUDE) AS _lat,
+           OPTIONAL(a.ZLONGITUDE) AS _lon, OPTIONAL(a.ZHIDDEN) AS _hidden,
+           OPTIONAL(a.ZTRASHEDSTATE) AS _trashed, OPTIONAL(a.ZFAVORITE) AS _favorite,
+           OPTIONAL(a.ZKINDSUBTYPE) AS _kind_subtype,
+           OPTIONAL(aa.ZORIGINALFILENAME) AS _orig_name,
+           OPTIONAL(aa.ZIMPORTEDBYDISPLAYNAME) AS _imported_by,
+           OPTIONAL(aa.ZIMPORTEDBY) AS _importedby,
+           OPTIONAL(aa.ZIMPORTEDBYBUNDLEIDENTIFIER) AS _imp_bundle,
+           OPTIONAL(aa.ZREVERSELOCATIONDATA) AS _revloc, OPTIONAL(ma.ZFACECOUNT) AS _face_count,
+           OPTIONAL(ext.ZCAMERAMAKE) AS _cam_make, OPTIONAL(ext.ZCAMERAMODEL) AS _cam_model,
+           OPTIONAL(aa.Z_PK) AS _aa_pk, OPTIONAL(ma.Z_PK) AS _ma_pk, OPTIONAL(ext.Z_PK) AS _ext_pk,
+           (SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('ZASSET', 'ZGENERICASSET')
+            ORDER BY name = 'ZASSET' DESC LIMIT 1) AS _source_table
+    FROM {ZASSET|ZGENERICASSET} a
+    LEFT JOIN {ZADDITIONALASSETATTRIBUTES?} aa ON aa.ZASSET = a.Z_PK
+    LEFT JOIN {ZMEDIAANALYSISASSETATTRIBUTES?} ma ON ma.{ZASSET|ZASSETFORANALYSIS} = a.Z_PK
+    LEFT JOIN {ZEXTENDEDATTRIBUTES?} ext ON ext.ZASSET = a.Z_PK
+"""
+
+
 def run(paths):
+    from artifact_runner import embedded_media_path
+    from sql_recipe import sql_report_rows
+
     # 'mobile/Media' in this archive's own layout ('private/var/...' on GrayKey iOS).
     media_root = paths.get('_ui_path_for', lambda p: p)('mobile/Media')
-    db = open_db_readonly(paths["photos_db"])
-    try:
-        tables = _tables(db)
-        asset_t = next((t for t in ('ZASSET', 'ZGENERICASSET')
-                        if t in tables), None)
-        if asset_t is None:
-            return []
-        a_cols  = _columns(db, asset_t)
-        aa_cols = (_columns(db, 'ZADDITIONALASSETATTRIBUTES')
-                   if 'ZADDITIONALASSETATTRIBUTES' in tables else set())
-        ma_cols = (_columns(db, 'ZMEDIAANALYSISASSETATTRIBUTES')
-                   if 'ZMEDIAANALYSISASSETATTRIBUTES' in tables else set())
-        ext_cols = (_columns(db, 'ZEXTENDEDATTRIBUTES')
-                    if 'ZEXTENDEDATTRIBUTES' in tables else set())
+    rows = sql_report_rows(paths, globals())
+    albums    = _load_albums(paths)
+    face_ages = _load_face_ages(paths)
+    face_crops: dict = {}
+    for r in sql_report_rows(paths, _FACE_CROPS):
+        link = embedded_media_path(paths, 'photos_db', 'ZFACECROP',
+                                   'ZRESOURCEDATA', r["Z_PK"], r["ZRESOURCEDATA"])
+        if link:
+            face_crops.setdefault(r["ZASSET"], []).append(link)
+    labels    = _load_classifications(paths) if paths.get('psi_db') else {}
 
-        def sel(alias: str, col: str, available: set) -> str:
-            return f'{alias}."{col}"' if col in available else 'NULL'
-
-        def date_expr(col):
-            # Raw Cocoa-seconds value, not a formatted string — see
-            # timestamp_fields above. Both this report table and the file
-            # browser's merged Taken/Added columns format it at display
-            # time, per the case's UTC/handset/acquisition setting.
-            return f'a."{col}"' if col in a_cols else 'NULL'
-
-        taken_expr = date_expr('ZDATECREATED')
-        added_expr = date_expr('ZADDEDDATE')
-
-        joins = ''
-        if aa_cols and 'ZASSET' in aa_cols:
-            joins += (' LEFT JOIN ZADDITIONALASSETATTRIBUTES aa '
-                      'ON aa.ZASSET = a.Z_PK')
+    out = []
+    for r in rows:
+        (pk, asset_uuid, directory, filename, taken, added, lat, lon,
+         hidden, trashed, favorite, kind_subtype, orig_name, imported_by,
+         importedby, imp_bundle, revloc, face_count,
+         cam_make, cam_model, aa_pk, ma_pk, ext_pk, asset_t) = r.values()
+        if not directory or not filename:
+            continue
+        gps = ''
+        if (isinstance(lat, float) and isinstance(lon, float)
+                and lat > -180.0 + 1e-9 and lon > -180.0 + 1e-9
+                and (lat or lon)):
+            gps = f"{lat:.6f}, {lon:.6f}"
+        faces = face_ages.get(pk, '')
+        n_faces = face_count if isinstance(face_count, int) else None
+        if not n_faces and faces:
+            n_faces = sum(
+                int(p.rsplit('×', 1)[1]) if '×' in p else 1
+                for p in faces.split(', '))
+        mk = (cam_make or '').strip()
+        md = (cam_model or '').strip()
+        if mk and md and not md.lower().startswith(mk.lower()):
+            camera = f"{mk} {md}"
         else:
-            aa_cols = set()
-        ma_fk = next((c for c in ('ZASSET', 'ZASSETFORANALYSIS')
-                      if c in ma_cols), None)
-        if ma_fk:
-            joins += (f' LEFT JOIN ZMEDIAANALYSISASSETATTRIBUTES ma '
-                      f'ON ma."{ma_fk}" = a.Z_PK')
-        else:
-            ma_cols = set()
-        if ext_cols and 'ZASSET' in ext_cols:
-            joins += (' LEFT JOIN ZEXTENDEDATTRIBUTES ext '
-                      'ON ext.ZASSET = a.Z_PK')
-        else:
-            ext_cols = set()
-
-        query = f"""
-            SELECT a.Z_PK,
-                   {sel('a', 'ZUUID', a_cols)},
-                   {sel('a', 'ZDIRECTORY', a_cols)},
-                   {sel('a', 'ZFILENAME', a_cols)},
-                   {taken_expr},
-                   {added_expr},
-                   {sel('a', 'ZLATITUDE', a_cols)},
-                   {sel('a', 'ZLONGITUDE', a_cols)},
-                   {sel('a', 'ZHIDDEN', a_cols)},
-                   {sel('a', 'ZTRASHEDSTATE', a_cols)},
-                   {sel('a', 'ZFAVORITE', a_cols)},
-                   {sel('a', 'ZKINDSUBTYPE', a_cols)},
-                   {sel('aa', 'ZORIGINALFILENAME', aa_cols)},
-                   {sel('aa', 'ZIMPORTEDBYDISPLAYNAME', aa_cols)},
-                   {sel('aa', 'ZIMPORTEDBY', aa_cols)},
-                   {sel('aa', 'ZIMPORTEDBYBUNDLEIDENTIFIER', aa_cols)},
-                   {sel('aa', 'ZREVERSELOCATIONDATA', aa_cols)},
-                   {sel('ma', 'ZFACECOUNT', ma_cols)},
-                   {sel('ext', 'ZCAMERAMAKE', ext_cols)},
-                   {sel('ext', 'ZCAMERAMODEL', ext_cols)},
-                   {sel('aa', 'Z_PK', aa_cols)},
-                   {sel('ma', 'Z_PK', ma_cols)},
-                   {sel('ext', 'Z_PK', ext_cols)}
-            FROM "{asset_t}" a{joins}
-        """
-        albums    = _load_albums(db, tables)
-        face_ages = _load_face_ages(db, tables)
-        face_crops: dict = {}
-        if 'ZFACECROP' in tables and {'ZASSET', 'ZRESOURCEDATA'} <= _columns(db, 'ZFACECROP'):
-            from artifact_runner import embedded_media_path
-            for crop_pk, crop_asset, data in db.execute(
-                    'SELECT Z_PK, ZASSET, ZRESOURCEDATA FROM ZFACECROP '
-                    'WHERE ZRESOURCEDATA IS NOT NULL'):
-                link = embedded_media_path(paths, 'photos_db', 'ZFACECROP',
-                                           'ZRESOURCEDATA', crop_pk, data)
-                if link:
-                    face_crops.setdefault(crop_asset, []).append(link)
-        labels    = (_load_classifications(paths['psi_db'])
-                     if paths.get('psi_db') else {})
-
-        out = []
-        for (pk, asset_uuid, directory, filename, taken, added, lat, lon,
-                hidden, trashed, favorite, kind_subtype, orig_name, imported_by,
-                importedby, imp_bundle, revloc, face_count,
-                cam_make, cam_model, aa_pk, ma_pk, ext_pk) in db.execute(query):
-            if not directory or not filename:
-                continue
-            gps = ''
-            if (isinstance(lat, float) and isinstance(lon, float)
-                    and lat > -180.0 + 1e-9 and lon > -180.0 + 1e-9
-                    and (lat or lon)):
-                gps = f"{lat:.6f}, {lon:.6f}"
-            faces = face_ages.get(pk, '')
-            n_faces = face_count if isinstance(face_count, int) else None
-            if not n_faces and faces:
-                n_faces = sum(
-                    int(p.rsplit('×', 1)[1]) if '×' in p else 1
-                    for p in faces.split(', '))
-            mk = (cam_make or '').strip()
-            md = (cam_model or '').strip()
-            if mk and md and not md.lower().startswith(mk.lower()):
-                camera = f"{mk} {md}"
-            else:
-                camera = md or mk
-            out.append({
-                "asset_path":       f"{directory}/{filename}",
-                "attachment_path":  f"{media_root}/{directory}/{filename}",
-                # Already selected above for the psi.sqlite label lookup.
-                # Shown as stored; scene labels still match it case-insensitively.
-                "ZUUID":         asset_uuid or '',
-                # ZKINDSUBTYPE 2: a Live Photo. Its short video is a
-                # same-named .MOV beside the photo with no ZASSET row of its
-                # own (IOS17: IMG_0001.HEIC / IMG_0001.MOV); the File
-                # Browser shows this row's ZUUID on that .MOV, labelled.
-                "Live Photo":    'Live Photo' if kind_subtype == 2 else '',
-                "Original Name": orig_name or '',
-                "Album":         albums.get(pk, ''),
-                "Origin":        _origin(importedby, imported_by, imp_bundle),
-                "Camera":        camera,
-                "Taken":         taken or '',
-                "Added":         added or '',
-                "Place":         (_decode_reverse_location(revloc)
-                                  if revloc else ''),
-                "GPS":           gps,
-                "Labels":        labels.get((asset_uuid or '').upper(), ''),
-                "Faces":         str(n_faces) if n_faces else '',
-                "Face Ages":     faces,
-                "Favorite":      'Favorite' if favorite == 1 else '',
-                "Hidden":        'Hidden' if hidden == 1 else '',
-                "Trashed":       'Recently Deleted' if trashed == 1 else '',
-                "raw_asset_id":  pk,
-                "source_table":  asset_t,
-                "raw_additional_attrs_id": aa_pk,
-                "raw_media_analysis_id":   ma_pk,
-                "raw_extended_attrs_id":   ext_pk,
-                "thumbnail_link":  _thumbnail_link(paths, media_root, directory, filename),
-                "face_crop_links": "\n".join(face_crops.get(pk, ())),
-            })
-        return out
-    finally:
-        db.close()
+            camera = md or mk
+        out.append({
+            "asset_path":       f"{directory}/{filename}",
+            "attachment_path":  f"{media_root}/{directory}/{filename}",
+            # Already selected above for the psi.sqlite label lookup.
+            # Shown as stored; scene labels still match it case-insensitively.
+            "ZUUID":         asset_uuid or '',
+            # ZKINDSUBTYPE 2: a Live Photo. Its short video is a
+            # same-named .MOV beside the photo with no ZASSET row of its
+            # own (IOS17: IMG_0001.HEIC / IMG_0001.MOV); the File
+            # Browser shows this row's ZUUID on that .MOV, labelled.
+            "Live Photo":    'Live Photo' if kind_subtype == 2 else '',
+            "Original Name": orig_name or '',
+            "Album":         albums.get(pk, ''),
+            "Origin":        _origin(importedby, imported_by, imp_bundle),
+            "Camera":        camera,
+            "Taken":         taken or '',
+            "Added":         added or '',
+            "Place":         (_decode_reverse_location(revloc)
+                              if revloc else ''),
+            "GPS":           gps,
+            "Labels":        labels.get((asset_uuid or '').upper(), ''),
+            "Faces":         str(n_faces) if n_faces else '',
+            "Face Ages":     faces,
+            "Favorite":      'Favorite' if favorite == 1 else '',
+            "Hidden":        'Hidden' if hidden == 1 else '',
+            "Trashed":       'Recently Deleted' if trashed == 1 else '',
+            "raw_asset_id":  pk,
+            "source_table":  asset_t,
+            "raw_additional_attrs_id": aa_pk,
+            "raw_media_analysis_id":   ma_pk,
+            "raw_extended_attrs_id":   ext_pk,
+            "thumbnail_link":  _thumbnail_link(paths, media_root, directory, filename),
+            "face_crop_links": "\n".join(face_crops.get(pk, ())),
+        })
+    return out
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:

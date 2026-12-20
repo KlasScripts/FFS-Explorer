@@ -41,6 +41,7 @@ it is dropped from the rows of a report with no run() of its own.
 Qt-free.
 """
 import contextlib
+import re
 import contextvars
 import sqlite3
 
@@ -105,6 +106,176 @@ def _connection(paths, decl):
     return conn, True
 
 
+# ── Schema markers (owner, 2026-12-20) ──────────────────────────────────────
+# For an app whose schema changes every version (Photos.sqlite), a query
+# names its alternatives and the recipe picks what this database has:
+#   FROM {ZASSET|ZGENERICASSET} a   the first table that exists; a name may
+#                                   be a pattern ({Z_[0-9]*ASSETS}): the first
+#                                   such table, by name, whose column
+#                                   markers below all resolve
+#   JOIN {ZEXTENDEDATTRIBUTES?} e   optional: the join is left out when the
+#                                   table, or a column its ON clause names,
+#                                   is not there (its columns are then NULL)
+#   a.{ZASSET|ZASSETFORFACE}        the first column that exists (a pattern
+#                                   must match exactly one column)
+#   OPTIONAL(a.ZHIDDEN)             the column, or NULL when it is not there
+# Each alias names one table in the whole query (CTEs included). Names are
+# compared without case. A required table with no match is "no such
+# table"; the run log lists the columns shown empty.
+
+_JOIN_STOP = re.compile(r'(?i)\b(?:left|inner|cross|natural|join|where|group|order|limit|union)\b')
+_TABLE_REF = re.compile(r'(?i)\b(from|join)\s+(\{[^{}]+\}|"?[A-Za-z_]\w*"?)(?:\s+(?:as\s+)?(?!on\b|left\b|join\b|inner\b|where\b|group\b|order\b)([A-Za-z_]\w*))?')
+_COL_MARK = re.compile(r'\b([A-Za-z_]\w*)\.\{([^{}]+)\}')
+_OPTIONAL = re.compile(r'(?i)\bOPTIONAL\(\s*([A-Za-z_]\w*)\.(\{[^{}]+\}|"?[A-Za-z_]\w*"?)\s*\)')
+_PLAIN_COL = re.compile(r'\b([A-Za-z_]\w*)\.("?[A-Za-z_]\w*"?)')
+
+
+def _has_markers(query: str) -> bool:
+    return '{' in query or 'OPTIONAL(' in query.upper()
+
+
+def _join_extent(query: str, start: int) -> int:
+    """End of the join clause starting at *start* (before the next join,
+    WHERE..., or the bracket that closes it)."""
+    depth, i = 0, start
+    first = True
+    while i < len(query):
+        ch = query[i]
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            if depth == 0:
+                return i
+            depth -= 1
+        elif depth == 0 and not first:
+            m = _JOIN_STOP.match(query, i)
+            if m and (i == 0 or not (query[i - 1].isalnum() or query[i - 1] == '_')):
+                return i
+        first = False
+        i += 1
+    return i
+
+
+def resolve_markers(conn, query: str):
+    """(*query* with its schema markers resolved against *conn*, [columns
+    shown empty])."""
+    import fnmatch
+    if not _has_markers(query):
+        return query, []
+    tables = sorted(r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')"))
+    by_lower = {t.lower(): t for t in tables}
+    cache = {}
+
+    def columns(table):
+        if table not in cache:
+            try:
+                cache[table] = [r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')]
+            except sqlite3.Error:
+                cache[table] = []
+        return cache[table]
+
+    def pick_column(table, spec):
+        """The column of *table* for a column spec (alternatives, patterns), or None."""
+        cols = columns(table)
+        for alt in spec.split('|'):
+            alt = alt.strip().strip('"')
+            if any(c in alt for c in '*?['):
+                hits = [c for c in cols if fnmatch.fnmatchcase(c.upper(), alt.upper())]
+                if len(hits) == 1:
+                    return hits[0]
+            else:
+                hit = next((c for c in cols if c.lower() == alt.lower()), None)
+                if hit:
+                    return hit
+        return None
+
+    refs = []                                   # (match, keyword, spec, alias)
+    for m in _TABLE_REF.finditer(query):
+        refs.append((m, m.group(1).lower(), m.group(2), m.group(3) or m.group(2).strip('{}"')))
+    alias_table = {}                            # alias -> actual table (None: left out)
+    optional_joins = []
+    for m, kw, spec, alias in refs:
+        if not spec.startswith('{'):
+            alias_table[alias] = by_lower.get(spec.strip('"').lower(), spec.strip('"'))
+            continue
+        body = spec[1:-1]
+        optional = body.endswith('?')
+        alts = [a.strip() for a in body.rstrip('?').split('|')]
+        marks = [cm.group(2) for cm in _COL_MARK.finditer(query) if cm.group(1) == alias]
+        chosen = None
+        for alt in alts:
+            names = ([t for t in tables if fnmatch.fnmatchcase(t.upper(), alt.upper())]
+                     if any(c in alt for c in '*?[') else
+                     [by_lower[alt.lower()]] if alt.lower() in by_lower else [])
+            chosen = next((t for t in names if all(pick_column(t, mk) for mk in marks)), None)
+            if chosen:
+                break
+        if chosen is None and not optional:
+            raise sqlite3.OperationalError(f"no such table: {'|'.join(alts)}")
+        alias_table[alias] = chosen
+        if optional:
+            optional_joins.append((m, alias))
+
+    # An optional join whose ON clause names a missing table or column is left out.
+    drop = []
+    for m, alias in optional_joins:
+        start = m.start()
+        lead = re.search(r'(?i)\b(left|inner|cross)\s+(outer\s+)?$', query[:start])
+        start = lead.start() if lead else start
+        end = _join_extent(query, m.end())
+        clause = query[m.end():end]
+        ok = alias_table.get(alias) is not None
+        if ok:
+            for cm in _COL_MARK.finditer(clause):
+                t = alias_table.get(cm.group(1))
+                if t is None or (cm.group(1) in alias_table and not pick_column(t, cm.group(2))):
+                    ok = False
+            for pm in _PLAIN_COL.finditer(clause):
+                a, col = pm.group(1), pm.group(2).strip('"')
+                if a not in alias_table:
+                    continue
+                t = alias_table[a]
+                if t is None or (t in tables and not pick_column(t, col)):    # a WITH table is not checked
+                    ok = False
+        if not ok:
+            alias_table[alias] = None
+            drop.append((start, end))
+    for start, end in sorted(drop, reverse=True):
+        query = query[:start] + ' ' + query[end:]
+
+    empty = []
+
+    def optional_col(m):
+        alias, spec = m.group(1), m.group(2).strip('{}"')
+        t = alias_table.get(alias, '')
+        if t and t not in tables:               # a WITH table: as written
+            return f'{alias}."{spec}"'
+        col = pick_column(t, spec) if t else None
+        if col is None:
+            if alias in alias_table:
+                empty.append(f"{alias}.{spec}")
+                return 'NULL'
+            return f'{alias}."{spec}"'
+        return f'{alias}."{col}"'
+    query = _OPTIONAL.sub(optional_col, query)
+
+    def column_mark(m):
+        alias, spec = m.group(1), m.group(2)
+        t = alias_table.get(alias)
+        col = pick_column(t, spec) if t else None
+        return f'{alias}."{col or spec.split("|")[0].strip()}"'
+    query = _COL_MARK.sub(column_mark, query)
+
+    def table_mark(m):
+        kw, spec, alias = m.group(1), m.group(2), m.group(3)
+        if not spec.startswith('{'):
+            return m.group(0)
+        name = alias_table.get(alias or spec.strip('{}'))
+        return f'{kw} "{name}"' + (f' {alias}' if alias else '')
+    query = _TABLE_REF.sub(table_mark, query)
+    return query, empty
+
+
 def sql_report_rows(paths, decl) -> list:
     """The rows of a report declaring the SQLite recipe (*decl*: the report
     module, or its globals(), or a module dict of the same declarations)."""
@@ -120,6 +291,9 @@ def sql_report_rows(paths, decl) -> list:
         failed = []
         for i, query in enumerate(queries, 1):
             try:
+                query, empty = resolve_markers(conn, query)
+                if empty:
+                    log_note(f"{key}: not in this version, shown empty: {', '.join(dict.fromkeys(empty))}")
                 cur = conn.execute(query)
             except sqlite3.OperationalError as error:   # a column or table this version lacks
                 last = error
@@ -296,6 +470,9 @@ def select_columns(query: str) -> dict:
     for item in _split_top(select):
         am = re.match(r'(?is)^(.*?)\s+as\s+([A-Za-z_]\w*)$', item)
         expr, name = (am.group(1).strip(), am.group(2)) if am else (item, None)
+        om = re.match(r'(?is)^optional\(\s*(.*?)\s*\)$', expr)     # a schema marker: still that column
+        if om:
+            expr = om.group(1)
         cm = re.match(r"(?i)^(?:coalesce\(\s*)?(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*(?:,\s*(?:'[^']*'|-?\d+(?:\.\d+)?)\s*\))?$", expr)
         if not cm or cm.group(2).lower() in ('null',):
             continue

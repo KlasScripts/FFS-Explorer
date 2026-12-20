@@ -368,10 +368,26 @@ def _photos_dbs(names: list[str]) -> list[str]:
     return [min(found, key=_prefer_data_data) for _, found in sorted(by_name.items())]
 
 
+# Google Photos' own databases (each copied out as "photos"): local_media
+# (a version without media_store_id / dedup_key is not used; the other
+# columns may be missing) and the trash actions it queued.
+_LOCAL_MEDIA = {"sql_file": "photos", "sql_lookup": True, "sql_optional": True, "sql_query": """
+    SELECT lm.media_store_id, lm.dedup_key, OPTIONAL(lm.trash_timestamp) AS trash_timestamp,
+           OPTIONAL(lm.purge_timestamp) AS purge_timestamp, OPTIONAL(lm.filepath) AS filepath,
+           OPTIONAL(lm.filename) AS filename
+    FROM local_media lm WHERE lm.media_store_id IS NOT NULL
+"""}
+_TRASH_ACTIONS = {"sql_file": "photos", "sql_lookup": True, "sql_optional": True, "sql_query": """
+    SELECT rowid, entity_type, entity_blob, creation_timestamp FROM action_queue
+    WHERE entity_type LIKE '%trash%'
+"""}
+
+
 def _photos(paths: dict) -> tuple[dict, dict, list]:
     """(local_media by media store id, trash actions by dedup key,
     trashed local_media rows) from every Photos database."""
-    from artifact_runner import log_note, open_db_readonly
+    from artifact_runner import log_note
+    from sql_recipe import sql_report_rows
     by_store_id: dict[int, dict] = {}
     actions: dict[str, list[dict]] = {}
     trashed: dict[int, dict] = {}
@@ -381,44 +397,33 @@ def _photos(paths: dict) -> tuple[dict, dict, list]:
         db_path = _copy_out(paths, entry, "photos", ("", "-wal", "-shm"))
         if not db_path:
             continue
+        db_paths = {"photos": db_path}
         try:
-            conn = open_db_readonly(db_path)
+            local_media = sql_report_rows(db_paths, _LOCAL_MEDIA)
+            queued = sql_report_rows(db_paths, _TRASH_ACTIONS)
         except Exception as exc:
             log_note(f"{entry}: not opened ({exc}); its Photos rows are not used")
             continue
-        try:
-            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if "local_media" in tables:
-                cols = {r[1] for r in conn.execute("PRAGMA table_info(local_media)")}
-                want = ["media_store_id", "dedup_key", "trash_timestamp", "purge_timestamp", "filepath", "filename"]
-                if {"media_store_id", "dedup_key"} <= cols:
-                    sel = ", ".join(c if c in cols else f"NULL AS {c}" for c in want)
-                    for r in conn.execute(f"SELECT {sel} FROM local_media WHERE media_store_id IS NOT NULL"):
-                        row = dict(r)
-                        by_store_id.setdefault(row["media_store_id"], row)
-                        if row["trash_timestamp"]:
-                            found = trashed.setdefault(row["media_store_id"], dict(row, dbs=[]))
-                            found["dbs"].append(db_name)
-            if "action_queue" in tables:
-                for r in conn.execute(
-                        "SELECT rowid, entity_type, entity_blob, creation_timestamp FROM action_queue "
-                        "WHERE entity_type LIKE '%trash%'"):
-                    try:
-                        keys = [v.decode("ascii") for f, v in _protobuf_fields(r["entity_blob"] or b"")
-                                if f == 2 and isinstance(v, bytes)]
-                    except (ValueError, UnicodeDecodeError) as exc:
-                        log_note(f"{db_name} action_queue row {r['rowid']}: not decoded ({exc})")
-                        continue
-                    ident = (r["creation_timestamp"], r["entity_type"], tuple(keys))
-                    if ident in seen_actions:
-                        continue
-                    seen_actions.add(ident)
-                    action = {"time": r["creation_timestamp"], "type": r["entity_type"],
-                              "count": len(keys), "keys": keys, "db": db_name}
-                    for k in keys:
-                        actions.setdefault(k, []).append(action)
-        finally:
-            conn.close()
+        for row in local_media:
+            by_store_id.setdefault(row["media_store_id"], row)
+            if row["trash_timestamp"]:
+                found = trashed.setdefault(row["media_store_id"], dict(row, dbs=[]))
+                found["dbs"].append(db_name)
+        for r in queued:
+            try:
+                keys = [v.decode("ascii") for f, v in _protobuf_fields(r["entity_blob"] or b"")
+                        if f == 2 and isinstance(v, bytes)]
+            except (ValueError, UnicodeDecodeError) as exc:
+                log_note(f"{db_name} action_queue row {r['rowid']}: not decoded ({exc})")
+                continue
+            ident = (r["creation_timestamp"], r["entity_type"], tuple(keys))
+            if ident in seen_actions:
+                continue
+            seen_actions.add(ident)
+            action = {"time": r["creation_timestamp"], "type": r["entity_type"],
+                      "count": len(keys), "keys": keys, "db": db_name}
+            for k in keys:
+                actions.setdefault(k, []).append(action)
     return by_store_id, actions, list(trashed.values())
 
 
@@ -692,21 +697,25 @@ def _decide_trashed_by(row: dict, screen, start: int, end: int) -> None:
         + (row["app_on_screen"] or "not read"))
 
 
-def run(paths):
-    from artifact_runner import (archive_has, device_path_to_ui_path, log_note,
-                                 open_db_readonly)
+# MediaStore's files rows in the trash (a column an older MediaStore lacks
+# is empty), and every row id it holds.
+_TRASHED = {"sql_file": "external_db", "sql_lookup": True, "sql_query": """
+    SELECT OPTIONAL(f._id) AS _id, OPTIONAL(f._data) AS _data, OPTIONAL(f._display_name) AS _display_name,
+           OPTIONAL(f.is_trashed) AS is_trashed, OPTIONAL(f.is_pending) AS is_pending,
+           OPTIONAL(f.date_expires) AS date_expires, OPTIONAL(f.owner_package_name) AS owner_package_name,
+           OPTIONAL(f.mime_type) AS mime_type, OPTIONAL(f._size) AS _size,
+           OPTIONAL(f.date_added) AS date_added, OPTIONAL(f.date_modified) AS date_modified
+    FROM files f WHERE f.is_trashed = 1 ORDER BY f._id
+"""}
+_ALL_IDS = {"sql_file": "external_db", "sql_lookup": True, "sql_query": "SELECT _id FROM files"}
 
-    conn = open_db_readonly(paths["external_db"])
-    try:
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(files)")}
-        want = ["_id", "_data", "_display_name", "is_trashed", "is_pending", "date_expires",
-                "owner_package_name", "mime_type", "_size", "date_added", "date_modified"]
-        sel = ", ".join(c if c in cols else f"NULL AS {c}" for c in want)
-        store_rows = [dict(r) for r in conn.execute(
-            f"SELECT {sel} FROM files WHERE is_trashed = 1 ORDER BY _id")]
-        all_ids = {r[0] for r in conn.execute("SELECT _id FROM files")}
-    finally:
-        conn.close()
+
+def run(paths):
+    from artifact_runner import archive_has, device_path_to_ui_path, log_note
+    from sql_recipe import sql_report_rows
+
+    store_rows = sql_report_rows(paths, _TRASHED)
+    all_ids = {r["_id"] for r in sql_report_rows(paths, _ALL_IDS)}
 
     records = _recovery_records(paths)
     history = _trash_history(records) if records else {}

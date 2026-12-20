@@ -157,3 +157,48 @@ def test_session_opens_each_database_once_and_optional_lookups(tmp_path, monkeyp
     assert len(opened) == 1
     with pytest.raises(sqlite3.OperationalError):
         sql_recipe.sql_report_rows(paths, {**gone, 'sql_optional': False})
+
+
+def _schema_db(tmp_path, sql):
+    p = tmp_path / 's.db'
+    c = sqlite3.connect(p)
+    c.executescript(sql)
+    c.commit()
+    return c
+
+
+def test_markers_pick_tables_and_columns_this_version_has(tmp_path):
+    c = _schema_db(tmp_path, """
+        CREATE TABLE ZGENERICASSET (Z_PK INTEGER PRIMARY KEY, ZUUID TEXT);
+        CREATE TABLE ZEXTRA (Z_PK INTEGER, ZASSETFORFACE INT, ZAGE INT);
+        CREATE TABLE Z_26ASSETS (Z_26ALBUMS INT, Z_3ASSETS INT, Z_FOK_3ASSETS INT);
+        CREATE TABLE Z_27ASSETS (Z_27KEYWORDS INT, Z_3ASSETS INT);
+    """)
+    q, empty = sql_recipe.resolve_markers(c, """
+        SELECT a.Z_PK, OPTIONAL(a.ZUUID) AS u, OPTIONAL(a.ZHIDDEN) AS h, x.{ZASSET|ZASSETFORFACE} AS f,
+               j.{Z_[0-9]*ALBUMS} AS album, OPTIONAL(m.ZWHATEVER) AS gone
+        FROM {ZASSET|ZGENERICASSET} a
+        LEFT JOIN {ZEXTRA?} x ON x.{ZASSET|ZASSETFORFACE} = a.Z_PK
+        LEFT JOIN {ZMISSING?} m ON m.ZASSET = a.Z_PK
+        LEFT JOIN {Z_[0-9]*ASSETS} j ON j.{Z_[0-9]*ASSETS} = a.Z_PK""")
+    assert 'ZMISSING' not in q and '"ZGENERICASSET" a' in q and '"Z_26ASSETS" j' in q
+    assert 'x."ZASSETFORFACE"' in q and 'j."Z_3ASSETS"' in q and 'j."Z_26ALBUMS"' in q
+    assert empty == ['a.ZHIDDEN', 'm.ZWHATEVER']
+    c.execute(q)                                         # runs as SQL
+
+
+def test_marker_optional_join_left_out_when_its_on_column_is_missing(tmp_path):
+    c = _schema_db(tmp_path, """
+        CREATE TABLE A (Z_PK INTEGER PRIMARY KEY, ZT INT);
+        CREATE TABLE T (Z_PK INTEGER PRIMARY KEY, ZTIME REAL);
+        CREATE TABLE S (Z_PK INTEGER PRIMARY KEY, ZNAME TEXT);
+    """)
+    q, empty = sql_recipe.resolve_markers(c, """
+        SELECT OPTIONAL(t.ZTIME) AS time, OPTIONAL(s.ZNAME) AS name
+        FROM A a LEFT JOIN {T?} t ON t.Z_PK = a.ZT LEFT JOIN {S?} s ON s.Z_PK = t.ZCONTEXT
+        WHERE a.Z_PK > 0""")
+    assert '"T" t' in q and '"S"' not in q and 'ZCONTEXT' not in q
+    assert empty == ['s.ZNAME'] and 'WHERE a.Z_PK > 0' in q
+    c.execute(q)
+    with pytest.raises(sqlite3.OperationalError, match='no such table'):
+        sql_recipe.resolve_markers(c, "SELECT 1 FROM {ZASSET|ZGENERICASSET} a")

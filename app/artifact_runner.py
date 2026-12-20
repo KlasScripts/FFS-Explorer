@@ -673,21 +673,25 @@ def archive_has(paths: dict, ui_path: str) -> bool:
     return physical in names or physical.lstrip('/') in names
 
 
-def archive_files(paths: dict, pattern: str) -> list[tuple[str, str]]:
+def archive_files(paths: dict, pattern: str, folders: bool = False) -> list[tuple[str, str]]:
     """[(ui_path, archive name)] of every file in the archive whose path
     matches the regex *pattern* (re.search), in archive order: for a report
     that reads many files across the device (a device_wide report); read
     one with paths['_read_zip_bytes'](archive name). The path is the
-    adapter's for this archive's layout, the same as the File Browser's."""
+    adapter's for this archive's layout, the same as the File Browser's.
+    folders=True also gives the archive's folder entries (path without its
+    trailing '/'): a folder the archive lists with no file in it."""
     import re
     rx = re.compile(pattern)
     adapter = paths.get('_adapter')
     out = []
     for name in paths.get('_zip_names') or ():
-        if str(name).endswith('/'):
+        is_folder = str(name).endswith('/')
+        if is_folder and not folders:
             continue
-        ui = (adapter.ui_path_from_physical(name) if adapter is not None else None) \
-            or str(name).replace('\\', '/').lstrip('/')
+        entry = str(name).rstrip('/') if is_folder else name
+        ui = (adapter.ui_path_from_physical(entry) if adapter is not None else None) \
+            or str(entry).replace('\\', '/').lstrip('/')
         if rx.search(ui):
             out.append((ui, name))
     return out

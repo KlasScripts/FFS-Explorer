@@ -55,23 +55,19 @@ def _parse_origin_dir(dirname: str):
 
 
 def run(paths):
-    zip_names = paths.get("_zip_names") or []
+    import re
+
+    from artifact_runner import archive_files
+
     app_base = paths.get("_app_base_ui_path", "")
-    adapter = paths.get("_adapter")
-    if not zip_names or not app_base or adapter is None:
+    if not app_base:
         return []
-
+    # The IndexedDB folder's sub-folders (one per origin and storage kind),
+    # from the files and folders under them (an empty origin folder too).
     indexeddb_ui_prefix = f"{app_base}/app_chrome/Default/IndexedDB/"
-    indexeddb_physical_prefix = adapter.resolve(indexeddb_ui_prefix.rstrip("/")) + "/"
-
-    dirnames: set[str] = set()
-    for n in zip_names:
-        if not n.startswith(indexeddb_physical_prefix):
-            continue
-        rest = n[len(indexeddb_physical_prefix):]
-        if not rest:
-            continue
-        dirnames.add(rest.split("/")[0])
+    dirnames = {ui[len(indexeddb_ui_prefix):].split("/")[0]
+                for ui, _name in archive_files(paths, "^" + re.escape(indexeddb_ui_prefix) + ".",
+                                               folders=True)}
 
     out = []
     for dirname in sorted(dirnames):

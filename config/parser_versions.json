@@ -42,10 +42,11 @@
     },
     "android:chrome_app_tabs": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Its files are found with artifact_runner.archive_files (as the File Browser names them), not its own archive-name loop. Report rows unchanged on the test images."
       },
-      "hash": "3e96f9a80f8ba4f7",
-      "version": 3
+      "hash": "73bc61fefaa2e21e",
+      "version": 4
     },
     "android:chrome_autofill": {
       "changelog": {
@@ -169,9 +170,11 @@
       "version": 2
     },
     "android:chrome_indexeddb_origins": {
-      "changelog": {},
-      "hash": "8f7489f8e2d4fa3c",
-      "version": 1
+      "changelog": {
+        "2": "Its files are found with artifact_runner.archive_files (as the File Browser names them), not its own archive-name loop. Report rows unchanged on the test images."
+      },
+      "hash": "56ccd5588401442f",
+      "version": 2
     },
     "android:chrome_keyword_search_terms": {
       "changelog": {},
@@ -259,10 +262,11 @@
     },
     "android:chrome_sessions": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Its files are found with artifact_runner.archive_files (as the File Browser names them), not its own archive-name loop. Report rows unchanged on the test images."
       },
-      "hash": "7ce49708a2f6910d",
-      "version": 3
+      "hash": "4157c4bd723eb37b",
+      "version": 4
     },
     "android:chrome_site_settings": {
       "changelog": {

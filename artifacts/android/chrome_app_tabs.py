@@ -141,24 +141,21 @@ def _tab_state_row(base, res):
 
 
 def run(paths):
-    import chrome_tabs
+    import re
 
-    zip_names = paths.get("_zip_names") or []
+    import chrome_tabs
+    from artifact_runner import archive_files
+
     read_bytes = paths.get("_read_zip_bytes")
     app_base = paths.get("_app_base_ui_path", "")
-    adapter = paths.get("_adapter")
-    if not zip_names or read_bytes is None or not app_base or adapter is None:
+    if read_bytes is None or not app_base:
         return []
 
     tabs_ui_prefix = f"{app_base}/app_tabs/"
-    tabs_physical_prefix = adapter.resolve(tabs_ui_prefix.rstrip("/")) + "/"
-    entry_names = [n for n in zip_names
-                  if n.startswith(tabs_physical_prefix) and not n.endswith("/")]
-
     out = []
-    for physical_path in entry_names:
-        basename = physical_path.rsplit("/", 1)[-1]
-        rel = physical_path[len(tabs_physical_prefix):]
+    for ui_path, physical_path in archive_files(paths, "^" + re.escape(tabs_ui_prefix)):
+        rel = ui_path[len(tabs_ui_prefix):]
+        basename = rel.rsplit("/", 1)[-1]
         tab_directory = rel.rsplit("/", 1)[0] if "/" in rel else ""
 
         if basename.startswith("tab_state"):
@@ -172,7 +169,6 @@ def run(paths):
         if data is None:
             continue
 
-        ui_path = f"{tabs_ui_prefix}{rel}"
         base = {
             "tab_directory": tab_directory, "tab_file": basename, "format": fmt,
             "source": fmt, "raw_ui_path": ui_path,

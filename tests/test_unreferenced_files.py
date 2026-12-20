@@ -47,3 +47,13 @@ def test_archive_files_names_paths_as_the_file_browser_does():
     assert archive_files(paths, r'/usagestats(/|$)') == [
         ('data/system_ce/0/usagestats/daily/1', names[0]),
         ('data/system_ce/10/usagestats/mappings', names[2])]
+
+
+def test_archive_files_can_include_folders():
+    from adapters.ffs import FfsAdapter
+    from artifact_runner import archive_files
+    names = ['Dump/data/x/IndexedDB/https_a_0.indexeddb.leveldb/', 'Dump/data/x/IndexedDB/https_b_0/CURRENT']
+    paths = {'_zip_names': names, '_adapter': FfsAdapter(FfsAdapter.FORMAT_CELLEBRITE, 'Dump', 'Dump', False)}
+    assert [ui for ui, _ in archive_files(paths, '/IndexedDB/.', folders=True)] == [
+        'data/x/IndexedDB/https_a_0.indexeddb.leveldb', 'data/x/IndexedDB/https_b_0/CURRENT']
+    assert [ui for ui, _ in archive_files(paths, '/IndexedDB/.')] == ['data/x/IndexedDB/https_b_0/CURRENT']

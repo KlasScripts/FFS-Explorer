@@ -73,23 +73,20 @@ hidden_fields = ["raw_ui_path", "raw_offset", "raw_length"]
 
 
 def run(paths):
-    import chrome_tabs
+    import re
 
-    zip_names = paths.get("_zip_names") or []
+    import chrome_tabs
+    from artifact_runner import archive_files
+
     read_bytes = paths.get("_read_zip_bytes")
     app_base = paths.get("_app_base_ui_path", "")
-    adapter = paths.get("_adapter")
-    if not zip_names or read_bytes is None or not app_base or adapter is None:
+    if read_bytes is None or not app_base:
         return []
 
     sessions_ui_prefix = f"{app_base}/app_chrome/Default/Sessions/"
-    sessions_physical_prefix = adapter.resolve(sessions_ui_prefix.rstrip("/")) + "/"
-    entry_names = [n for n in zip_names
-                  if n.startswith(sessions_physical_prefix) and not n.endswith("/")]
-
     out = []
-    for physical_path in entry_names:
-        basename = physical_path.rsplit("/", 1)[-1]
+    for ui_path, physical_path in archive_files(paths, "^" + re.escape(sessions_ui_prefix)):
+        basename = ui_path.rsplit("/", 1)[-1]
         if basename.startswith("Tabs_"):
             is_session_file = False
         elif basename.startswith("Session_"):
@@ -99,7 +96,6 @@ def run(paths):
         data = read_bytes(physical_path)
         if data is None:
             continue
-        ui_path = f"{sessions_ui_prefix}{basename}"
         rows = chrome_tabs.parse_snss_file(data, is_session_file=is_session_file)
         for r in rows:
             r["source_file"] = basename

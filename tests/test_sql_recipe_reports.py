@@ -246,15 +246,37 @@ def test_google_photos_labels_grouped_by_type(tmp_path):
           (2, 'k2'), (6, 'k2');
     """)
     rows = _report('android', 'google_photos_labels').run({'photos': db})
-    got = [{k: r[k] for k in ('path', 'things', 'thing_ids', 'document_kinds', 'document_categories',
-                              'places', 'type_0_groups', 'type_4_groups', 'caption')} for r in rows]
+    got = [{k: r[k] for k in ('path', 'things', 'thing_ids', 'documents', 'functional', 'places',
+                              'people_groups', 'people_names', 'unknown_groups', 'caption', 'location_source')}
+           for r in rows]
     assert got == [
         {'path': '/storage/emulated/0/DCIM/a.jpg', 'things': 'Suit', 'thing_ids': '/m/01xyhv',
-         'document_kinds': None, 'document_categories': None, 'places': 'Holly Springs',
-         'type_0_groups': 'Ann', 'type_4_groups': 1, 'caption': None},       # caption: an older schema
+         'documents': None, 'functional': None, 'places': 'Holly Springs', 'people_groups': 1,
+         'people_names': 'Ann', 'unknown_groups': 1, 'caption': None,      # caption: an older schema
+         'location_source': None},                                         # no remote_media: second query
         {'path': '/storage/emulated/0/b.png', 'things': None, 'thing_ids': None,
-         'document_kinds': 'Screenshots', 'document_categories': 'Receipts', 'places': None,
-         'type_0_groups': None, 'type_4_groups': 0, 'caption': None}]
+         'documents': 'Screenshots', 'functional': 'Receipts', 'places': None, 'people_groups': 0,
+         'people_names': None, 'unknown_groups': 0, 'caption': None, 'location_source': None}]
+
+
+def test_google_photos_location_source_codes(tmp_path):
+    db = _db(tmp_path / 'gphotos0.db', """
+        CREATE TABLE local_media (_id INTEGER PRIMARY KEY, dedup_key TEXT, filepath TEXT, filename TEXT,
+          mime_type TEXT, media_store_id INTEGER, utc_timestamp INTEGER);
+        CREATE TABLE search_clusters (_id INTEGER PRIMARY KEY, type INTEGER, chip_id TEXT, label TEXT);
+        CREATE TABLE search_results (search_cluster_id INTEGER, dedup_key TEXT);
+        CREATE TABLE remote_media (_id INTEGER PRIMARY KEY, dedup_key TEXT, latitude REAL, longitude REAL,
+          inferred_latitude REAL, inferred_longitude REAL, location_source INTEGER);
+        INSERT INTO local_media VALUES (1, 'k1', '/storage/emulated/0/a.jpg', 'a', 'image/jpeg', 1, 1),
+          (2, 'k2', '/storage/emulated/0/b.jpg', 'b', 'image/jpeg', 2, 2),
+          (3, 'k3', '/storage/emulated/0/c.jpg', 'c', 'image/jpeg', 3, 3);
+        INSERT INTO remote_media (dedup_key, latitude, longitude, inferred_latitude, inferred_longitude,
+          location_source) VALUES ('k1', 35.6, -78.7, 35.6, -78.7, 2), ('k2', NULL, NULL, 35.7, -78.8, 3),
+          ('k3', 44.0, -73.0, NULL, NULL, 1);
+    """)
+    rows = _report('android', 'google_photos_labels').run({'photos': db})
+    assert [(r['location_source'], r['latitude'], r['inferred_latitude']) for r in rows] == [
+        ('EXIF', 35.6, 35.6), ('Inferred by Google', None, 35.7), ('Set by the user', 44.0, None)]
 
 
 def test_media_store_source_worked_out_rules(tmp_path):

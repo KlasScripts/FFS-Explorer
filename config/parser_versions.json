@@ -655,10 +655,11 @@
     },
     "android:google_photos_labels": {
       "changelog": {
-        "2": "New report: Google Photos' labels per picture on the phone (gphotos0.db search_clusters by type: things with Knowledge Graph ids, document kinds and categories, places; types 0 and 4 by number), captions, linked to the file in the archive."
+        "2": "New report: Google Photos' labels per picture on the phone (gphotos0.db search_clusters by type: things with Knowledge Graph ids, document kinds and categories, places; types 0 and 4 by number), captions, linked to the file in the archive.",
+        "3": "Group types and location sources decoded from Google Photos' own code (jadx): People groups and names (PEOPLE), Documents, Categories (FUNCTIONAL), UNKNOWN; Google's location with its source (Set by the user, EXIF, Inferred by Google, None) from remote_media."
       },
-      "hash": "9868eb3761042c9c",
-      "version": 2
+      "hash": "71cba3ab985504aa",
+      "version": 3
     },
     "android:groupme": {
       "changelog": {

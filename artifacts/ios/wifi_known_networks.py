@@ -204,78 +204,30 @@ record_source = [
 ]
 
 
-def _to_unix(value):
-    """A CFDate decodes (via plistlib, see decode_plist_blob) to a naive
-    datetime.datetime whose WALL-CLOCK VALUE already represents the
-    correct UTC moment -- CFDate has no timezone concept of its own, it's
-    always seconds-since-2001-01-01-UTC by definition, and plistlib's own
-    binary parser computes `datetime(2001,1,1) + timedelta(seconds=f)`
-    with no timezone adjustment. Attaching tzinfo=UTC (never
-    datetime.timestamp() on a still-naive value, which would silently use
-    the ANALYSIS MACHINE's own local zone -- exactly the bug class
-    WRITING_ARTIFACT_PARSERS.md's own timestamp_fields section warns
-    against) before calling .timestamp() is what actually makes this
-    conversion correct, not just convenient. Returns None (not 0 or '')
-    for anything that isn't a real datetime -- a missing field should
-    render as blank, never as the Unix epoch."""
-    import datetime
-    if not isinstance(value, datetime.datetime):
-        return None
-    return value.replace(tzinfo=datetime.timezone.utc).timestamp()
-
-
-def _decode_ssid(value):
-    """SSID is stored as raw bytes (confirmed on this project's own real
-    archive) -- UTF-8 is the overwhelmingly common real case, hex is the
-    honest fallback for anything else rather than a decode exception or
-    a silently mangled string."""
-    if isinstance(value, bytes):
-        try:
-            return value.decode("utf-8")
-        except UnicodeDecodeError:
-            return value.hex()
-    return value if isinstance(value, str) else ""
-
-
-def run(paths):
-    from artifact_runner import decode_plist_blob
-
-    with open(paths["known_networks"], "rb") as f:
-        raw = f.read()
-    plist = decode_plist_blob(raw)
-    if not isinstance(plist, dict):
-        return []
-
-    ui_path = f"{paths['_app_base_ui_path']}/com.apple.wifi.known-networks.plist"
-
-    rows = []
-    for network_key, net in plist.items():
-        if not isinstance(net, dict):
-            continue
-        os_specific = net.get("__OSSpecific__") or {}
-        captive     = net.get("CaptiveProfile") or {}
-        bss_list    = net.get("BSSList") or []
-
-        rows.append({
-            "ssid": _decode_ssid(net.get("SSID")),
-            "bssid": os_specific.get("BSSID", ""),
-            "security_type": net.get("SupportedSecurityTypes", ""),
-            "hidden": net.get("Hidden", ""),
-            "add_reason": net.get("AddReason", ""),
-            "bundle_id": net.get("BundleID", ""),
-            "carplay_network": os_specific.get(
-                "CarPlayNetwork", net.get("CARPLAY_NETWORK", "")),
-            "captive_network": captive.get("CaptiveNetwork", ""),
-            "network_usage_bytes": os_specific.get("networkUsage", ""),
-            "known_bss_count": len(bss_list) if isinstance(bss_list, list) else 0,
-            "added_at": _to_unix(net.get("AddedAt")),
-            "updated_at": _to_unix(net.get("UpdatedAt")),
-            "joined_by_user_at": _to_unix(net.get("JoinedByUserAt")),
-            "joined_by_system_at": _to_unix(net.get("JoinedBySystemAt")),
-            "last_discovered_at": _to_unix(net.get("LastDiscoveredAt")),
-            "password_modified_at": _to_unix(
-                os_specific.get("WiFiNetworkPasswordModificationDate")),
-            "network_key": network_key,
-            "raw_ui_path": ui_path,
-        })
-    return rows
+# Each network: a dict value of the plist, by its key. SSID is stored as
+# raw bytes (confirmed on this project's own real archive): UTF-8 is the
+# common case, hex the honest fallback. CFDates are UTC by definition and
+# are read as such (:date), never in the analysis machine's own zone; a
+# missing date is blank, never the Unix epoch.
+plist_file = "known_networks"
+plist_rows = ""
+plist_columns = {
+    "ssid": "SSID:text",
+    "bssid": "__OSSpecific__/BSSID:empty",
+    "security_type": "SupportedSecurityTypes:empty",
+    "hidden": "Hidden:empty",
+    "add_reason": "AddReason:empty",
+    "bundle_id": "BundleID:empty",
+    "carplay_network": "__OSSpecific__/CarPlayNetwork|CARPLAY_NETWORK:empty",
+    "captive_network": "CaptiveProfile/CaptiveNetwork:empty",
+    "network_usage_bytes": "__OSSpecific__/networkUsage:empty",
+    "known_bss_count": "BSSList:count",
+    "added_at": "AddedAt:date",
+    "updated_at": "UpdatedAt:date",
+    "joined_by_user_at": "JoinedByUserAt:date",
+    "joined_by_system_at": "JoinedBySystemAt:date",
+    "last_discovered_at": "LastDiscoveredAt:date",
+    "password_modified_at": "__OSSpecific__/WiFiNetworkPasswordModificationDate:date",
+    "network_key": "key()",
+    "raw_ui_path": "path()",
+}

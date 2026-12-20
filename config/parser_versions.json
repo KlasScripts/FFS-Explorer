@@ -961,9 +961,11 @@
       "version": 3
     },
     "ios:safari_downloads": {
-      "changelog": {},
-      "hash": "e26f6f651f686001",
-      "version": 5
+      "changelog": {
+        "6": "plist recipe: the DownloadHistory columns are declared (old DownloadEntry* keys as alternatives); run() keeps reading the saved path. Report rows unchanged on the test images and on test plists."
+      },
+      "hash": "041e54ba9d5baa6e",
+      "version": 6
     },
     "ios:safari_favicons": {
       "changelog": {
@@ -993,10 +995,11 @@
     },
     "ios:safari_recent_searches": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "plist recipe: the RecentWebSearches columns are declared; no run(). Report rows unchanged on the test images and on test plists."
       },
-      "hash": "66c93125ffb885b1",
-      "version": 3
+      "hash": "8eb6ad8243b9bc85",
+      "version": 4
     },
     "ios:safari_search": {
       "changelog": {
@@ -1126,10 +1129,11 @@
         "3": "Report Notes (description) now documents the real research done on the un-surfaced 'Moving' field, at direct user request following a discussion of it: checked two dedicated public write-ups on this exact plist (neither mentions it), then found a real cross-archive pattern by building .zcd caches for this project's other two real iOS archives -- Moving=True on exactly 2 of 67 real entries total, both SSIDs naming a mobile device's own hotspot (a car, a GoPro camera). Two competing hypotheses (restored via Cloud Sync; iOS WiFi Password Sharing) were tested directly against the same real data and neither held up. Stated as a documented hypothesis for a future re-check, not surfaced as a report column or claimed as fact -- no output/behavior change, description text only.",
         "5": "Added password_modified_at (__OSSpecific__.WiFiNetworkPasswordModificationDate) -- Tier 2/3 addition per direct research discussion: forensafe.com independently names this field for this exact plist (name-corroborated), and this project's own direct check across all 29 real occurrences on two archives found a clean, 100% pattern -- it lands within a fraction of a second of added_at for every locally-added network, and diverges for EVERY SINGLE Cloud-Sync-added one, no exceptions. Held off on the BSSList report (per-access-point geolocation) -- its own field set is iLEAPP-confirmed, but what the Latitude/Longitude actually represent (this device's own position vs. a crowd-sourced AP reference position) is unresolved even in the public forensics community (a Forensic Focus forum thread asks this exact question, unanswered) -- not shipping a location-bearing report on an unverified evidentiary claim.",
         "6": "Record hex opens the network's entry in the plist and the decoded plist at its key (B-103).",
-        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "8": "plist recipe: the network columns are declared (plist_columns); no run(). An __OSSpecific__ value that is not a dictionary is now read as absent (the old code stopped there). Report rows unchanged on the test images and on test plists."
       },
-      "hash": "3822a855f75517a0",
-      "version": 7
+      "hash": "26215bcdbfc31660",
+      "version": 8
     }
   }
 }

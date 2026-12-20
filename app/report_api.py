@@ -71,6 +71,10 @@ DECLARATIONS = {
     'xml_file': "The files key of the XML file (text or ABX).",
     'xml_rows': "An ElementTree path from the root: each element found is a row.",
     'xml_columns': "{column: '@attr' | '@attr:int' | 'tag()' | 'text()' | 'other(@a,@b)'} read from each row's element.",
+    # the plist recipe (plist_recipe.plist_report_rows: no run() needed)
+    'plist_file': "The files key of the plist.",
+    'plist_rows': "The key path of the rows: an array (each dict a row) or a dict (each dict value a row); '' the root.",
+    'plist_columns': "{column: 'A/B' | 'A|B' | 'A||B' [':date' | ':text' | ':count' | ':empty'] | 'key()' | 'path()' | 'none()'}.",
     # messaging
     'chat_groups': "How rows group into chats (see CHAT_GROUPS_KEYS).",
     # deleted and changed records

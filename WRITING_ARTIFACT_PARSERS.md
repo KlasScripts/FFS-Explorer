@@ -113,6 +113,13 @@ No report opens a database or runs SQL itself
 for Record hex ([Notification Snooze](artifacts/android/notification_snooze.py),
 no `run()`; `app/xml_recipe.py`).
 
+**plist: the key paths are the declaration.** `plist_file`, `plist_rows`
+(the key path of an array or dict of rows; `""` the root) and
+`plist_columns` (`"A/B"`, `"A|B"` first present, `"A||B"` first with a
+value, with `:date`, `:text`, `:count` or `:empty`; `"key()"`, `"path()"`,
+`"none()"` for a column `run()` fills) ([Wi-Fi Known Networks](artifacts/ios/wifi_known_networks.py),
+no `run()`; `app/plist_recipe.py`).
+
 **Files no row names.** An app folder whose files the report's rows point
 to (WhatsApp's `Message/Media`) can declare `unreferenced_files`: one
 report per entry, made by the runner and listed under the main report,

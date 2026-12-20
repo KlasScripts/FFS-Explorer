@@ -1,9 +1,6 @@
 """Shared readers for Safari's iOS artifact reports."""
 
-from datetime import datetime, timezone
-from pathlib import Path
 import base64
-import plistlib
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -33,21 +30,6 @@ HISTORY_VISITS_QUERY = """
     LEFT JOIN {history_items?} rdi ON rdi.id = rd.history_item
     ORDER BY v.visit_time, v.id
 """
-
-
-def plist_entries(path, key):
-    with open(path, "rb") as stream:
-        data = plistlib.load(stream)
-    entries = data.get(key, [])
-    if not isinstance(entries, list):
-        raise ValueError(f"{Path(path).name}: {key} is not an array")
-    return (entry for entry in entries if isinstance(entry, dict))
-
-
-def plist_utc(value):
-    if not isinstance(value, datetime):
-        return None
-    return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).timestamp()
 
 
 def google_search_term(url):

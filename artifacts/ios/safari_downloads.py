@@ -1,7 +1,6 @@
 import re
 import struct
 
-from safari_shared import plist_entries, plist_utc
 
 name = "Safari Downloads"
 app_group_label = "Safari"
@@ -81,28 +80,37 @@ def _archive_path(saved, paths):
     return to_ui(rel) if to_ui else rel
 
 
+# Each entry of the DownloadHistory array (older iOS: the DownloadEntry*
+# keys). The saved path is read in run(), from the bookmark data first.
+plist_file = "downloads"
+plist_rows = "DownloadHistory"
+plist_columns = {
+    "date_added": "DateAdded||DownloadEntryDateAddedKey:date",
+    "date_finished": "DateFinished:date",
+    "url": "SourceURL||DownloadEntryURL",
+    "saved_path": "none()", "file_in_extraction": "none()", "file_note": "none()",
+    "bytes_loaded": "BytesLoaded|DownloadEntryProgressBytesSoFar",
+    "bytes_expected": "BytesExpected|DownloadEntryProgressTotalToLoad",
+    "mime_type": "MIMEType", "uti": "UTI", "state": "State",
+    "identifier": "Identifier||DownloadEntryIdentifier",
+    "_bookmark": "BookmarkData", "_entry_path": "DownloadEntryPath",
+}
+
+
 def run(paths):
-    if not paths.get("downloads"):
-        return []
+    from plist_recipe import plist_report_rows
+
     names = set(paths.get("_zip_names") or [])
     adapter = paths.get("_adapter")
-    rows = []
-    for e in plist_entries(paths["downloads"], "DownloadHistory"):
-        saved = _bookmark_path(e.get("BookmarkData")) or e.get("DownloadEntryPath")
+    rows = plist_report_rows(paths, globals())
+    for row in rows:
+        saved = _bookmark_path(row.pop("_bookmark")) or row.pop("_entry_path")
+        row.pop("_entry_path", None)
         ui = _archive_path(saved, paths)
         present = None
         if ui and adapter is not None and names:
             present = adapter.resolve(ui) in names
-        rows.append({
-            "date_added": plist_utc(e.get("DateAdded") or e.get("DownloadEntryDateAddedKey")),
-            "date_finished": plist_utc(e.get("DateFinished")),
-            "url": e.get("SourceURL") or e.get("DownloadEntryURL"),
-            "saved_path": saved,
-            "file_in_extraction": ui if present else None,
-            "file_note": (None if present else "not in this extraction" if present is False else None),
-            "bytes_loaded": e.get("BytesLoaded", e.get("DownloadEntryProgressBytesSoFar")),
-            "bytes_expected": e.get("BytesExpected", e.get("DownloadEntryProgressTotalToLoad")),
-            "mime_type": e.get("MIMEType"), "uti": e.get("UTI"), "state": e.get("State"),
-            "identifier": e.get("Identifier") or e.get("DownloadEntryIdentifier"),
-        })
+        row["saved_path"] = saved
+        row["file_in_extraction"] = ui if present else None
+        row["file_note"] = None if present else "not in this extraction" if present is False else None
     return rows

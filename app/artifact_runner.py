@@ -1284,6 +1284,11 @@ def _load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple
                 if not hasattr(mod, 'record_source'):
                     mod.record_source = [{"label": getattr(mod, 'name', script_name),
                                           "ui_path_field": "raw_ui_path"}]
+            if getattr(mod, 'plist_rows', None) is not None and getattr(mod, 'plist_file', None):
+                # the plist recipe: the shared code reads the declared values
+                import plist_recipe
+                if not hasattr(mod, 'run'):
+                    mod.run = lambda paths, _m=mod: plist_recipe.plist_report_rows(paths, _m)
             if getattr(mod, 'biome_stream', None):
                 # the Biome recipe: the shared code reads the declared stream
                 import segb_records

@@ -1,5 +1,3 @@
-from safari_shared import plist_entries, plist_utc
-
 name = "Safari Recent Web Searches"
 app_group_label = "Safari"
 category = "Browsers"
@@ -17,6 +15,7 @@ timeline_fields = {'search_time': {'meaning': 'Safari recent search saved (Recen
 core_fields = ["search_time", "search_term"]
 
 
-def run(paths):
-    return [{"search_time": plist_utc(entry.get("Date")), "search_term": entry.get("SearchString")}
-            for entry in plist_entries(paths["preferences"], "RecentWebSearches")]
+# Each entry of the RecentWebSearches array: its Date and SearchString.
+plist_file = "preferences"
+plist_rows = "RecentWebSearches"
+plist_columns = {"search_time": "Date:date", "search_term": "SearchString"}

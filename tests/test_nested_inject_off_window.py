@@ -15,6 +15,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, 'app'), ROOT]
 
+import process_results  # the window code these tests drive moved here (step 2m)
+
 
 def _main():
     from PySide6.QtWidgets import QApplication
@@ -47,9 +49,9 @@ def _window(m, applied):
 def test_read_off_the_window_thread_applied_on_it(monkeypatch):
     m, app = _main()
     read_on = []
-    monkeypatch.setattr(m, '_read_nested_archives',
+    monkeypatch.setattr(process_results, '_read_nested_archives',
                         lambda case: read_on.append(threading.current_thread()) or ['a'])
-    monkeypatch.setattr(m, '_nested_inject_plan', lambda archives, meta: {'plan': archives})
+    monkeypatch.setattr(process_results, '_nested_inject_plan', lambda archives, meta: {'plan': archives})
     applied = []
     w = _window(m, applied)
     m.FastZipBrowser._on_nested_extraction_done(w)
@@ -63,12 +65,12 @@ def test_file_list_changed_meanwhile_worked_out_again(monkeypatch):
     m, app = _main()
     applied = []
     w = _window(m, applied)
-    monkeypatch.setattr(m, '_read_nested_archives', lambda case: ['a'])
+    monkeypatch.setattr(process_results, '_read_nested_archives', lambda case: ['a'])
 
     def plan(archives, meta):
         w.full_metadata = object()               # replaced while the worker ran
         return {'plan': archives}
-    monkeypatch.setattr(m, '_nested_inject_plan', plan)
+    monkeypatch.setattr(process_results, '_nested_inject_plan', plan)
     m.FastZipBrowser._on_nested_extraction_done(w)
     _drain(app, lambda: applied)
     assert applied == [(True, None)]             # applied, its plan made again there
@@ -81,7 +83,7 @@ def test_failed_read_still_applies(monkeypatch):
 
     def boom(case):
         raise OSError('gone')
-    monkeypatch.setattr(m, '_read_nested_archives', boom)
+    monkeypatch.setattr(process_results, '_read_nested_archives', boom)
     m.FastZipBrowser._on_nested_extraction_done(w)
     _drain(app, lambda: applied)
     assert applied == [(True, None)]

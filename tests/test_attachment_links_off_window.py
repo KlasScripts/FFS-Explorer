@@ -12,6 +12,8 @@ from types import SimpleNamespace
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'app'))
 
+import process_results  # the window code these tests drive moved here (step 2m)
+
 
 def _main():
     from PySide6.QtWidgets import QApplication
@@ -42,7 +44,7 @@ def test_links_read_off_the_window_then_applied(tmp_path, monkeypatch):
     def fake_load(db):
         read_on.append(threading.get_ident())
         return links
-    monkeypatch.setattr(m, 'load_attachment_links', fake_load)
+    monkeypatch.setattr(process_results, 'load_attachment_links', fake_load)
 
     refreshed = []
     win = SimpleNamespace(_case_dir=str(tmp_path), _attachment_links={},
@@ -71,5 +73,5 @@ def test_unreadable_results_db_gives_no_links(tmp_path, monkeypatch):
 
     def broken(case_dir):
         raise OSError('locked')
-    monkeypatch.setattr(m, '_open_results_db', broken)
+    monkeypatch.setattr(process_results, '_open_results_db', broken)
     assert m._read_attachment_links(str(tmp_path)) == {}

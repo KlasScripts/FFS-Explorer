@@ -17,7 +17,7 @@ Everything else (bookmarks, Media Browser, keyword search, the tree UI) is
 built on these.
 
 **Always run with the project venv:** `venv/bin/python ffs-explorer.py`
-(system Python lacks PySide6). `ffs-explorer.py` is ~11.7k lines; use the
+(system Python lacks PySide6). `ffs-explorer.py` is ~2.8k lines; use the
 section map below instead of reading it whole.
 
 ## Where things are documented — read this first
@@ -232,6 +232,11 @@ Which table belongs where and why: `ASSUMPTIONS.md` §13.
 | `term_matcher.py` | Tolerant keyword matching (number/symbol swaps, stretched/spaced letters, text-speak, typos with a dictionary guard). Qt-free. |
 | `off_window.py` | The one way window code runs work that grows with the case (the rule: the window thread only does work bounded by what is on screen): `run(key, fn, *args, done=, failed=, still_valid=)` on a few long-lived worker threads, result on the window thread, newest run per key wins, `cancel(key)`; `warm_pools` (every pool thread started at app start: a thread started during a case open waits for Python's lock); chunked helpers for worker threads (`sorted_chunked`, `dedupe_chunked`, `set_chunked`, `merged_chunked`: never one call over a case-sized list, which holds Python's lock and freezes the window); `Pace` for a worker's progress signal (at most one per 0.1 s: Qt handles queued signals before its timers, so one per file kept the window busy for minutes in Process Case). A case-sized result goes to the window as `Signal(object)`, never `Signal(dict)` (copied through a Qt map), and is saved by the worker, not the window's done handler. Used by the Media Browser list (`media_viewer._media_list_compute`) and the File Browser's background sort. Tests: `tests/test_off_window.py`. |
 | `case_open.py` | `CaseOpenMixin` (inherited by `FastZipBrowser`): opening a case — `start_loading`, `on_metadata_ready`, building the tree, the case-meta load jobs (`_start_case_meta_load`), header-tier counts, the iOS System Check notice, Process Case on a new case (`_open_process_dialog_for_new_case`, `_after_case_ready`), the case lock and open timing (`_CaseLockOverlay`). Moved verbatim from `ffs-explorer.py` (step 2f). |
+| `file_preview.py` | `FilePreviewMixin` (inherited by `FastZipBrowser`): what a selection shows in the preview panel — `_load_file_preview` routing a file, a LevelDB virtual entry, an embedded-media item or a nested-archive entry to the right viewer tab, `_render_as_text`, clearing and resyncing the previews. Moved verbatim from `ffs-explorer.py` (step 2j). |
+| `process_launch.py` | `ProcessLaunchMixin` (inherited by `FastZipBrowser`): what the window works out before Process Case and opening it — unextracted archives, LevelDB folders and their search coverage, `_index_leveldb_folders_batched`, `_open_process_dialog`. Moved verbatim from `ffs-explorer.py` (step 2k). |
+| `mcp_toggle.py` | `McpToggleMixin` (inherited by `FastZipBrowser`): the AI preference's controls and the embedded MCP server's start/stop from the window (consent dialog, `_toggle_mcp_server`, client config, shutdown at close; the server itself is `mcp_control.py`). Moved verbatim from `ffs-explorer.py` (step 2l). |
+| `process_results.py` | `ProcessResultsMixin` (inherited by `FastZipBrowser`): what Process Case results do to the open window — header types applied in slices and the header-scan indicator, nested archives and embedded media injected into the tree (older embedded-media names renamed), media metadata, duplicates, attachment links (`_read_attachment_links`, and `_add_report_link_actions`), nested extraction applied; `_set_metadata_many`. Moved verbatim from `ffs-explorer.py` (step 2m); tests patch its names here. |
+| `file_actions.py` | `FileActionsMixin` (inherited by `FastZipBrowser`): the File Browser's per-file actions — embedded-media skip list entries scoped to the app (`_app_scoped_skip_entry`, Android user and GUID folders generalised), the User Media ignore list, one file's embedded-media search, extract from the context menu, scan the selected files' headers, the nested-archive time note. Moved verbatim from `ffs-explorer.py` (step 2n). |
 | `bookmark_panel.py` | `BookmarkPanelMixin` (inherited by `FastZipBrowser`): the left-column bookmark panel and selection groups — the groups list and colours, New Group / Add to group / Show group (`_show_bookmark_group`), saving the current selection as a group, the Selected Files entry, the user-media counts shown there, the File Browser's bookmark tints. Moved verbatim from `ffs-explorer.py` (step 2e). The bookmark *tree* views and previews are `bookmark_tree.py`. |
 | `file_view.py` | `FileViewMixin` (inherited by `FastZipBrowser`): the File Browser's table — the model for the current folder or selection (`_set_file_model`, `_refresh_folder_view[_recursive]`, `_rebuild_file_view_from_checked`, `_new_lazy_model`, rows by `_build_entry_row`), columns and per-folder layouts, the text / date / type filters and filter+sort presets, file selection and double-click, the table's right-click menu (`show_table_context_menu`), and the "Jump to" menu. Moved verbatim from `ffs-explorer.py` (step 2i). |
 | `folder_tree.py` | `FolderTreeMixin` (inherited by `FastZipBrowser`): the folder tree — building it (`reload_tree_entirely`, children in batches and on expand), finding and inserting items, navigating to a path (`navigate_tree_to_path`), what a tree click shows (`_on_tree_current_changed`), the tree's right-click menu, background folder file counts, column and splitter fit. Moved verbatim from `ffs-explorer.py` (step 2h). |
@@ -375,9 +380,12 @@ File order, top to bottom:
     (`bookmark_panel.py`, `BookmarkPanelMixin`), case open
     (`start_loading` → `on_metadata_ready` → `_start_case_meta_load`:
     `case_open.py`, `CaseOpenMixin`);
-  - what Process Case results do to the window (header types, nested and
-    embedded injection), recents, `closeEvent` (worker stop/retire lives on
-    `WorkerLifecycleMixin` in `worker_lifecycle.py`).
+  - more mixins moved out (steps 2j–2n): the preview panel
+    (`file_preview.py`), opening Process Case (`process_launch.py`), the MCP
+    toggle (`mcp_toggle.py`), what Process Case results do to the window
+    (`process_results.py`), per-file actions (`file_actions.py`);
+  - still here: recents and the banners, `closeEvent` (worker stop/retire
+    lives on `WorkerLifecycleMixin` in `worker_lifecycle.py`).
 - Module level again: Qt message handler, `__main__`.
 
 ## Config & resources

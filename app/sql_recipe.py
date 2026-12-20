@@ -15,7 +15,9 @@ record_source. The declarations (app/report_api.py):
                 list of them tried in order, newest schema first: the first
                 that runs is used and the run log says which
     sql_table   the main table, for Record hex (select `rowid AS raw_rowid`)
-    sql_attach  {schema name: `files` key}: another database of the report,
+    sql_attach  {schema name: `files` key, or "_case_db" / "_case_cache" (the
+                case's caseresults.db / casecache.db: e.g. device_info, the
+                EXIF of media_metadata, header_types)}: another database of the report,
                 attached read-only, so the query can join its tables as
                 schema.table
     sql_labels  {column: (source column, {value: label})}: a readable column
@@ -115,7 +117,7 @@ def _db_path(paths, decl):
     key = _decl(decl, 'sql_file')
     if key == '_case_db' and key not in paths:          # the case's own caseresults.db
         import os
-        return os.path.join(paths['_case_context'].case_dir, 'caseresults.db')
+        return os.path.join(_case_dir(paths), 'caseresults.db')
     return paths[key]
 
 
@@ -126,6 +128,31 @@ def archive_db_path(paths, decl) -> str | None:
     return _db_path(paths, decl)
 
 
+_CASE_FILES = {'_case_db': 'caseresults.db', '_case_cache': 'casecache.db'}
+
+
+def _attach_path(paths, key):
+    """The file an sql_attach entry names: a `files` key, or '_case_db' /
+    '_case_cache' (the case's own caseresults.db / casecache.db); None for
+    an optional file the archive lacks (not attached: a query naming it
+    fails and the next query of the list is tried)."""
+    import os
+    if key in paths:
+        return paths[key]
+    case_dir = _case_dir(paths)
+    if key in _CASE_FILES and case_dir:
+        path = os.path.join(case_dir, _CASE_FILES[key])
+        return path if os.path.exists(path) else None
+    return None
+
+
+def _case_dir(paths):
+    """The case folder: an app report's paths['_case_dir'], a device-wide
+    report's CaseContext."""
+    ctx = paths.get('_case_context')
+    return paths.get('_case_dir') or (getattr(ctx, 'case_dir', None) if ctx is not None else None)
+
+
 def _connection(paths, decl):
     """(connection, close it after use?) for a declaration's database;
     (None, False) when the archive has no such file."""
@@ -133,15 +160,16 @@ def _connection(paths, decl):
     db_path = _db_path(paths, decl)
     if db_path is None:
         return None, False
-    attach = _decl(decl, 'sql_attach', {})
-    cache_key = (db_path, tuple(sorted((schema, paths[k]) for schema, k in attach.items())))
+    attach = {schema: _attach_path(paths, k) for schema, k in _decl(decl, 'sql_attach', {}).items()}
+    attach = {schema: path for schema, path in attach.items() if path}
+    cache_key = (db_path, tuple(sorted(attach.items())))
     session = _SESSION.get()
     if session is not None and cache_key in session:
         return session[cache_key], False
     conn = open_db_readonly(db_path)
     try:
-        for schema, file_key in attach.items():
-            conn.execute(f"ATTACH DATABASE ? AS {schema}", (f"file:{paths[file_key]}?mode=ro",))
+        for schema, path in attach.items():
+            conn.execute(f"ATTACH DATABASE ? AS {schema}", (f"file:{path}?mode=ro",))
     except Exception:
         conn.close()
         raise

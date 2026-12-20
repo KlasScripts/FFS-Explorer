@@ -1,4 +1,4 @@
-"""Media Store (Android): every file Android's MediaProvider lists in its
+"""Media Files: Origin (Android, script media_store): every file Android's MediaProvider lists in its
 external.db (owner, 2026-12-20: "look at external.db on android and make a
 report that ties into the file browser like photos.sql").
 
@@ -19,7 +19,7 @@ rows of this table are in Media Store — Deleted & Changed File Records
 when there (OPTIONAL).
 """
 
-name = "Media Store"
+name = "Media Files: Origin"
 category = "Media & Files"
 description = (
     "Every file Android's media database (MediaProvider external.db, table files) lists on "
@@ -42,9 +42,22 @@ description = (
     "by com.android.shell = the shell user (adb or a shell command, e.g. files pushed over USB); "
     "written by the download manager with no URL = Download manager; any other owner = Saved by "
     "an app (named in reasons: a messaging app, a social app, a gallery vault...); no owner = "
-    "Unknown (files from before Android 10 or found by a media scan). It does not compare the "
-    "picture's EXIF camera make and model with this phone: a picture saved by an app can still "
-    "have been taken on this phone earlier.\n\n"
+    "Unknown (files from before Android 10 or found by a media scan).\n\n"
+    "Camera vs this device (worked out) compares the camera make and model in the file's own "
+    "metadata (EXIF, as Process Case read it) with the make and model the case read for this "
+    "device: Same make and model; Same make, model differs (a maker may write a model code in "
+    "EXIF and a marketing name elsewhere: not checked on a test image); Different camera (taken "
+    "on another device, then came here); No camera in the file's metadata (screenshots, apps "
+    "that strip it); EXIF not read (Process Case's media metadata stage has not read the file). "
+    "The same model does not prove this handset: another phone of the same model writes the same. "
+    "On the Android 14 test image 89 pictures match its Pixel 7a and 3 from an iPhone 11 and a "
+    "Galaxy S23 were saved by Tutanota and Gmail.\n\n"
+    "Rows with Source 'Not in Media Store' are pictures, videos and audio the header scan found "
+    "on user 0's shared storage that MediaStore has no row for (a .nomedia or hidden folder, or "
+    "never scanned); Android/data and Android/obb are left out (MediaStore does not index them; "
+    "the app reports cover them). They need Process Case's header scan; other users' storage is "
+    "not covered. Google Photos says whether Google Photos lists the file (local_media) and "
+    "whether its cloud list (remote_media) has it; that is not proof a backup finished.\n\n"
     "Downloaded from and Download page are MediaStore download_uri and "
     "referer_uri, set by the app that saved the file. In Downloads collection is is_download: AOSP "
     "describes it as the item being in the Downloads collection, which does not by itself show the "
@@ -84,32 +97,33 @@ timeline_fields = {
 }
 timeline_skip = {"date_expires": "When a trashed or pending file is due to be removed: a deadline, not an event."}
 core_fields = ["path", "file_link", "media_type", "mime_type", "size", "source_worked_out",
-               "source_reasons", "owner", "date_added",
+               "source_reasons", "camera_worked_out", "exif_camera", "google_photos", "owner", "date_added",
                "date_modified", "date_taken", "in_downloads", "download_uri", "trashed", "pending", "favourite",
                "file_in_archive"]
 media_fields = ["file_link"]
 link_fields = ["file_link"]
-column_labels = {"source_worked_out": "Source (worked out)", "source_reasons": "Source: reasons", "file_link": "File", "in_downloads": "In Downloads collection", "download_uri": "Downloaded from", "referer_uri": "Download page", "file_in_archive": "File in archive", "date_taken": "Taken",
+column_labels = {"camera_worked_out": "Camera vs this device (worked out)", "exif_camera": "Camera (EXIF)",
+                 "exif_taken": "Taken (EXIF, as written)", "exif_taken_offset": "Taken offset (EXIF)",
+                 "exif_gps": "GPS (EXIF)", "this_device": "This device (case)", "google_photos": "Google Photos",
+                 "source_worked_out": "Source (worked out)", "source_reasons": "Source: reasons", "file_link": "File", "in_downloads": "In Downloads collection", "download_uri": "Downloaded from", "referer_uri": "Download page", "file_in_archive": "File in archive", "date_taken": "Taken",
                  "date_expires": "Expires", "owner": "Owner (app)", "media_store_id": "Media store id"}
 byte_fields = ["size"]
+hidden_fields = ["ui_path"]
 
-# The SQLite recipe (sql_recipe): the shared code runs this query.
+# The SQLite recipe (sql_recipe): the shared code runs this query, joining
+# the case's own databases (device_info: make and model; media_metadata: the
+# EXIF Process Case read; header_types: the header scan's file types) and
+# Google Photos' gphotos0.db. Four versions, tried in order (the run log says
+# which ran): without Google Photos, and without the case databases (e.g.
+# before Process Case), the columns they give are empty.
 sql_file = "external_db"
 sql_table = "files"
-sql_query = """
-    SELECT f.rowid AS raw_rowid, f._id AS media_store_id, f._data AS path,
-           f._display_name AS display_name, f.media_type AS media_type_code, f.mime_type,
-           f._size AS size, OPTIONAL(f.owner_package_name) AS owner,
-           f.date_added, f.date_modified, f.datetaken AS date_taken,
-           OPTIONAL(f.date_expires) AS date_expires,
-           OPTIONAL(f.is_trashed) AS is_trashed, OPTIONAL(f.is_pending) AS is_pending,
-           OPTIONAL(f.is_favorite) AS is_favorite, OPTIONAL(f.is_download) AS is_download,
-           OPTIONAL(f.download_uri) AS download_uri, OPTIONAL(f.referer_uri) AS referer_uri,
-           f.width, f.height, f.orientation, f.duration, f.latitude, f.longitude,
-           OPTIONAL(f.relative_path) AS relative_path, OPTIONAL(f.volume_name) AS volume_name,
-           OPTIONAL(f.generation_added) AS generation_added,
-           OPTIONAL(f.generation_modified) AS generation_modified,
-           -- Source (worked out): the first rule that fits; not recorded by Android.
+optional_files["gphotos"] = "../com.google.android.apps.photos/databases/gphotos0.db"
+optional_files["gphotos_wal"] = "../com.google.android.apps.photos/databases/gphotos0.db-wal"
+sql_attach = {"gp": "gphotos", "results": "_case_db", "cache": "_case_cache"}
+
+# Source (worked out): the first rule that fits; not recorded by Android.
+_SOURCE = """
            CASE WHEN f.relative_path LIKE 'DCIM/Restored/%'
                      AND OPTIONAL(f.owner_package_name) = 'com.google.android.apps.photos'
                 THEN 'Restored from the cloud (Google Photos)'
@@ -126,11 +140,87 @@ sql_query = """
            'owner: ' || COALESCE(NULLIF(OPTIONAL(f.owner_package_name), ''), 'none recorded')
              || '; folder: ' || COALESCE(f.relative_path, '')
              || CASE WHEN COALESCE(OPTIONAL(f.download_uri), '') <> ''
-                     THEN '; download_uri: ' || OPTIONAL(f.download_uri) ELSE '' END AS source_reasons
+                     THEN '; download_uri: ' || OPTIONAL(f.download_uri) ELSE '' END AS source_reasons"""
+
+_MEDIA_STORE_ROWS = f"""
+    SELECT f.rowid AS raw_rowid, f._id AS media_store_id, f._data AS path,
+           f._display_name AS display_name, f.media_type AS media_type_code, f.mime_type,
+           f._size AS size, OPTIONAL(f.owner_package_name) AS owner,
+           f.date_added, f.date_modified, f.datetaken AS date_taken,
+           OPTIONAL(f.date_expires) AS date_expires,
+           OPTIONAL(f.is_trashed) AS is_trashed, OPTIONAL(f.is_pending) AS is_pending,
+           OPTIONAL(f.is_favorite) AS is_favorite, OPTIONAL(f.is_download) AS is_download,
+           OPTIONAL(f.download_uri) AS download_uri, OPTIONAL(f.referer_uri) AS referer_uri,
+           f.width, f.height, f.orientation, f.duration, f.latitude, f.longitude,
+           OPTIONAL(f.relative_path) AS relative_path, OPTIONAL(f.volume_name) AS volume_name,
+           OPTIONAL(f.generation_added) AS generation_added,
+           OPTIONAL(f.generation_modified) AS generation_modified,{_SOURCE},
+           CASE WHEN f._data LIKE '/storage/emulated/0/%'
+                THEN 'data/media/0/' || substr(f._data, 21) END AS ui_path
     FROM files f
-    WHERE f.format IS NOT 12289
-    ORDER BY f._id
+    WHERE f.format IS NOT 12289"""
+
+# Pictures, videos and audio the header scan typed on user 0's shared
+# storage that MediaStore has no row for (Android/data and Android/obb are
+# app folders MediaStore does not index; their files are in the app reports).
+_NOT_INDEXED_ROWS = """
+    SELECT NULL, NULL, '/storage/emulated/0/' || substr(h.ui_path, 14), NULL,
+           CASE h.detected_type WHEN 'Video' THEN 3 WHEN 'Audio' THEN 2 ELSE 1 END, NULL,
+           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+           NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+           'Not in Media Store',
+           'header scan type: ' || h.detected_type || '; MediaStore has no row for this file '
+             || '(a .nomedia or hidden folder, or never scanned)',
+           h.ui_path
+    FROM cache.header_types h
+    WHERE h.ui_path LIKE 'data/media/0/%'
+      AND h.detected_type IN ('Picture', 'Graphic', 'Video', 'Audio')
+      AND h.ui_path NOT LIKE 'data/media/0/Android/data/%'
+      AND h.ui_path NOT LIKE 'data/media/0/Android/obb/%'
+      AND NOT EXISTS (SELECT 1 FROM files f2 WHERE f2._data = '/storage/emulated/0/' || substr(h.ui_path, 14))"""
+
+# Camera (worked out): the EXIF camera Process Case read, against the make and
+# model the case read for this device.
+_CAMERA = """
+           mm.camera AS exif_camera, mm.taken AS exif_taken, mm.taken_offset AS exif_taken_offset,
+           mm.gps AS exif_gps, dev.make || ' ' || dev.model AS this_device,
+           CASE WHEN COALESCE(e.media_type_code, 0) NOT IN (1, 3) THEN ''
+                WHEN mm.ui_path IS NULL THEN 'EXIF not read (Process Case media metadata)'
+                WHEN COALESCE(mm.camera, '') = '' THEN 'No camera in the file''s metadata'
+                WHEN dev.model IS NULL THEN 'This device''s model not known'
+                WHEN lower(mm.camera) IN (lower(dev.make || ' ' || dev.model), lower(dev.model))
+                THEN 'Same make and model as this device'
+                WHEN lower(mm.camera) LIKE lower(dev.make) || ' %' THEN 'Same make, model differs'
+                ELSE 'Different camera' END AS camera_worked_out"""
+_NO_CAMERA = """
+           NULL AS exif_camera, NULL AS exif_taken, NULL AS exif_taken_offset, NULL AS exif_gps,
+           NULL AS this_device, CASE WHEN COALESCE(e.media_type_code, 0) IN (1, 3)
+           THEN 'EXIF not read (case databases not available)' ELSE '' END AS camera_worked_out"""
+_PHOTOS = """
+           CASE WHEN e.media_store_id IS NULL OR lm._id IS NULL THEN 'Not in Google Photos'
+                WHEN EXISTS (SELECT 1 FROM gp.remote_media r WHERE r.dedup_key = lm.dedup_key)
+                THEN 'Also in Google Photos'' cloud list'
+                ELSE 'In Google Photos, on the phone only' END AS google_photos"""
+_NO_PHOTOS = """
+           'Google Photos database not on the phone' AS google_photos"""
+
+
+def _query(photos: bool, case: bool) -> str:
+    rows = _MEDIA_STORE_ROWS + ("\n    UNION ALL" + _NOT_INDEXED_ROWS if case else "")
+    return f"""
+    WITH dev AS ({"SELECT max(CASE WHEN field_name = 'Make' THEN data END) AS make, "
+                  "max(CASE WHEN field_name = 'Model' THEN data END) AS model FROM results.device_info"
+                  if case else "SELECT NULL AS make, NULL AS model"}),
+         entries AS ({rows})
+    SELECT e.*,{_CAMERA if case else _NO_CAMERA},{_PHOTOS if photos else _NO_PHOTOS}
+    FROM entries e CROSS JOIN dev
+    {"LEFT JOIN cache.media_metadata mm ON mm.ui_path = e.ui_path" if case else ""}
+    {"LEFT JOIN gp.local_media lm ON lm.media_store_id = e.media_store_id" if photos else ""}
+    ORDER BY e.media_store_id IS NULL, e.media_store_id, e.path
 """
+
+
+sql_query = [_query(True, True), _query(False, True), _query(True, False), _query(False, False)]
 sql_labels = {
     "media_type": ("media_type_code", {0: "None", 1: "Image", 2: "Audio", 3: "Video", 4: "Playlist",
                                        5: "Subtitle", 6: "Document", "*": "Other"}),

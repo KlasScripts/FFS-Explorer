@@ -83,7 +83,12 @@ into a default in SQL (`COALESCE`), declare readable values in
 `sql_labels` (`'*'` for any other value), and the archive file a stored
 path names in `sql_paths`. A second database of the report is joined as
 `schema.table` once declared in `sql_attach` ({schema: `files` key};
-[Burner](artifacts/android/burner.py)). Another query of the report is a
+[Burner](artifacts/android/burner.py)). `"_case_db"` and `"_case_cache"`
+attach the case's own caseresults.db and casecache.db (the device's make
+and model in `device_info`, the EXIF Process Case read in
+`media_metadata`, the header scan's `header_types`); an optional file the
+archive lacks is not attached, so give a list of queries, the fuller one
+first ([Media Files: Origin](artifacts/android/media_store.py)). Another query of the report is a
 module dict of the same declarations, run with
 `sql_report_rows(paths, that_dict)`; mark one whose columns only feed
 `run()` with `"sql_lookup": True`, and one the report can do without (a

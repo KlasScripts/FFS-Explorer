@@ -286,3 +286,62 @@ def test_media_store_source_worked_out_rules(tmp_path):
     assert rows[1]['source_reasons'] == 'owner: com.discord; folder: Download/; download_uri: https://cdn.discordapp.com/b'
     assert rows[7]['source_reasons'] == 'owner: none recorded; folder: Music/'
     assert rows[1]['in_downloads'] == 'Yes' and rows[0]['in_downloads'] == ''
+
+
+def test_media_files_origin_camera_not_indexed_and_google_photos(tmp_path):
+    cols = ("_id INTEGER PRIMARY KEY, _data TEXT, _display_name TEXT, media_type INTEGER, mime_type TEXT, "
+            "_size INTEGER, owner_package_name TEXT, date_added INTEGER, date_modified INTEGER, datetaken INTEGER, "
+            "date_expires INTEGER, is_trashed INTEGER, is_pending INTEGER, is_favorite INTEGER, is_download INTEGER, "
+            "download_uri TEXT, referer_uri TEXT, width INTEGER, height INTEGER, orientation INTEGER, "
+            "duration INTEGER, latitude REAL, longitude REAL, relative_path TEXT, volume_name TEXT, "
+            "generation_added INTEGER, generation_modified INTEGER, format INTEGER")
+    ext = _db(tmp_path / 'external.db', f"""
+        CREATE TABLE files ({cols});
+        INSERT INTO files (_id, _data, media_type, owner_package_name, relative_path, format) VALUES
+          (1, '/storage/emulated/0/DCIM/Camera/a.jpg', 1, 'com.google.android.GoogleCamera', 'DCIM/Camera/', 0),
+          (2, '/storage/emulated/0/Download/b.jpg', 1, 'com.google.android.gm', 'Download/', 0),
+          (3, '/storage/emulated/0/Pictures/c.png', 1, 'com.android.systemui', 'Pictures/', 0),
+          (4, '/storage/emulated/0/DCIM/d.jpg', 1, 'com.whatsapp', 'DCIM/', 0),
+          (5, '/storage/emulated/0/Music/e.mp3', 2, NULL, 'Music/', 0);
+    """)
+    gp = _db(tmp_path / 'gphotos0.db', """
+        CREATE TABLE local_media (_id INTEGER PRIMARY KEY, dedup_key TEXT, media_store_id INTEGER);
+        CREATE TABLE remote_media (_id INTEGER PRIMARY KEY, dedup_key TEXT);
+        INSERT INTO local_media VALUES (1, 'k1', 1), (2, 'k2', 2);
+        INSERT INTO remote_media VALUES (1, 'k1');
+    """)
+    case = tmp_path / 'case'
+    case.mkdir()
+    _db(case / 'caseresults.db', """
+        CREATE TABLE device_info (field_name TEXT PRIMARY KEY, data TEXT, source TEXT);
+        INSERT INTO device_info VALUES ('Make', 'Google', 'UFD'), ('Model', 'Pixel 7a', 'UFD');
+    """)
+    _db(case / 'casecache.db', """
+        CREATE TABLE media_metadata (ui_path TEXT PRIMARY KEY, taken TEXT, camera TEXT, gps TEXT,
+          taken_offset TEXT);
+        CREATE TABLE header_types (ui_path TEXT PRIMARY KEY, detected_type TEXT);
+        INSERT INTO media_metadata VALUES
+          ('data/media/0/DCIM/Camera/a.jpg', '2024-01-27 13:56:38', 'Google Pixel 7a', '35.6,-78.7', NULL),
+          ('data/media/0/Download/b.jpg', '2024-05-20 08:44:56', 'samsung Galaxy S23', NULL, NULL),
+          ('data/media/0/Pictures/c.png', NULL, NULL, NULL, NULL),
+          ('data/media/0/.hidden/x.jpg', NULL, 'Google Pixel 6', NULL, NULL);
+        INSERT INTO header_types VALUES ('data/media/0/DCIM/Camera/a.jpg', 'Picture'),
+          ('data/media/0/.hidden/x.jpg', 'Picture'), ('data/media/0/Android/data/app/y.jpg', 'Picture'),
+          ('data/media/0/.hidden/notes.txt', 'Text');
+    """)
+    rows = _report('android', 'media_store').run({'external_db': ext, 'gphotos': gp, '_case_dir': str(case)})
+    got = [(r['path'], r['source_worked_out'], r['camera_worked_out'], r['google_photos']) for r in rows]
+    assert got == [
+        ('/storage/emulated/0/DCIM/Camera/a.jpg', 'Camera app on this device',
+         'Same make and model as this device', "Also in Google Photos' cloud list"),
+        ('/storage/emulated/0/Download/b.jpg', 'Saved by an app', 'Different camera',
+         'In Google Photos, on the phone only'),
+        ('/storage/emulated/0/Pictures/c.png', 'Screenshot on this device', "No camera in the file's metadata",
+         'Not in Google Photos'),
+        ('/storage/emulated/0/DCIM/d.jpg', 'Saved by an app', 'EXIF not read (Process Case media metadata)',
+         'Not in Google Photos'),
+        ('/storage/emulated/0/Music/e.mp3', 'Unknown', '', 'Not in Google Photos'),
+        # header scan found it, MediaStore did not; Android/data and non-media left out
+        ('/storage/emulated/0/.hidden/x.jpg', 'Not in Media Store', 'Same make, model differs', 'Not in Google Photos')]
+    assert rows[0]['this_device'] == 'Google Pixel 7a' and rows[0]['exif_gps'] == '35.6,-78.7'
+    assert rows[5]['source_reasons'].startswith('header scan type: Picture')

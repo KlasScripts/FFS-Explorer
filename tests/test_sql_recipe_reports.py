@@ -430,3 +430,29 @@ def test_downloads_codes_headers_and_older_schema(tmp_path):
         (3, 'Pending', 'File chosen by the app', '', None)]
     old = _db(tmp_path / 'old.db', f"CREATE TABLE downloads ({cols}); {rows_sql}")
     assert len(_report('android', 'downloads').run({'downloads': old})) == 3     # no request_headers table
+
+
+def test_media_files_origin_download_manager_url_makes_it_downloaded(tmp_path):
+    ext = _db(tmp_path / 'external.db', """
+        CREATE TABLE files (_id INTEGER PRIMARY KEY, _data TEXT, _display_name TEXT, media_type INTEGER,
+          mime_type TEXT, _size INTEGER, owner_package_name TEXT, date_added INTEGER, date_modified INTEGER,
+          datetaken INTEGER, date_expires INTEGER, is_trashed INTEGER, is_pending INTEGER, is_favorite INTEGER,
+          is_download INTEGER, download_uri TEXT, referer_uri TEXT, width INTEGER, height INTEGER,
+          orientation INTEGER, duration INTEGER, latitude REAL, longitude REAL, relative_path TEXT,
+          volume_name TEXT, generation_added INTEGER, generation_modified INTEGER, format INTEGER);
+        INSERT INTO files (_id, _data, media_type, owner_package_name, relative_path, format) VALUES
+          (1, '/storage/emulated/0/Download/a.jpg', 1, 'com.example.chat', 'Download/', 0),
+          (2, '/storage/emulated/0/DCIM/Camera/b.jpg', 1, 'com.sec.android.app.camera', 'DCIM/Camera/', 0);
+    """)
+    dl = _db(tmp_path / 'downloads.db', """
+        CREATE TABLE downloads (_id INTEGER PRIMARY KEY, uri TEXT, notificationpackage TEXT, _data TEXT,
+          lastmod INTEGER);
+        INSERT INTO downloads VALUES (1, 'https://old.example/a.jpg', 'com.example.chat',
+          '/storage/emulated/0/Download/a.jpg', 1), (2, 'https://cdn.example/a.jpg', 'com.example.chat',
+          '/storage/emulated/0/Download/a.jpg', 5);
+    """)
+    rows = _report('android', 'media_store').run({'external_db': ext, 'downloads': dl})
+    assert [(r['media_store_id'], r['source_worked_out'], r['dm_source_url'], r['dm_requested_by']) for r in rows] == [
+        (1, 'Downloaded', 'https://cdn.example/a.jpg', 'com.example.chat'),     # the latest download to that path
+        (2, 'Camera app on this device', None, None)]
+    assert rows[0]['source_reasons'].endswith('; Download Manager: https://cdn.example/a.jpg (requested by com.example.chat)')

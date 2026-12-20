@@ -42,7 +42,10 @@ description = (
     "by com.android.shell = the shell user (adb or a shell command, e.g. files pushed over USB); "
     "written by the download manager with no URL = Download manager; any other owner = Saved by "
     "an app (named in reasons: a messaging app, a social app, a gallery vault...); no owner = "
-    "Unknown (files from before Android 10 or found by a media scan).\n\n"
+    "Unknown (files from before Android 10 or found by a media scan). Then, if the Download "
+    "Manager (downloads.db) has a URL for a download saved to the file's path, an app-saved or "
+    "unknown file is Downloaded, and the reasons add that URL and the app that requested it "
+    "(Download Manager columns; the Downloads report has every download).\n\n"
     "Camera vs this device (worked out) compares the camera make and model in the file's own "
     "metadata (EXIF, as Process Case read it) with the make and model the case read for this "
     "device (its name, or its build.prop model code, Hardware ID: a Samsung writes SM-S536DL in "
@@ -75,7 +78,8 @@ optional_files = {
     "external_db_wal": "databases/external.db-wal",
     "external_db_shm": "databases/external.db-shm",
 }
-timestamp_fields = {"date_added": "s", "date_modified": "s", "date_taken": "ms", "date_expires": "s"}
+timestamp_fields = {"date_added": "s", "date_modified": "s", "date_taken": "ms", "date_expires": "s",
+                    "dm_last_changed": "ms"}
 timeline_fields = {
     "date_added": {
         "meaning": "File added to Android's media database (MediaStore date_added)",
@@ -95,7 +99,8 @@ timeline_fields = {
                     "offset, how MediaProvider turned local time into UTC is not established."),
     },
 }
-timeline_skip = {"date_expires": "When a trashed or pending file is due to be removed: a deadline, not an event."}
+timeline_skip = {"date_expires": "When a trashed or pending file is due to be removed: a deadline, not an event.",
+                 "dm_last_changed": "The Download Manager's time for the file; on the Timeline from the Downloads report."}
 core_fields = ["path", "file_link", "media_type", "mime_type", "size", "source_worked_out",
                "source_reasons", "camera_worked_out", "exif_camera", "google_photos", "owner", "date_added",
                "date_modified", "date_taken", "in_downloads", "download_uri", "trashed", "pending", "favourite",
@@ -104,11 +109,12 @@ media_fields = ["file_link"]
 link_fields = ["file_link"]
 column_labels = {"camera_worked_out": "Camera vs this device (worked out)", "exif_camera": "Camera (EXIF)",
                  "exif_taken": "Taken (EXIF, as written)", "exif_taken_offset": "Taken offset (EXIF)",
-                 "exif_gps": "GPS (EXIF)", "this_device": "This device (case)", "google_photos": "Google Photos",
+                 "exif_gps": "GPS (EXIF)", "dm_source_url": "Download Manager: URL",
+                 "dm_requested_by": "Download Manager: requested by", "dm_last_changed": "Download Manager: last changed", "this_device": "This device (case)", "google_photos": "Google Photos",
                  "source_worked_out": "Source (worked out)", "source_reasons": "Source: reasons", "file_link": "File", "in_downloads": "In Downloads collection", "download_uri": "Downloaded from", "referer_uri": "Download page", "file_in_archive": "File in archive", "date_taken": "Taken",
                  "date_expires": "Expires", "owner": "Owner (app)", "media_store_id": "Media store id"}
 byte_fields = ["size"]
-hidden_fields = ["ui_path"]
+hidden_fields = ["ui_path", "source_base", "reasons_base"]
 
 # The SQLite recipe (sql_recipe): the shared code runs this query, joining
 # the case's own databases (device_info: make and model; media_metadata: the
@@ -120,7 +126,9 @@ sql_file = "external_db"
 sql_table = "files"
 optional_files["gphotos"] = "../com.google.android.apps.photos/databases/gphotos0.db"
 optional_files["gphotos_wal"] = "../com.google.android.apps.photos/databases/gphotos0.db-wal"
-sql_attach = {"gp": "gphotos", "results": "_case_db", "cache": "_case_cache"}
+optional_files["downloads"] = "../com.android.providers.downloads/databases/downloads.db"
+optional_files["downloads_wal"] = "../com.android.providers.downloads/databases/downloads.db-wal"
+sql_attach = {"gp": "gphotos", "results": "_case_db", "cache": "_case_cache", "dl": "downloads"}
 
 # Source (worked out): the first rule that fits; not recorded by Android.
 _SOURCE = """
@@ -136,11 +144,11 @@ _SOURCE = """
                 WHEN OPTIONAL(f.owner_package_name) LIKE 'com.android.providers.downloads%'
                 THEN 'Download manager (no source URL)'
                 WHEN COALESCE(OPTIONAL(f.owner_package_name), '') <> '' THEN 'Saved by an app'
-                ELSE 'Unknown' END AS source_worked_out,
+                ELSE 'Unknown' END AS source_base,
            'owner: ' || COALESCE(NULLIF(OPTIONAL(f.owner_package_name), ''), 'none recorded')
              || '; folder: ' || COALESCE(f.relative_path, '')
              || CASE WHEN COALESCE(OPTIONAL(f.download_uri), '') <> ''
-                     THEN '; download_uri: ' || OPTIONAL(f.download_uri) ELSE '' END AS source_reasons"""
+                     THEN '; download_uri: ' || OPTIONAL(f.download_uri) ELSE '' END AS reasons_base"""
 
 _MEDIA_STORE_ROWS = f"""
     SELECT f.rowid AS raw_rowid, f._id AS media_store_id, f._data AS path,
@@ -206,23 +214,48 @@ _NO_PHOTOS = """
            'Google Photos database not on the phone' AS google_photos"""
 
 
-def _query(photos: bool, case: bool) -> str:
+# The Download Manager's latest record of a download saved to the file's path.
+_DOWNLOAD = """(SELECT {col} FROM dl.downloads {a} WHERE {a}._data = e.path ORDER BY {a}.lastmod DESC LIMIT 1)"""
+_DOWNLOADS = f"""
+           {_DOWNLOAD.format(col='d1.uri', a='d1')} AS dm_source_url,
+           {_DOWNLOAD.format(col='d2.notificationpackage', a='d2')} AS dm_requested_by,
+           {_DOWNLOAD.format(col='d3.lastmod', a='d3')} AS dm_last_changed"""
+_NO_DOWNLOADS = """
+           NULL AS dm_source_url, NULL AS dm_requested_by, NULL AS dm_last_changed"""
+# Source (worked out) and its reasons: the rule above, then a Download
+# Manager URL makes an app-saved or unknown file Downloaded.
+_FINAL_SOURCE = """
+    SELECT x.*,
+           CASE WHEN x.source_base IN ('Saved by an app', 'Unknown', 'Download manager (no source URL)')
+                     AND x.dm_source_url LIKE 'http%' THEN 'Downloaded'
+                ELSE x.source_base END AS source_worked_out,
+           x.reasons_base || CASE WHEN x.dm_source_url IS NOT NULL
+                THEN '; Download Manager: ' || x.dm_source_url
+                     || COALESCE(' (requested by ' || x.dm_requested_by || ')', '') ELSE '' END AS source_reasons
+    FROM ({inner}) x"""
+
+
+def _query(photos: bool, case: bool, downloads: bool) -> str:
     rows = _MEDIA_STORE_ROWS + ("\n    UNION ALL" + _NOT_INDEXED_ROWS if case else "")
-    return f"""
+    inner = f"""
     WITH dev AS ({"SELECT max(CASE WHEN field_name = 'Make' THEN data END) AS make, "
                   "max(CASE WHEN field_name = 'Model' THEN data END) AS model, "
                   "max(CASE WHEN field_name = 'Hardware ID' THEN data END) AS code FROM results.device_info"
                   if case else "SELECT NULL AS make, NULL AS model, NULL AS code"}),
          entries AS ({rows})
-    SELECT e.*,{_CAMERA if case else _NO_CAMERA},{_PHOTOS if photos else _NO_PHOTOS}
+    SELECT e.*,{_CAMERA if case else _NO_CAMERA},{_PHOTOS if photos else _NO_PHOTOS},{_DOWNLOADS if downloads else _NO_DOWNLOADS}
     FROM entries e CROSS JOIN dev
     {"LEFT JOIN cache.media_metadata mm ON mm.ui_path = e.ui_path" if case else ""}
-    {"LEFT JOIN gp.local_media lm ON lm.media_store_id = e.media_store_id" if photos else ""}
-    ORDER BY e.media_store_id IS NULL, e.media_store_id, e.path
+    {"LEFT JOIN gp.local_media lm ON lm.media_store_id = e.media_store_id" if photos else ""}"""
+    return _FINAL_SOURCE.format(inner=inner) + """
+    ORDER BY x.media_store_id IS NULL, x.media_store_id, x.path
 """
 
 
-sql_query = [_query(True, True), _query(False, True), _query(True, False), _query(False, False)]
+# Every combination, the fullest first: the first that runs is used.
+sql_query = [_query(p, c, d) for c, p, d in sorted(
+    ((c, p, d) for c in (True, False) for p in (True, False) for d in (True, False)),
+    key=lambda t: (-t[0] * 2 - t[1] - t[2], not t[0]))]
 sql_labels = {
     "media_type": ("media_type_code", {0: "None", 1: "Image", 2: "Audio", 3: "Video", 4: "Playlist",
                                        5: "Subtitle", 6: "Document", "*": "Other"}),

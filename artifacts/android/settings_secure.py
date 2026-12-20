@@ -105,44 +105,26 @@ record_source = [
 _WANTED = {"android_id", "bluetooth_name", "bluetooth_address", "mock_location"}
 
 
+xml_file = "settings_secure"
+xml_rows = ".//setting"
+xml_columns = {"name": "@name", "value": "@value"}
+
+
 def run(paths):
-    import ccl_abx
-    from xml_spans import parse_with_spans
+    from xml_recipe import xml_report_rows
 
-    with open(paths["settings_secure"], "rb") as f:
-        raw = f.read()
-
-    # Plain XML first (Android 10 and earlier ship this file that way),
-    # ABX otherwise -- same order app_intelligence.py's existing
-    # packages.xml/runtime-permissions.xml handling already uses. Every
-    # real archive this project has checked is ABX, but a device this
-    # old genuinely isn't, and this doesn't cost anything to check.
-    if ccl_abx.is_abx(raw):
-        try:
-            root, spans = parse_with_spans(raw)
-        except Exception:
-            return []
-    else:
-        try:
-            root, spans = parse_with_spans(raw)
-        except Exception:
-            return []
-
-    found, where = {}, {}
-    for setting in root.iter("setting"):
-        name = setting.get("name")
-        if name in _WANTED:
-            found[name] = setting.get("value", "")
-            where[name] = spans.get(id(setting))
-
+    # One row of the wanted settings; a name stored twice: its last value.
+    rows = xml_report_rows(paths, globals(), missing=None)
+    if rows is None:
+        return []                       # the file does not parse
+    settings = {r["name"]: r for r in rows if r["name"] in _WANTED}
     ui_path = f"{paths['_app_base_ui_path']}/settings_secure.xml"
-
     return [{
-        "android_id": found.get("android_id", ""),
-        "bluetooth_name": found.get("bluetooth_name", ""),
-        "bluetooth_address": found.get("bluetooth_address", ""),
-        "mock_location_enabled": found.get("mock_location", ""),
+        "android_id": settings.get("android_id", {}).get("value", ""),
+        "bluetooth_name": settings.get("bluetooth_name", {}).get("value", ""),
+        "bluetooth_address": settings.get("bluetooth_address", {}).get("value", ""),
+        "mock_location_enabled": settings.get("mock_location", {}).get("value", ""),
         "raw_ui_path": ui_path,
-        **{f"{col}_{k}": (where[name][i] if where.get(name) else "")
-           for name, col in _SOURCES for i, k in enumerate(("offset", "length"))},
+        **{f"{col}_{k}": settings[name][f"raw_{k}"] if name in settings else ""
+           for name, col in _SOURCES for k in ("offset", "length")},
     }]

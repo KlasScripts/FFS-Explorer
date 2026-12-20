@@ -106,6 +106,13 @@ own `caseresults.db` is `sql_file: "_case_db"` ([Device Info](artifacts/ios/devi
 No report opens a database or runs SQL itself
 (`tests/test_reports_declare_sql.py`).
 
+**XML (text or ABX): the elements are the declaration.** `xml_file`,
+`xml_rows` (an ElementTree path; each element found is a row) and
+`xml_columns` (`"@attr"`, `"@attr:int"`, `"tag()"`, `"text()"`,
+`"other(@a,@b)"`); every row gets `raw_ui_path` and the element's bytes
+for Record hex ([Notification Snooze](artifacts/android/notification_snooze.py),
+no `run()`; `app/xml_recipe.py`).
+
 **Files no row names.** An app folder whose files the report's rows point
 to (WhatsApp's `Message/Media`) can declare `unreferenced_files`: one
 report per entry, made by the runner and listed under the main report,

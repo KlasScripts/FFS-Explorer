@@ -48,7 +48,8 @@ def test_notification_history_records_each_notification():
 
 
 def test_notification_snooze_records_each_element(tmp_path):
-    mod = _load('artifacts/android/notification_snooze.py')
+    from artifact_runner import load_artifacts
+    mod = dict(load_artifacts('android')[0])['notification_snooze']     # run() from the XML recipe
     raw = (b'<?xml version="1.0"?><notification-policy><snoozed-notifications>'
            b'<notification key="k1" time="1700000000000" />'
            b'<notification key="k2" time="1700000001000"></notification>'
@@ -164,6 +165,7 @@ def test_every_file_sourced_report_says_where_its_rows_are():
                 continue
             field = entry.get('offset_field', 'raw_offset')
             if not (f'"{field}"' in src or f"'{field}'" in src or 'span_fields' in src
-                    or ('_offset' in field and 'xml_spans' in src)):
+                    or ('_offset' in field and ('xml_spans' in src or 'xml_rows' in src))
+                    or 'xml_rows' in src):     # the XML recipe gives each element's bytes
                 missing.append((os.path.basename(path), entry.get('label')))
     assert not missing, missing

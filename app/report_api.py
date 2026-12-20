@@ -67,6 +67,10 @@ DECLARATIONS = {
     'sql_media_links': "{column: (BLOB column, table, database column, rowid column)} the embedded-media sweep's file for it.",
     'sql_archive_file': "Instead of sql_file: a database's path in the archive (copied out with its -wal/-shm).",
     'sql_optional': "True: an error of the query is a run-log line and no rows (the report can do without it).",
+    # the XML recipe (xml_recipe.xml_report_rows: no run() needed)
+    'xml_file': "The files key of the XML file (text or ABX).",
+    'xml_rows': "An ElementTree path from the root: each element found is a row.",
+    'xml_columns': "{column: '@attr' | '@attr:int' | 'tag()' | 'text()' | 'other(@a,@b)'} read from each row's element.",
     # messaging
     'chat_groups': "How rows group into chats (see CHAT_GROUPS_KEYS).",
     # deleted and changed records

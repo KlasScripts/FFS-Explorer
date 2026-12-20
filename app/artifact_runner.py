@@ -1276,6 +1276,14 @@ def _load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple
                         sql_recipe.sql_report_rows(paths, _m))
                 if getattr(mod, 'sql_table', None) and not hasattr(mod, 'record_source'):
                     mod.record_source = sql_recipe.default_record_source(mod)
+            if getattr(mod, 'xml_rows', None):
+                # the XML recipe: the shared code reads the declared elements
+                import xml_recipe
+                if not hasattr(mod, 'run'):
+                    mod.run = lambda paths, _m=mod: xml_recipe.xml_report_rows(paths, _m)
+                if not hasattr(mod, 'record_source'):
+                    mod.record_source = [{"label": getattr(mod, 'name', script_name),
+                                          "ui_path_field": "raw_ui_path"}]
             if getattr(mod, 'biome_stream', None):
                 # the Biome recipe: the shared code reads the declared stream
                 import segb_records

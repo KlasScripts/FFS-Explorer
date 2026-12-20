@@ -28,41 +28,9 @@ record_source = [
 hidden_fields = ["raw_offset", "raw_length"]
 
 
-def _ms(value):
-    if value in (None, ""):
-        return ""
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return ""
-
-
-def run(paths):
-    with open(paths["notification_policy"], "rb") as handle:
-        raw = handle.read()
-    try:
-        from xml_spans import parse_with_spans, span_fields
-        root, spans = parse_with_spans(raw)
-    except Exception as exc:
-        from artifact_runner import log_note
-        log_note(f"{paths['notification_policy']} could not be parsed ({exc}); nothing read from it")
-        return []
-
-    ui_path = f"{paths['_app_base_ui_path']}/notification_policy.xml"
-    rows = []
-    for parent in root.iter("snoozed-notifications"):
-        for child in list(parent):
-            other = "; ".join(
-                f"{name}={value}"
-                for name, value in sorted(child.attrib.items())
-                if name not in {"time", "key"}
-            )
-            rows.append({
-                "reminder_time": _ms(child.get("time")),
-                "notification_key": child.get("key", ""),
-                "element": child.tag,
-                "other_attributes": other,
-                "raw_ui_path": ui_path,
-                **span_fields(spans, child),
-            })
-    return rows
+# Each snoozed notification: a child element of snoozed-notifications, its
+# time attribute the reminder time (Unix ms) and key the notification key.
+xml_file = "notification_policy"
+xml_rows = ".//snoozed-notifications/*"
+xml_columns = {"reminder_time": "@time:int", "notification_key": "@key", "element": "tag()",
+               "other_attributes": "other(@time,@key)"}

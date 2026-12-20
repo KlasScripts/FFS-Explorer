@@ -26,40 +26,31 @@ record_source = [
 hidden_fields = ["raw_offset", "raw_length"]
 
 
+xml_file = "settings_secure"
+xml_rows = ".//setting[@name='notification_history_enabled']"
+xml_columns = {"stored_value": "@value"}
+
+
 def run(paths):
-    with open(paths["settings_secure"], "rb") as handle:
-        raw = handle.read()
-    try:
-        from xml_spans import parse_with_spans, span_fields
-        root, spans = parse_with_spans(raw)
-    except Exception as exc:
-        from artifact_runner import log_note
-        log_note(f"{paths['settings_secure']} could not be parsed ({exc}); nothing read from it")
-        return []
+    from xml_recipe import xml_report_rows
 
-    stored = None
-    where = {"raw_offset": "", "raw_length": ""}
-    for setting in root.iter("setting"):
-        if setting.get("name") == "notification_history_enabled":
-            stored = setting.get("value", "")
-            where = span_fields(spans, setting)
-            break
-
-    if stored is None:
-        status = "not set"
-        stored = ""
-    elif stored == "1":
-        status = "enabled"
-    elif stored == "0":
-        status = "disabled"
+    found = xml_report_rows(paths, globals(), missing=None)
+    if found is None:
+        return []                       # the file does not parse: nothing is claimed
+    if found:
+        row = found[0]
+        stored = row["stored_value"]
+        status = {"1": "enabled", "0": "disabled"}.get(stored, "other")
     else:
-        status = "other"
-
+        row = {"raw_ui_path": f"{paths['_app_base_ui_path']}/settings_secure.xml",
+               "raw_offset": "", "raw_length": ""}
+        stored, status = "", "not set"
     user = paths["_app_base_ui_path"].rstrip("/").rsplit("/", 1)[-1]
     return [{
         "user": user,
         "stored_value": stored,
         "status": status,
-        "raw_ui_path": f"{paths['_app_base_ui_path']}/settings_secure.xml",
-        **where,
+        "raw_ui_path": row["raw_ui_path"],
+        "raw_offset": row["raw_offset"],
+        "raw_length": row["raw_length"],
     }]

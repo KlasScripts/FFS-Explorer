@@ -542,19 +542,21 @@
     "android:notification_history_setting": {
       "changelog": {
         "2": "A settings file that cannot be parsed is now named in the run log instead of returning nothing silently.",
-        "3": "Record hex opens the notification_history_enabled setting's element (B-103)."
+        "3": "Record hex opens the notification_history_enabled setting's element (B-103).",
+        "4": "XML recipe: the setting is declared; run() keeps the status. An unparsable file still lists nothing (it is not called 'not set'). Report rows unchanged on the test images and on test files."
       },
-      "hash": "83ef49723889e37c",
-      "version": 3
+      "hash": "50a5989e7426e3cd",
+      "version": 4
     },
     "android:notification_snooze": {
       "changelog": {
         "2": "A notification policy file that cannot be parsed is now named in the run log instead of returning nothing silently.",
         "3": "Record hex opens each snoozed notification's element in notification_policy.xml (B-103).",
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "XML recipe: the snoozed notifications are declared (xml_rows, xml_columns); no run(). Report rows unchanged on the test images and on test files."
       },
-      "hash": "0af740bdb3ca5e6e",
-      "version": 4
+      "hash": "0fb4a9bc95d5c2ae",
+      "version": 5
     },
     "android:opened_files_deleted": {
       "changelog": {
@@ -620,10 +622,11 @@
     "android:settings_secure": {
       "changelog": {
         "1": "New parser -- exercises app/ccl_abx.py's ABX decoder (including this session's own two real correctness fixes) against a real shipped parser, the ABX counterpart to ios/wifi_known_networks.py's bplist demonstration. Modeled on ALEAPP's own settingsSecure.py (android_id/bluetooth_name/bluetooth_address/mock_location), reshaped into named columns matching this project's own convention. settings_secure.xml is real ABX on all three of this project's own Android archives, and is one of the exact files that failed outright before this session's own multi-root fix. Verified: real values on all three archives; the decoded Bluetooth MAC on Android 14 JoshHickman matches that archive's own documented ground truth bt_mac exactly.",
-        "2": "Record hex opens each value's own setting element; pick which beside Record (B-103)."
+        "2": "Record hex opens each value's own setting element; pick which beside Record (B-103).",
+        "3": "XML recipe: the settings are declared; run() keeps the one-row summary. An unparsable file is now a run-log line. Report rows unchanged on the test images and on test files."
       },
-      "hash": "656a2f3e7af16779",
-      "version": 2
+      "hash": "207d5b2390717fbb",
+      "version": 3
     },
     "android:timezone_report": {
       "changelog": {

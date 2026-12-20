@@ -22,19 +22,14 @@ optional_files = {
 
 
 # Raw values (never a formatted string) so the Report table can display
-# them per the case's timestamp-display setting. "timestamp" is this
-# module's own run() output for "created_time"; "created_time" is the same
-# column's raw SQL name as it appears on a carved/recovered chat_history
-# row instead (carving dumps the table's own column names verbatim). Both
-# are Unix epoch milliseconds.
-timestamp_fields = {"timestamp": "ms", "created_time": "ms"}
+# them per the case's timestamp-display setting. "timestamp" is
+# chat_history.created_time, Unix epoch milliseconds.
+timestamp_fields = {"timestamp": "ms"}
 # What each time means on the Timeline (2026-12-19).
 timeline_fields = {'timestamp': {'meaning': 'Message time (LINE chat_history.created_time)',
                                  'event': 'direction',
                                  'app_name': 'LINE',
                                  'detail': ['conversation', 'sender', 'message', 'event']}}
-timeline_skip = {'created_time': 'an older name for this value (deleted-records reports use it); '
-                                 'not a column of this report'}
 
 # Checked directly against the real schema before declaring this (PRAGMA
 # table_info), not assumed: chat_history.id IS a genuine
@@ -61,7 +56,6 @@ record_source = [
 _ATTACH_IMAGE = 1
 _ATTACH_LOCATION = 15
 _TYPE_CALL = 4
-_LOC_SCALE = 1_000_000  # location_latitude/longitude are degrees * 1e6
 
 
 def _parse_call_params(parameter):
@@ -76,58 +70,71 @@ def _parse_call_params(parameter):
 # table of them (see ArtifactViewerMixin._art_chat_groups).
 chat_groups = {"key": "raw_chat_id", "name": ["conversation"], "sent": ["Outgoing"], "system": ["System"], "media": ["attachment", "image_uri"], "time": "timestamp", "participants": ["sender"], "members": "chat_members", "deleted": {"recovered": ["True"]}, "call_pattern": r"\bcall\b", "call_field": "event", "type": "chat_type"}
 
-def _line_chat_members(r, chat_members, chat_names, contact_names):
-    """Everyone in the chat (Chat Groups summary only), as at extraction:
-    "Me", then the 1:1 peer (chat_id is the peer's mid) or chat_member."""
-    cid = r["chat_id"]
-    members = [m for m in chat_members.get(cid, []) if m]
-    if not members or members == [cid]:
-        return f"Me, {chat_names.get(cid) or contact_names.get(cid) or cid}"
-    return ", ".join(["Me"] + [contact_names.get(m) or m for m in members])
+
+sql_file = "naver_line"
+# chat.rowid is fetched alongside chat_id: chat_id is a TEXT PRIMARY KEY
+# (confirmed via PRAGMA table_info, not assumed), so it is NOT chat's own
+# rowid; record_source's "Chat" entry needs the genuine rowid.
+# reactions.server_message_id -> chat_history.server_id (both text form of
+# the same server-assigned message id); a message can have more than one
+# reaction (one per member), all listed in that row's reactions column.
+# message is chat_history.content exactly as stored. A call, a location,
+# an image or a contentless system row is named in event (run()); the
+# details go in their own columns, never into the text. "Image" is in
+# attachment on an image row even when no local file path is stored (both
+# image rows on the Android 14 test image), so Chat Groups still counts it
+# as media. location_latitude/longitude are degrees * 1e6.
+sql_query = """
+    SELECT COALESCE(NULLIF(c.chat_name, ''), '[no chat name — raw chat_id=' || IFNULL(h.chat_id, 'None') || ']')
+               AS conversation,
+           h.created_time AS timestamp, NULL AS sender, NULL AS chat_members, NULL AS chat_type,
+           NULL AS direction, h.content AS message, NULL AS event,
+           COALESCE(h.from_mid, '') AS from_mid,
+           CASE WHEN h.attachement_type = 1 THEN 'Image' ELSE '' END AS attachment,
+           CASE WHEN h.attachement_type = 1 THEN COALESCE(h.attachement_local_uri, '') ELSE '' END AS image_uri,
+           CASE WHEN h.attachement_type = 15 THEN COALESCE(h.location_name, '') ELSE '' END AS location_name,
+           CASE WHEN h.attachement_type = 15 THEN COALESCE(h.location_address, '') ELSE '' END AS location_address,
+           CASE WHEN h.attachement_type = 15 THEN h.location_latitude / 1000000.0 END AS latitude,
+           CASE WHEN h.attachement_type = 15 THEN h.location_longitude / 1000000.0 END AS longitude,
+           COALESCE((SELECT group_concat(rt, ', ') FROM
+                        (SELECT CAST(x.reaction_type AS TEXT) AS rt FROM reactions x
+                         WHERE CAST(x.server_message_id AS TEXT) = COALESCE(h.server_id, '')
+                         ORDER BY x.rowid)), '') AS reactions,
+           h.id AS raw_message_id, h.chat_id AS raw_chat_id, c.rowid AS raw_chat_rowid,
+           0 AS recovered, 'chat_history' AS source_table,
+           h.type AS _type, h.parameter AS _parameter, h.attachement_type AS _attachment_type,
+           c.chat_name AS _chat_name
+    FROM chat_history h
+    LEFT JOIN chat c ON c.chat_id = h.chat_id
+    ORDER BY h.chat_id, h.created_time, h.id
+"""
+sql_labels = {"recovered": ("recovered", {0: False})}
+
+# contacts.m_id -> display name; empty on the extraction this was built
+# against (no contacts synced), but joined for cases where it isn't.
+_CONTACTS = {"sql_file": "naver_line", "sql_query": """
+    SELECT m_id, COALESCE(NULLIF(name, ''), NULLIF(server_name, ''), NULLIF(custom_name, '')) AS name
+    FROM contacts
+    WHERE COALESCE(NULLIF(name, ''), NULLIF(server_name, ''), NULLIF(custom_name, '')) IS NOT NULL
+"""}
+# Recipients (2026-10-24): a 1:1 chat's chat_id IS the peer's mid; a
+# group's members are chat_member (at extraction). The local user has no
+# mid in this database (from_mid is blank on their messages), so "Me".
+_CHAT_MEMBERS = {"sql_file": "naver_line", "sql_query": "SELECT chat_id, mid FROM chat_member"}
+
 
 def run(paths):
-    from artifact_runner import missing_ref_label, open_db_readonly
+    from artifact_runner import missing_ref_label
+    from sql_recipe import sql_report_rows, without_working_columns
 
-    conn = open_db_readonly(paths["naver_line"])
-
-    # rowid fetched explicitly alongside chat_id -- chat_id itself is a
-    # TEXT PRIMARY KEY (confirmed via PRAGMA table_info, not assumed), so
-    # it is NOT chat's own real rowid the way an INTEGER PRIMARY KEY would
-    # be; record_source's "Chat" entry needs the genuine rowid to cite the
-    # correct bytes, not a guess.
-    chat_rows = conn.execute("SELECT rowid, chat_id, chat_name FROM chat").fetchall()
-    chat_names = {r["chat_id"]: r["chat_name"] for r in chat_rows}
-    # Recipients (2026-10-24): a 1:1 chat's chat_id IS the peer's mid; a
-    # group's members are chat_member (at extraction). The local user has no
-    # mid in this database (from_mid is blank on their messages), so "Me".
+    contact_names = {r["m_id"]: r["name"] for r in sql_report_rows(paths, _CONTACTS)}
     chat_members = {}
-    for cid, mid in conn.execute("SELECT chat_id, mid FROM chat_member"):
-        chat_members.setdefault(cid, []).append(mid)
-    chat_rowid_by_chat_id = {r["chat_id"]: r["rowid"] for r in chat_rows}
-    # contacts.m_id -> display name; empty on the extraction this was built
-    # against (no contacts synced), but joined for cases where it isn't.
-    contact_names = {r["m_id"]: (r["name"] or r["server_name"] or r["custom_name"])
-                     for r in conn.execute("SELECT m_id, name, server_name, custom_name FROM contacts")
-                     if r["name"] or r["server_name"] or r["custom_name"]}
-    # reactions.server_message_id -> chat_history.server_id (both text form
-    # of the same server-assigned message id); a message can have more than
-    # one reaction (one per member), all listed in that row's reactions column.
-    reactions_by_server_id = {}
-    for r in conn.execute("SELECT server_message_id, reaction_type FROM reactions"):
-        reactions_by_server_id.setdefault(str(r["server_message_id"]), []).append(r["reaction_type"])
+    for r in sql_report_rows(paths, _CHAT_MEMBERS):
+        chat_members.setdefault(r["chat_id"], []).append(r["mid"])
 
-    rows = conn.execute("""
-        SELECT id, server_id, type, chat_id, from_mid, content, created_time,
-               attachement_type, attachement_local_uri,
-               location_name, location_address, location_latitude, location_longitude,
-               parameter
-        FROM chat_history
-        ORDER BY chat_id, created_time, id
-    """).fetchall()
-
-    out = []
+    rows = sql_report_rows(paths, globals())
     for r in rows:
-        conversation = chat_names.get(r["chat_id"]) or missing_ref_label("chat name", "chat_id", r["chat_id"])
+        cid = r["raw_chat_id"]
         # from_mid is populated with the peer's mid on a message the peer
         # sent, and left NULL/blank for anything the local user sent —
         # confirmed against ground truth on every call/message/location row
@@ -142,16 +149,10 @@ def run(paths):
         # extraction that actually varies with direction.
         incoming = bool(r["from_mid"])
         direction = "Incoming" if incoming else "Outgoing"
-        sender = (contact_names.get(r["from_mid"], missing_ref_label("contact record", "mid", r["from_mid"]))
-                 if incoming else "[local user]")
-
-        # message is chat_history.content exactly as stored. A call, a
-        # location, an image or a contentless system row is named in event;
-        # the details go in their own columns, never into the text.
-        lat = r["location_latitude"] / _LOC_SCALE if r["location_latitude"] is not None else None
-        lng = r["location_longitude"] / _LOC_SCALE if r["location_longitude"] is not None else None
-        if r["type"] == _TYPE_CALL:
-            params = _parse_call_params(r["parameter"])
+        r["sender"] = (contact_names.get(r["from_mid"], missing_ref_label("contact record", "mid", r["from_mid"]))
+                       if incoming else "[local user]")
+        if r["_type"] == _TYPE_CALL:
+            params = _parse_call_params(r["_parameter"])
             kind = {"A": "audio", "V": "video"}.get(params.get("TYPE"), params.get("TYPE"))
             result = params.get("RESULT")
             dur_ms = params.get("DURATION")
@@ -164,50 +165,29 @@ def run(paths):
                 # completed) — pass any other value through literally rather
                 # than inventing a missed/declined/failed label for it.
                 event = f"{event}, result {result}"
-        elif r["attachement_type"] == _ATTACH_LOCATION:
+        elif r["_attachment_type"] == _ATTACH_LOCATION:
             event = "Location"
-        elif r["attachement_type"] == _ATTACH_IMAGE:
+        elif r["_attachment_type"] == _ATTACH_IMAGE:
             event = "Image"
-        elif not r["content"]:
+        elif not r["message"]:
             # type 33 rows (e.g. the friend-added system event) carry no
             # content and no attachment — surface rather than silently drop.
             # Their from_mid is blank like a sent row's, but nobody sent
             # them: Direction is System, never Outgoing.
-            event = f"System event, type {r['type']}"
+            event = f"System event, type {r['_type']}"
             direction = "System"
         else:
             event = ""
-        is_location = r["attachement_type"] == _ATTACH_LOCATION
-        reacts = reactions_by_server_id.get(r["server_id"] or "")
-
-        out.append({
-            "conversation": conversation,
-            "timestamp": r["created_time"],
-            "sender": sender,
-            "chat_members": _line_chat_members(r, chat_members, chat_names, contact_names),
-            "chat_type": ("Group" if [m for m in chat_members.get(r["chat_id"], []) if m]
-                          not in ([], [r["chat_id"]]) else "1:1"),
-            "direction": direction,
-            "message": r["content"],
-            "event": event,
-            "from_mid": r["from_mid"] or "",
-            # "Image" on an image row even when no local file path is stored
-            # (both image rows on the Android 14 test image), so Chat Groups
-            # still counts it as media.
-            "attachment": "Image" if r["attachement_type"] == _ATTACH_IMAGE else "",
-            "image_uri": (r["attachement_local_uri"] or "") if r["attachement_type"] == _ATTACH_IMAGE else "",
-            "location_name": (r["location_name"] or "") if is_location else "",
-            "location_address": (r["location_address"] or "") if is_location else "",
-            "latitude": lat if is_location else None,
-            "longitude": lng if is_location else None,
-            "reactions": ", ".join(str(x) for x in reacts) if reacts else "",
-            "raw_message_id": r["id"],
-            "raw_chat_id": r["chat_id"],
-            "raw_chat_rowid": chat_rowid_by_chat_id.get(r["chat_id"]),
-            "recovered": False,
-            "source_table": "chat_history",
-        })
-    return out
+        r["direction"], r["event"] = direction, event
+        members = [m for m in chat_members.get(cid, []) if m]
+        r["chat_type"] = "Group" if members not in ([], [cid]) else "1:1"
+        # Everyone in the chat (Chat Groups summary only), as at extraction:
+        # "Me", then the 1:1 peer (chat_id is the peer's mid) or chat_member.
+        if not members or members == [cid]:
+            r["chat_members"] = f"Me, {r['_chat_name'] or contact_names.get(cid) or cid}"
+        else:
+            r["chat_members"] = ", ".join(["Me"] + [contact_names.get(m) or m for m in members])
+    return without_working_columns(rows)
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
@@ -234,7 +214,7 @@ deleted_tables = [{'script': 'line_deleted',
                  'Values are as stored: no code is turned into a word here unless it was '
                  'checked against a test image.\n'
                  '\n'
-                 'created_time and delivered_time are Unix milliseconds, as in the Line '
+                 'timestamp (created_time) and delivered_time are Unix milliseconds, as in the Line '
                  'report.\n'
                  '\n'
                  'Checked 2026-11-21 on the Josh Hickman Android 14 image: 0 records. Found '
@@ -242,8 +222,8 @@ deleted_tables = [{'script': 'line_deleted',
                  'against naver_line has no WAL and its live pages held nothing recoverable; '
                  'the one deleted message there survived only in the full-text-search index '
                  '(see LINE — Recovered (full-text search index)).',
-  'timestamp_fields': {'created_time': 'ms', 'delivered_time': 'ms'},
-  'timeline_fields': {'created_time': {'meaning': 'created_time of a deleted or older chat_history '
+  'timestamp_fields': {'timestamp': 'ms', 'delivered_time': 'ms'},
+  'timeline_fields': {'timestamp': {'meaning': 'created_time of a deleted or older chat_history '
                                                   'record (Message)',
                                        'event': 'status',
                                        'app_name': 'LINE',
@@ -258,7 +238,7 @@ deleted_tables = [{'script': 'line_deleted',
                                                     'Found. What the column records is as in the '
                                                     'main report.'}},
   'core_fields': ['status',
-                  'created_time',
+                  'timestamp',
                   'message',
                   'attachment_type',
                   'changed_fields',
@@ -268,13 +248,13 @@ deleted_tables = [{'script': 'line_deleted',
   'file_key': 'naver_line',
   'table': 'chat_history',
   'label': 'Message',
-  'fields': {'id': 'message_id',
+  'fields': {'id': 'raw_message_id',
              'server_id': 'server_id',
-             'chat_id': 'chat_id',
+             'chat_id': 'raw_chat_id',
              'from_mid': 'from_mid',
              'type': 'type',
              'content': 'message',
-             'created_time': 'created_time',
+             'created_time': 'timestamp',
              'delivered_time': 'delivered_time',
              'status': 'message_status',
              'attachement_type': 'attachment_type',

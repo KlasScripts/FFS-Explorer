@@ -17,13 +17,10 @@ optional_files = {
 
 
 # Raw values (never a formatted string) so the Report table can display
-# them per the case's timestamp-display setting. "timestamp" is this
-# module's own run() output for "created_at"; "created_at" is the same
-# column's raw SQL name as it appears on a carved/recovered row instead
-# (carving dumps the table's own column names verbatim). "deleted_at" is
-# unrenamed either way, so it only needs one entry. All three are Unix
-# epoch SECONDS (not ms — confirmed by this table's own values).
-timestamp_fields = {"timestamp": "s", "created_at": "s", "deleted_at": "s"}
+# them per the case's timestamp-display setting. "timestamp" is
+# created_at. Both are Unix epoch SECONDS (not ms — confirmed by this
+# table's own values).
+timestamp_fields = {"timestamp": "s", "deleted_at": "s"}
 # What each time means on the Timeline (2026-12-19).
 timeline_fields = {'timestamp': {'meaning': 'Message time (GroupMe created_at)',
                                  'event': 'direction',
@@ -33,8 +30,6 @@ timeline_fields = {'timestamp': {'meaning': 'Message time (GroupMe created_at)',
                                   'event_name': 'GroupMe message deleted',
                                   'app_name': 'GroupMe',
                                   'detail': ['conversation', 'deletion_actor']}}
-timeline_skip = {'created_at': 'an older name for this value (deleted-records reports use it); not '
-                               'a column of this report'}
 
 # Checked directly against the real schema before declaring this (PRAGMA
 # table_info), not assumed: messages._id, chats._id, and groups._id are
@@ -61,169 +56,139 @@ record_source = [
 # table of them (see ArtifactViewerMixin._art_chat_groups).
 chat_groups = {"key": "raw_conversation_id", "name": ["conversation"], "sent": ["Outgoing"], "media": ["photo_url"], "time": "timestamp", "participants": ["sender"], "members": "chat_members", "system": ["System"], "deleted": {"recovered": ["True"], "deleted_at": "*"}, "call_pattern": r"^Call started", "call_field": "event", "type": "chat_type"}
 
+sql_file = "groupme"
+# Conversation label: no participant-indirection table is needed here —
+# messages.name already carries the sender's display name denormalized on
+# every row. DM conversations are keyed by the peer's user_id
+# (chats.user_id), group conversations by groups.group_id;
+# messages.conversation_id matches one or the other directly (not
+# chats._id / groups._id, which are unrelated local autoincrement ids).
+# ALEAPP's own groupMe.py (same author as this test image) only LEFT JOINs
+# `groups`, never `chats` — every DM message in its report gets a blank
+# conversation label; deliberately joining both here instead. Each
+# table's own _id is fetched for record_source's "Chat/Group" entry:
+# neither user_id nor group_id is its table's rowid (both plain TEXT
+# UNIQUE columns, confirmed via PRAGMA table_info). message is
+# message_text exactly as stored; location, photo and likes have their own
+# columns. A deleted message survives as a tombstone: message_text is
+# already overwritten by the app itself ("This message was deleted"), the
+# original is not recoverable from this table; deleted_at and
+# deletion_actor are shown on those rows. All times are Unix seconds.
+sql_query = """
+    SELECT COALESCE(
+               CASE WHEN g._id IS NOT NULL THEN COALESCE(NULLIF(g.name, ''), '[group, raw group_id=' || g.group_id || ']') END,
+               CASE WHEN c._id IS NOT NULL THEN COALESCE(NULLIF(c.name, ''), '[DM with raw user_id=' || c.user_id || ']') END,
+               '[no chat/group record — raw conversation_id=' || IFNULL(m.conversation_id, 'None') || ']')
+               AS conversation,
+           m.created_at AS timestamp,
+           COALESCE(NULLIF(m.name, ''), '[no name — raw sender_id=' || IFNULL(m.sender_id, 'None') || ']') AS sender,
+           NULL AS chat_members,
+           CASE WHEN c._id IS NOT NULL THEN '1:1' ELSE 'Group' END AS chat_type,
+           NULL AS direction, m.message_text AS message, NULL AS event,
+           COALESCE(m.photo_url, '') AS photo_url, COALESCE(m.location_name, '') AS location_name,
+           m.location_lat AS latitude, m.location_lng AS longitude, NULL AS liked_by,
+           m._id AS raw_message_id, m.conversation_id AS raw_conversation_id,
+           COALESCE(g._id, c._id) AS raw_conversation_rowid,
+           CASE WHEN g._id IS NOT NULL THEN 'groups' WHEN c._id IS NOT NULL THEN 'chats' END
+               AS conversation_table,
+           0 AS recovered, 'messages' AS source_table, m.deleted_at AS deleted_at,
+           m.deletion_actor AS deletion_actor,
+           m.sender_id AS _sender_id, m.system_event_type AS _system_event_type,
+           m.event AS _event, m.favorited_by AS _favorited_by
+    FROM messages m
+    LEFT JOIN chats c ON c.user_id = m.conversation_id
+    LEFT JOIN groups g ON g.group_id = m.conversation_id
+    ORDER BY m.conversation_id, m.created_at, m._id
+"""
+sql_labels = {"recovered": ("recovered", {0: False})}
+
+# Self (device owner) identification: no explicit "this is me" flag
+# exists anywhere in this schema. A first attempt used "whichever
+# sender_id appears across the most distinct conversations" — WRONG,
+# caught by checking against ground truth: in a 1:1 DM both parties
+# trivially appear in exactly that one conversation, so when the peer
+# also happens to post in a shared group, the count ties and the query
+# picks whichever the tie-break favors (the peer, in the case tested —
+# would have mislabeled every DM's direction backwards).
+#
+# Reliable derivation instead: a DM conversation's conversation_id IS
+# the peer's own user_id (confirmed against real data — chats.user_id
+# equals the value found in messages.conversation_id for that DM), so
+# within any DM, the sender who is NOT conversation_id is self, by
+# construction rather than a population-count guess.
+_SELF = {"sql_file": "groupme", "sql_query": """
+    SELECT DISTINCT m.sender_id AS sender_id FROM messages m
+    WHERE m.sender_id IS NOT NULL AND m.sender_id != 'system'
+      AND m.conversation_id IN (SELECT user_id FROM chats) AND m.sender_id != m.conversation_id
+"""}
+# No DM to derive it from (e.g. groups only): the most-distinct-
+# conversations heuristic; less reliable, but better than leaving every
+# row unattributed.
+_SELF_FALLBACK = {"sql_file": "groupme", "sql_query": """
+    SELECT sender_id, COUNT(DISTINCT conversation_id) AS n
+    FROM messages WHERE sender_id IS NOT NULL AND sender_id != 'system'
+    GROUP BY sender_id ORDER BY n DESC LIMIT 1
+"""}
+# Recipients (2026-10-24): group members from `members` (at extraction;
+# A14: DFIR Two, This Is DFIR, Liz Dehner), a DM's peer from `chats`.
+_MEMBERS = {"sql_file": "groupme",
+            "sql_query": "SELECT group_id, user_id, nickname FROM members"}
+
+
 def run(paths):
     import json as _json
 
-    from artifact_runner import missing_ref_label, open_db_readonly
+    from sql_recipe import sql_report_rows, without_working_columns
 
-    conn = open_db_readonly(paths["groupme"])
-
-    # Conversation label lookup. Unlike Viber, no participant-indirection
-    # table is needed here — messages.name already carries the sender's
-    # display name denormalized on every row. DM conversations are keyed by
-    # the peer's user_id (chats.user_id), group conversations by
-    # groups.group_id; messages.conversation_id matches one or the other
-    # directly (not chats._id / groups._id, which are unrelated local
-    # autoincrement ids). ALEAPP's own groupMe.py (same author as this test
-    # image) only LEFT JOINs `groups`, never `chats` — every DM message in
-    # its report gets a blank conversation label; deliberately joining both
-    # here instead.
-    # _id fetched explicitly alongside user_id/group_id -- neither of
-    # those business keys is its own table's real rowid (both are plain
-    # TEXT UNIQUE columns, confirmed via PRAGMA table_info, not assumed),
-    # so record_source's "Chat/Group" entry needs each table's genuine
-    # _id to cite the correct bytes.
-    convo_label = {}
-    convo_rowid = {}
-    convo_table = {}
-    for r in conn.execute("SELECT _id, user_id, name FROM chats"):
-        convo_label[r["user_id"]] = r["name"] or f"[DM with raw user_id={r['user_id']}]"
-        convo_rowid[r["user_id"]] = r["_id"]
-        convo_table[r["user_id"]] = "chats"
-    for r in conn.execute("SELECT _id, group_id, name FROM groups"):
-        convo_label[r["group_id"]] = r["name"] or f"[group, raw group_id={r['group_id']}]"
-        convo_rowid[r["group_id"]] = r["_id"]
-        convo_table[r["group_id"]] = "groups"
-
-    # Self (device owner) identification: no explicit "this is me" flag
-    # exists anywhere in this schema. A first attempt used "whichever
-    # sender_id appears across the most distinct conversations" — WRONG,
-    # caught by checking against ground truth: in a 1:1 DM both parties
-    # trivially appear in exactly that one conversation, so when the peer
-    # also happens to post in a shared group, the count ties and the query
-    # picks whichever the tie-break favors (the peer, in the case tested —
-    # would have mislabeled every DM's direction backwards).
-    #
-    # Reliable derivation instead: a DM conversation's conversation_id IS
-    # the peer's own user_id (confirmed against real data — chats.user_id
-    # equals the value found in messages.conversation_id for that DM), so
-    # within any DM, the sender who is NOT conversation_id is self, by
-    # construction rather than a population-count guess.
-    dm_peer_ids = {r["user_id"] for r in conn.execute("SELECT user_id FROM chats")}
-    self_id = None
-    for r in conn.execute("""
-        SELECT DISTINCT sender_id, conversation_id FROM messages
-        WHERE sender_id IS NOT NULL AND sender_id != 'system'
-    """):
-        if r["conversation_id"] in dm_peer_ids and r["sender_id"] != r["conversation_id"]:
-            self_id = r["sender_id"]
-            break
-    if self_id is None:
-        # No DM to derive it from (e.g. groups only) — fall back to the
-        # most-distinct-conversations heuristic; less reliable, but better
-        # than leaving every row unattributed.
-        fallback = conn.execute("""
-            SELECT sender_id, COUNT(DISTINCT conversation_id) AS n
-            FROM messages WHERE sender_id IS NOT NULL AND sender_id != 'system'
-            GROUP BY sender_id ORDER BY n DESC LIMIT 1
-        """).fetchone()
-        self_id = fallback["sender_id"] if fallback else None
-
-    # Recipients (2026-10-24): group members from `members` (at extraction;
-    # A14: DFIR Two, This Is DFIR, Liz Dehner), a DM's peer from `chats`;
-    # the device owner is self_id (worked out above).
+    found = sql_report_rows(paths, _SELF) or sql_report_rows(paths, _SELF_FALLBACK)
+    self_id = found[0]["sender_id"] if found else None
     group_members = {}
-    for gid, uid, nick in conn.execute("SELECT group_id, user_id, nickname FROM members"):
-        group_members.setdefault(gid, []).append((uid, nick or f"[user_id {uid}]"))
+    for r in sql_report_rows(paths, _MEMBERS):
+        group_members.setdefault(r["group_id"], []).append(
+            (r["user_id"], r["nickname"] or f"[user_id {r['user_id']}]"))
     me = next((f"Me ({nick})" for g in group_members.values() for uid, nick in g
                if uid == self_id), "Me")
 
-    def _chat_members(r):
-        """Everyone in the conversation (Chat Groups summary only), as at
-        extraction: the owner, then the DM peer or the group's members."""
-        cid = r["conversation_id"]
-        if cid in dm_peer_ids:
-            return f"{me}, {convo_label.get(cid, cid)}"
-        members = [n for u, n in group_members.get(cid, []) if u != self_id]
-        return ", ".join([me] + (members or ["[group members not recorded]"]))
-
-    rows = conn.execute("""
-        SELECT _id, conversation_id, message_id, created_at, sender_id, sender_type,
-               name, message_text, is_system, favorited_by, photo_url,
-               location_lat, location_lng, location_name,
-               reply_id, deleted_at, deletion_actor, system_event_type, event
-        FROM messages
-        ORDER BY conversation_id, created_at, _id
-    """).fetchall()
-
-    out = []
+    rows = sql_report_rows(paths, globals())
     for r in rows:
-        conversation = convo_label.get(
-            r["conversation_id"], missing_ref_label("chat/group record", "conversation_id", r["conversation_id"]))
-
-        if r["sender_id"] == "system":
-            direction = "System"
-        elif self_id is not None and r["sender_id"] == self_id:
-            direction = "Outgoing"
+        # Everyone in the conversation (Chat Groups summary only), as at
+        # extraction: the owner, then the DM peer or the group's members.
+        if r["chat_type"] == "1:1":
+            r["chat_members"] = f"{me}, {r['conversation']}"
         else:
-            direction = "Incoming"
-
-        # message is message_text exactly as stored. This report's own
-        # labels go in event; location, photo and likes in their own columns.
-        body = r["message_text"]
+            members = [n for u, n in group_members.get(r["raw_conversation_id"], []) if u != self_id]
+            r["chat_members"] = ", ".join([me] + (members or ["[group members not recorded]"]))
+        if r["_sender_id"] == "system":
+            r["direction"] = "System"
+        elif self_id is not None and r["_sender_id"] == self_id:
+            r["direction"] = "Outgoing"
+        else:
+            r["direction"] = "Incoming"
         event = ""
-        if r["system_event_type"] in ("group.call.started", "group.call.ended"):
+        if r["_system_event_type"] in ("group.call.started", "group.call.ended"):
             # message_text is the app's own call line ("X started a call" /
             # "Call ended 1m 38s"). call_duration in the event JSON is
             # milliseconds. No audio-vs-video distinction is recoverable
             # from this table; do not claim one.
             dur_s = None
-            if r["event"]:
+            if r["_event"]:
                 try:
-                    dur_s = _json.loads(r["event"])["data"]["call_duration"] / 1000
+                    dur_s = _json.loads(r["_event"])["data"]["call_duration"] / 1000
                 except Exception:
                     dur_s = None
-            event = ("Call started" if r["system_event_type"] == "group.call.started"
-                     else "Call ended")
+            event = "Call started" if r["_system_event_type"] == "group.call.started" else "Call ended"
             if dur_s:
                 event = f"{event}, {dur_s:.1f} s"
-        elif r["location_lat"] or r["location_lng"]:
+        elif r["latitude"] or r["longitude"]:
             event = "Location"
         elif r["photo_url"]:
             event = "Photo"
-        likers = [x for x in (r["favorited_by"] or "").split(",") if x]
-
-        entry = {
-            "conversation": conversation,
-            "timestamp": r["created_at"],
-            "sender": r["name"] or missing_ref_label("name", "sender_id", r["sender_id"]),
-            "chat_members": _chat_members(r),
-            "chat_type": "1:1" if r["conversation_id"] in dm_peer_ids else "Group",
-            "direction": direction,
-            "message": body,
-            "event": event,
-            "photo_url": r["photo_url"] or "",
-            "location_name": r["location_name"] or "",
-            "latitude": r["location_lat"],
-            "longitude": r["location_lng"],
-            "liked_by": ", ".join(f"raw user_id {x}" for x in likers),
-            "raw_message_id": r["_id"],
-            "raw_conversation_id": r["conversation_id"],
-            "raw_conversation_rowid": convo_rowid.get(r["conversation_id"]),
-            "conversation_table": convo_table.get(r["conversation_id"]),
-            "recovered": False,
-            "source_table": "messages",
-        }
-        if r["deleted_at"]:
-            # The row survives as a tombstone: message_text is already
-            # overwritten by the app itself ("This message was deleted") —
-            # original content is not recoverable from this table. Surface
-            # the deletion metadata rather than hiding or silently keeping
-            # the placeholder text unlabeled.
-            entry["deleted_at"] = r["deleted_at"]
-            entry["deletion_actor"] = r["deletion_actor"]
-        out.append(entry)
-    return out
+        r["event"] = event
+        likers = [x for x in (r["_favorited_by"] or "").split(",") if x]
+        r["liked_by"] = ", ".join(f"raw user_id {x}" for x in likers)
+        if not r["deleted_at"]:         # shown only on a deleted message's tombstone
+            del r["deleted_at"], r["deletion_actor"]
+    return without_working_columns(rows)
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
@@ -249,13 +214,13 @@ deleted_tables = [{'script': 'groupme_deleted',
                  'Values are as stored: no code is turned into a word here unless it was '
                  'checked against a test image.\n'
                  '\n'
-                 'created_at and deleted_at are Unix seconds, as in the GroupMe report.\n'
+                 'timestamp (created_at) and deleted_at are Unix seconds, as in the GroupMe report.\n'
                  '\n'
                  'Checked 2026-11-21 on the Josh Hickman Android 14 image: 0 records. Found '
                  'earlier (carried over from the GroupMe report): no WAL for this database, '
                  'and its live pages held nothing recoverable.',
-  'timestamp_fields': {'created_at': 's', 'deleted_at': 's'},
-  'timeline_fields': {'created_at': {'meaning': 'created_at of a deleted or older messages record '
+  'timestamp_fields': {'timestamp': 's', 'deleted_at': 's'},
+  'timeline_fields': {'timestamp': {'meaning': 'created_at of a deleted or older messages record '
                                                 '(Message)',
                                      'event': 'status',
                                      'app_name': 'GroupMe',
@@ -270,7 +235,7 @@ deleted_tables = [{'script': 'groupme_deleted',
                                                 'What the column records is as in the main '
                                                 'report.'}},
   'core_fields': ['status',
-                  'created_at',
+                  'timestamp',
                   'name',
                   'message',
                   'photo_url',
@@ -283,17 +248,17 @@ deleted_tables = [{'script': 'groupme_deleted',
   'label': 'Message',
   'fields': {'_id': 'row_id',
              'message_id': 'message_id',
-             'conversation_id': 'conversation_id',
+             'conversation_id': 'raw_conversation_id',
              'user_id': 'user_id',
              'sender_id': 'sender_id',
              'name': 'name',
-             'created_at': 'created_at',
+             'created_at': 'timestamp',
              'message_text': 'message',
              'is_system': 'is_system',
              'photo_url': 'photo_url',
              'video_url': 'video_url',
-             'location_lat': 'location_lat',
-             'location_lng': 'location_lng',
+             'location_lat': 'latitude',
+             'location_lng': 'longitude',
              'location_name': 'location_name',
              'deleted_at': 'deleted_at',
              'deletion_actor': 'deletion_actor'},

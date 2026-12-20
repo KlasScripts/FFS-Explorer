@@ -103,3 +103,128 @@ def test_burner_sender_direction_and_contact_names(tmp_path):
         ('Me (burner +999), [unknown contact]', None, '[unknown contact]',
          "[unrecognized direction: 'Sideways']", 'Call', True)]
     assert rows[2]['media_link'] == ''
+
+
+_GROUPME = """
+    CREATE TABLE chats (_id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT UNIQUE, name TEXT);
+    CREATE TABLE groups (_id INTEGER PRIMARY KEY AUTOINCREMENT, group_id TEXT UNIQUE, name TEXT);
+    CREATE TABLE members (group_id TEXT, user_id TEXT, nickname TEXT);
+    CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT,
+      message_id TEXT, created_at INT, sender_id TEXT, sender_type TEXT, name TEXT,
+      message_text TEXT, is_system INT, favorited_by TEXT, photo_url TEXT, location_lat REAL,
+      location_lng REAL, location_name TEXT, reply_id TEXT, deleted_at INT, deletion_actor TEXT,
+      system_event_type TEXT, event TEXT);
+"""
+
+
+def test_groupme_owner_from_groups_only_and_tombstones(tmp_path):
+    db = _db(tmp_path / 'groupme.db', _GROUPME + """
+        INSERT INTO groups (group_id, name) VALUES ('g1', ''), ('g2', 'Team');
+        INSERT INTO members VALUES ('g1', 'u1', 'Me1'), ('g1', 'u2', NULL), ('g2', 'u1', 'Me1');
+        INSERT INTO messages (conversation_id, created_at, sender_id, name, message_text,
+          favorited_by, photo_url, system_event_type, event, deleted_at, deletion_actor) VALUES
+          ('g1', 1, 'u1', 'A', 'hi', 'u2,,u3', NULL, NULL, NULL, NULL, NULL),
+          ('g2', 2, 'u1', '', NULL, NULL, 'http://p', NULL, NULL, 5, 'sender'),
+          ('g2', 3, 'system', NULL, 'call', '', '', 'group.call.ended',
+           '{"data":{"call_duration":98000}}', NULL, NULL),
+          ('zz', 5, NULL, NULL, '?', NULL, NULL, NULL, NULL, NULL, NULL);
+    """)
+    rows = _report('android', 'groupme').run({'groupme': db})
+    assert [(r['conversation'], r['sender'], r['chat_members'], r['direction'], r['event'],
+             r['liked_by']) for r in rows] == [
+        ('[group, raw group_id=g1]', 'A', 'Me (Me1), [user_id u2]', 'Outgoing', '',
+         'raw user_id u2, raw user_id u3'),
+        ('Team', '[no name — raw sender_id=u1]', 'Me (Me1), [group members not recorded]',
+         'Outgoing', 'Photo', ''),
+        ('Team', '[no name — raw sender_id=system]', 'Me (Me1), [group members not recorded]',
+         'System', 'Call ended, 98.0 s', ''),
+        ('[no chat/group record — raw conversation_id=zz]', '[no name — raw sender_id=None]',
+         'Me (Me1), [group members not recorded]', 'Incoming', '', '')]
+    assert (rows[1]['deleted_at'], rows[1]['deletion_actor']) == (5, 'sender')
+    assert 'deleted_at' not in rows[0]
+    assert rows[0]['recovered'] is False
+
+
+def test_groupme_owner_from_a_dm(tmp_path):
+    db = _db(tmp_path / 'groupme.db', _GROUPME + """
+        INSERT INTO chats (user_id, name) VALUES ('u9', NULL);
+        INSERT INTO groups (group_id, name) VALUES ('g1', 'G');
+        INSERT INTO members VALUES ('g1', 'u1', 'Owner'), ('g1', 'u9', 'Nine');
+        INSERT INTO messages (conversation_id, created_at, sender_id, name, message_text) VALUES
+          ('u9', 1, 'u9', 'Nine', 'a'), ('u9', 2, 'u1', 'Own', 'b'), ('g1', 3, 'u9', 'Nine', 'c');
+    """)
+    rows = _report('android', 'groupme').run({'groupme': db})
+    assert [(r['conversation'], r['chat_members'], r['chat_type'], r['direction']) for r in rows] == [
+        ('G', 'Me (Owner), Nine', 'Group', 'Incoming'),
+        ('[DM with raw user_id=u9]', 'Me (Owner), [DM with raw user_id=u9]', '1:1', 'Incoming'),
+        ('[DM with raw user_id=u9]', 'Me (Owner), [DM with raw user_id=u9]', '1:1', 'Outgoing')]
+
+
+def _viber(tmp_path, new):
+    return _db(tmp_path / f'viber_{new}', f"""
+        CREATE TABLE participants (_id INTEGER PRIMARY KEY, conversation_id INT, participant_info_id INT);
+        CREATE TABLE participants_info (_id INTEGER PRIMARY KEY, contact_name TEXT, viber_name TEXT,
+          number TEXT, member_id TEXT {', participant_type INT' if new else ''});
+        CREATE TABLE messages (_id INTEGER PRIMARY KEY, conversation_id INT, participant_id INT,
+          send_type INT, msg_date INT, body TEXT, extra_mime INT, extra_duration INT,
+          location_lat INT, location_lng INT, likes_count INT, my_reaction INT, deleted INT
+          {', extra_uri TEXT' if new else ''});
+        INSERT INTO participants_info VALUES (1, NULL, '', '+1', 'm1' {', 0' if new else ''}),
+          (2, 'Bob', NULL, NULL, NULL {', 1' if new else ''}), (3, NULL, NULL, NULL, NULL {', 1' if new else ''});
+        INSERT INTO participants VALUES (10, 1, 1), (11, 1, 2), (12, 2, 1), (13, 2, 2), (14, 2, 3);
+        INSERT INTO messages VALUES
+          (1, 1, 10, 1, 100, 'outgoing_call', 1002, 125, NULL, NULL, 0, 0, 0 {', NULL' if new else ''}),
+          (2, 1, 11, 0, 101, 'CONTENT://x', 0, NULL, 0, 10000000, 3, 0, 0 {', NULL' if new else ''}),
+          (3, 2, 99, 7, 102, 'content://y', NULL, NULL, NULL, NULL, NULL, 0, 0 {', NULL' if new else ''}),
+          (4, 9, 14, 1, 103, 'hi', 1002, 0, NULL, NULL, '', 0, 0 {', NULL' if new else ''});
+    """)
+
+
+def test_viber_newer_and_older_schemas(tmp_path):
+    for new, owner, chat_type in ((True, 'Me (+1)', '1:1'), (False, 'Me, +1', 'Group')):
+        rows = _report('android', 'viber').run({'viber_messages': _viber(tmp_path, new),
+                                                '_zip_names': frozenset()})
+        assert [(r['conversation'], r['sender'], r['direction'], r['event'], r['latitude'],
+                 r['likes'], r['media_uri']) for r in rows] == [
+            ('+1, Bob', '+1', 'Outgoing', 'Outgoing audio call, 2:05', None, '', ''),
+            ('+1, Bob', 'Bob', 'Incoming', 'Location', 0.0, 3, ''),
+            ('+1, Bob, [unresolved participant]', '[no participant record — raw participant_id=99]',
+             7, 'Media', None, '', 'content://y'),
+            ('[no participant records — raw conversation_id=9]', '[unresolved participant]',
+             'Outgoing', 'Call', None, '', '')]
+        assert (rows[0]['chat_members'], rows[0]['chat_type']) == (f'{owner}, Bob', chat_type)
+
+
+def test_line_android_contacts_reactions_and_calls(tmp_path):
+    db = _db(tmp_path / 'naver_line', """
+        CREATE TABLE contacts (m_id TEXT PRIMARY KEY, name TEXT, server_name TEXT, custom_name TEXT);
+        CREATE TABLE reactions (server_message_id INTEGER NOT NULL, member_id TEXT NOT NULL,
+          chat_id TEXT, reaction_time_millis INT, reaction_type TEXT NOT NULL,
+          PRIMARY KEY (server_message_id, member_id));
+        CREATE TABLE chat (chat_id TEXT PRIMARY KEY, chat_name TEXT);
+        CREATE TABLE chat_member (chat_id TEXT, mid TEXT, created_time TEXT);
+        CREATE TABLE chat_history (id INTEGER PRIMARY KEY, server_id TEXT, type INT, chat_id TEXT,
+          from_mid TEXT, content TEXT, created_time INT, attachement_type INT,
+          attachement_local_uri TEXT, location_name TEXT, location_address TEXT,
+          location_latitude INT, location_longitude INT, parameter TEXT);
+        INSERT INTO contacts VALUES ('u1', '', 'Srv', NULL), ('u2', NULL, NULL, NULL), ('u3', 'Ann', NULL, NULL);
+        INSERT INTO chat VALUES ('u1', ''), ('g1', 'Grp');
+        INSERT INTO chat_member VALUES ('g1', 'u1', 1), ('g1', 'u3', 2), ('g1', '', 3), ('u1', 'u1', 1);
+        INSERT INTO reactions VALUES (55, 'b', 'g1', 1, '2'), (55, 'a', 'g1', 2, '5'), (56, 'a', 'g1', 3, '1');
+        INSERT INTO chat_history VALUES
+          (1, '55', 1, 'g1', 'u3', 'hey', 10, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+          (2, '56', 4, 'u1', '', NULL, 11, NULL, NULL, NULL, NULL, NULL, NULL,
+           'TYPE' || char(9) || 'V' || char(9) || 'RESULT' || char(9) || 'CANCELED' || char(9) || 'DURATION' || char(9) || '65000'),
+          (3, NULL, 33, 'u1', NULL, NULL, 12, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+          (4, 'x', 1, 'zz', 'u2', '', 13, 15, NULL, 'Park', NULL, 59123456, 10654321, NULL);
+    """)
+    rows = _report('android', 'line').run({'naver_line': db})
+    assert [(r['conversation'], r['sender'], r['chat_members'], r['chat_type'], r['direction'],
+             r['event'], r['latitude'], r['reactions']) for r in rows] == [
+        ('Grp', 'Ann', 'Me, Srv, Ann', 'Group', 'Incoming', '', None, '2, 5'),
+        ('[no chat name — raw chat_id=u1]', '[local user]', 'Me, Srv', '1:1', 'Outgoing',
+         'Outgoing video call, 1:05, result CANCELED', None, '1'),
+        ('[no chat name — raw chat_id=u1]', '[local user]', 'Me, Srv', '1:1', 'System',
+         'System event, type 33', None, ''),
+        ('[no chat name — raw chat_id=zz]', '[no contact record — raw mid=u2]', 'Me, zz', '1:1',
+         'Incoming', 'Location', 59.123456, '')]

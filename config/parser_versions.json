@@ -457,35 +457,39 @@
       "changelog": {
         "11": "Message is message_text exactly as stored. This report's own words moved out of it: calls are named in a new Event column (Call started / Call ended, with the duration), photos and locations too, and the photo URL, location name, latitude, longitude and likes (Liked By) are their own columns. Chat Groups counts calls from Event and media from the photo URL, not from text. Re-run: the message column changes on those rows.",
         "14": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "15": "SQLite recipe: the queries are declared in the script (conversation names, sender and chat type in the query; owner, members and Chat Groups list from declared queries); run() keeps the owner rule, direction, call event and likes. Report rows unchanged on the test images; edge cases checked against the old script. The unused created_at time setting is gone.",
         "2": "Use shared missing_ref_label() instead of inline f-strings for the no-chat/group-record and no-name fallbacks (no output change)."
       },
-      "hash": "fab72d5138abea51",
-      "version": 14
+      "hash": "081d6f4c0197b67e",
+      "version": 15
     },
     "android:groupme_deleted": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Columns named as in GroupMe: timestamp, raw_conversation_id, latitude, longitude (were created_at, conversation_id, location_lat, location_lng); a saved column layout for them needs redoing."
       },
-      "hash": "886fa5fded0f41a6",
-      "version": 3
+      "hash": "98bd1d4edd2205e8",
+      "version": 4
     },
     "android:line": {
       "changelog": {
         "10": "Message is chat_history.content exactly as stored, no longer trimmed. Calls (direction, audio/video, duration, any non-NORMAL result), locations, images and contentless system rows are named in a new Event column. Location name, address, latitude, longitude, image URI, attachment and reactions are their own columns. Chat Groups counts calls from Event and media from Attachment and Image URI. Re-run: the message column changes on those rows.",
         "11": "Direction of a row with no content and no attachment (type 33, e.g. friend added) is now System, not Outgoing: its from_mid is blank like a sent row, but nobody sent it (Android 14 test image: 1 row). A new from_mid column shows the stored value. Chat Groups no longer counts it as outgoing.",
         "15": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "16": "SQLite recipe: the queries are declared in the script (chat name, attachment and location columns, reactions in the query); run() keeps direction, sender, call event and chat members. Report rows unchanged on the test images; edge cases checked against the old script. The unused created_time time setting is gone.",
         "2": "Use shared missing_ref_label() instead of inline f-strings for the no-chat-name and no-contact-record fallbacks (no output change).",
         "9": "Intermediate edit while making the version 10 change; never released."
       },
-      "hash": "a9548194c50e40cc",
-      "version": 15
+      "hash": "69ed60428602fe71",
+      "version": 16
     },
     "android:line_deleted": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Columns named as in Line: timestamp, raw_message_id, raw_chat_id (were created_time, message_id, chat_id); a saved column layout for them needs redoing."
       },
-      "hash": "6c45784d90b14568",
-      "version": 3
+      "hash": "0835dc8c470843d8",
+      "version": 4
     },
     "android:line_fts": {
       "changelog": {},
@@ -635,17 +639,19 @@
       "changelog": {
         "10": "Message is messages.body exactly as stored (on a call row that is Viber's own token, such as outgoing_call). Calls with duration, locations and media are named in a new Event column; latitude, longitude, likes and the media URI are their own columns. Chat Groups counts calls from Event and media from the media columns, not from text. Re-run: the message column changes on those rows.",
         "13": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "14": "SQLite recipe: the queries are declared in the script (one per schema: with and without extra_uri, with and without participant_type); run() keeps the member names, call event, location scaling and media link. Report rows unchanged on the test images; edge cases checked against the old script. The unused msg_date time setting is gone.",
         "2": "Removed local _display_name() in favor of shared first_nonempty(default=...); use shared missing_ref_label() for the no-participant-record fallbacks (no output change)."
       },
-      "hash": "d9bd800b308869d1",
-      "version": 13
+      "hash": "0ba879c4b36fd0e6",
+      "version": 14
     },
     "android:viber_deleted": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Columns named as in Viber: timestamp, raw_message_id, raw_conversation_id, raw_participant_id (were msg_date, message_id, conversation_id, participant_id); a saved column layout for them needs redoing."
       },
-      "hash": "9f5c53081d22628c",
-      "version": 3
+      "hash": "f5425b0f521872a0",
+      "version": 4
     },
     "android:whatsapp": {
       "changelog": {
@@ -818,10 +824,11 @@
     },
     "ios:line": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "SQLite recipe: the queries are declared in the script (conversation, sender, direction, attachment and location in the query); run() keeps the call, card and content-type events and the attachment files. Report rows unchanged on the test images; edge cases checked against the old script."
       },
-      "hash": "572bc29b4daf7751",
-      "version": 3
+      "hash": "b5dde9f667dd599c",
+      "version": 4
     },
     "ios:line_deleted_chats": {
       "changelog": {},
@@ -830,10 +837,11 @@
     },
     "ios:line_deleted_messages": {
       "changelog": {
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "Columns named as in LINE Messages (iOS): raw_chat_id, raw_sender_id (were chat_id, sender_id); a saved column layout for them needs redoing."
       },
-      "hash": "ddd247d760ad6077",
-      "version": 4
+      "hash": "7e7993fc33f6e83b",
+      "version": 5
     },
     "ios:line_deleted_users": {
       "changelog": {},

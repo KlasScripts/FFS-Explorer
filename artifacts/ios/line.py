@@ -109,61 +109,67 @@ def _attachments(paths):
     return out
 
 
+sql_file = "line"
+# The conversation is named by the chat's contact: the first ZUSER with
+# that ZMID and a name. A message with no ZSENDER is the local user's
+# (Outgoing). The call, card and other content types are read in run().
+sql_query = """
+    SELECT COALESCE((SELECT u.ZNAME FROM ZUSER u
+                     WHERE u.ZMID = c.ZMID AND COALESCE(u.ZMID, '') <> '' AND COALESCE(u.ZNAME, '') <> ''
+                     ORDER BY u.Z_PK LIMIT 1),
+                    '[no chat contact — raw ZCHAT.ZMID='
+                    || CASE WHEN c.Z_PK IS NOT NULL THEN IFNULL(c.ZMID, 'None') ELSE IFNULL(m.ZCHAT, 'None') END
+                    || ']') AS conversation,
+           m.ZTIMESTAMP AS timestamp,
+           CASE WHEN m.ZSENDER IS NULL THEN '[local user]'
+                ELSE COALESCE(NULLIF(s.ZNAME, ''), '[no user record — raw ZSENDER=' || m.ZSENDER || ']') END
+               AS sender,
+           CASE WHEN m.ZSENDER IS NULL THEN 'Outgoing' ELSE 'Incoming' END AS direction,
+           m.ZTEXT AS message, NULL AS event,
+           CASE WHEN m.ZCONTENTTYPE = 1 THEN 'Image' ELSE '' END AS attachment,
+           NULL AS attachment_path,
+           CASE WHEN m.ZCONTENTTYPE = 100 THEN m.ZLATITUDE END AS latitude,
+           CASE WHEN m.ZCONTENTTYPE = 100 THEN m.ZLONGITUDE END AS longitude,
+           '' AS card_text, NULL AS call_started, NULL AS call_duration_s, '' AS call_type,
+           '' AS call_result, '' AS call_cause, m.ZCONTENTTYPE AS content_type,
+           COALESCE(c.ZMID, '') AS chat_mid, m.ZID AS line_message_id, m.Z_PK AS raw_message_id,
+           m.ZCHAT AS raw_chat_id, m.ZSENDER AS raw_sender_id, 0 AS recovered,
+           'ZMESSAGE' AS source_table, m.ZCONTENTMETADATA AS _metadata
+    FROM ZMESSAGE m
+    LEFT JOIN ZCHAT c ON c.Z_PK = m.ZCHAT
+    LEFT JOIN ZUSER s ON s.Z_PK = m.ZSENDER
+    ORDER BY m.ZCHAT, m.ZTIMESTAMP, m.Z_PK
+"""
+sql_labels = {"recovered": ("recovered", {0: False})}
+
+
 def run(paths):
-    from artifact_runner import decode_plist_blob, missing_ref_label, open_db_readonly
+    from artifact_runner import decode_plist_blob
+    from sql_recipe import sql_report_rows, without_working_columns
 
-    conn = open_db_readonly(paths["line"])
-    users = {r["Z_PK"]: r for r in conn.execute("SELECT Z_PK, ZMID, ZNAME FROM ZUSER")}
-    name_by_mid = {}
-    for r in users.values():
-        if r["ZMID"] and r["ZNAME"]:
-            name_by_mid.setdefault(r["ZMID"], r["ZNAME"])
-    chats = {r["Z_PK"]: r for r in conn.execute("SELECT Z_PK, ZMID FROM ZCHAT")}
     attachments = _attachments(paths)
-
-    rows = conn.execute("""
-        SELECT Z_PK, ZID, ZCHAT, ZSENDER, ZTIMESTAMP, ZCONTENTTYPE, ZTEXT,
-               ZLATITUDE, ZLONGITUDE, ZCONTENTMETADATA
-        FROM ZMESSAGE ORDER BY ZCHAT, ZTIMESTAMP, Z_PK
-    """).fetchall()
-    conn.close()
-
-    out = []
+    rows = sql_report_rows(paths, globals())
     for r in rows:
-        chat = chats.get(r["ZCHAT"])
-        chat_mid = chat["ZMID"] if chat else None
-        conversation = (name_by_mid.get(chat_mid)
-                        or missing_ref_label("chat contact", "ZCHAT.ZMID", chat_mid if chat else r["ZCHAT"]))
-        incoming = r["ZSENDER"] is not None
-        direction = "Incoming" if incoming else "Outgoing"
-        if incoming:
-            u = users.get(r["ZSENDER"])
-            sender = (u["ZNAME"] if u and u["ZNAME"]
-                      else missing_ref_label("user record", "ZSENDER", r["ZSENDER"]))
-        else:
-            sender = "[local user]"
-
-        ctype = r["ZCONTENTTYPE"]
-        event, call_type, call_result, call_cause, duration_s, call_started = "", "", "", "", None, None
-        card_text = ""
+        ctype = r["content_type"]
+        event = ""
         if ctype == _TYPE_CALL:
-            md = decode_plist_blob(r["ZCONTENTMETADATA"]) if r["ZCONTENTMETADATA"] else None
+            md = decode_plist_blob(r["_metadata"]) if r["_metadata"] else None
             md = md if isinstance(md, dict) else {}
             kind = {"A": "audio", "V": "video"}.get(md.get("TYPE"), md.get("TYPE"))
-            event = f"{direction} {kind} call" if kind else f"{direction} call"
+            event = f"{r['direction']} {kind} call" if kind else f"{r['direction']} call"
             dur = _duration(md.get("DURATION"))
             if dur:
                 event = f"{event}, {dur}"
-            call_result = md.get("RESULT") or ""
-            if call_result and call_result != "NORMAL":
+            r["call_result"] = md.get("RESULT") or ""
+            if r["call_result"] and r["call_result"] != "NORMAL":
                 # NORMAL was the only value on the test image (iLEAPP also saw
                 # CANCELED): any other is passed through, never relabelled
-                event = f"{event}, result {call_result}"
-            call_type = md.get("TYPE") or ""
-            call_cause = md.get("CAUSE") or ""
+                event = f"{event}, result {r['call_result']}"
+            r["call_type"] = md.get("TYPE") or ""
+            r["call_cause"] = md.get("CAUSE") or ""
             try:
-                duration_s = int(md.get("DURATION")) / 1000
-                call_started = r["ZTIMESTAMP"] - int(md.get("DURATION"))
+                r["call_duration_s"] = int(md.get("DURATION")) / 1000
+                r["call_started"] = r["timestamp"] - int(md.get("DURATION"))
             except (TypeError, ValueError):
                 pass
         elif ctype == _TYPE_PICTURE:
@@ -171,41 +177,15 @@ def run(paths):
         elif ctype == _TYPE_LOCATION:
             event = "Location"
         elif ctype == _TYPE_CARD:
-            md = decode_plist_blob(r["ZCONTENTMETADATA"]) if r["ZCONTENTMETADATA"] else None
-            card_text = (md.get("ALT_TEXT") or "") if isinstance(md, dict) else ""
+            md = decode_plist_blob(r["_metadata"]) if r["_metadata"] else None
+            r["card_text"] = (md.get("ALT_TEXT") or "") if isinstance(md, dict) else ""
             event = "Card message (content type 17)"
         elif ctype not in (0, None):
             event = f"Content type {ctype}"
-        is_location = ctype == _TYPE_LOCATION
-        attachment_path = attachments.get(str(r["ZID"])) if r["ZID"] is not None else None
-
-        out.append({
-            "conversation": conversation,
-            "timestamp": r["ZTIMESTAMP"],
-            "sender": sender,
-            "direction": direction,
-            "message": r["ZTEXT"],
-            "event": event,
-            "attachment": "Image" if ctype == _TYPE_PICTURE else "",
-            "attachment_path": attachment_path or "",
-            "latitude": r["ZLATITUDE"] if is_location else None,
-            "longitude": r["ZLONGITUDE"] if is_location else None,
-            "card_text": card_text,
-            "call_started": call_started,
-            "call_duration_s": duration_s,
-            "call_type": call_type,
-            "call_result": call_result,
-            "call_cause": call_cause,
-            "content_type": ctype,
-            "chat_mid": chat_mid or "",
-            "line_message_id": r["ZID"],
-            "raw_message_id": r["Z_PK"],
-            "raw_chat_id": r["ZCHAT"],
-            "raw_sender_id": r["ZSENDER"],
-            "recovered": False,
-            "source_table": "ZMESSAGE",
-        })
-    return out
+        r["event"] = event
+        r["attachment_path"] = (attachments.get(str(r["line_message_id"]))
+                                if r["line_message_id"] is not None else None) or ""
+    return without_working_columns(rows)
 
 
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
@@ -293,8 +273,8 @@ deleted_tables = [{'script': 'line_deleted_messages',
              'ZCONTENTTYPE': 'content_type',
              'ZLATITUDE': 'latitude',
              'ZLONGITUDE': 'longitude',
-             'ZCHAT': 'chat_id',
-             'ZSENDER': 'sender_id',
+             'ZCHAT': 'raw_chat_id',
+             'ZSENDER': 'raw_sender_id',
              'ZID': 'line_message_id'},
   'version_fields': ['ZTEXT', 'ZCONTENTTYPE', 'ZSENDER', 'ZCHAT', 'ZLATITUDE', 'ZLONGITUDE'],
   'labels': {'ZCONTENTTYPE': {0: 'text', 1: 'picture', 100: 'location'}},

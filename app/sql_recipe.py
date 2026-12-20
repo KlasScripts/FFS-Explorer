@@ -156,30 +156,94 @@ def _split_top(text: str, sep: str = ',') -> list:
     return [p.strip() for p in out if p.strip()]
 
 
+def _flatten(text: str):
+    """*text* with each top-level bracketed part replaced by __SUBn__, and
+    the parts (outside quotes)."""
+    out, parts, depth, quote, cur = '', [], 0, None, ''
+    for ch in text:
+        if quote:
+            if depth:
+                cur += ch
+            else:
+                out += ch
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "'\"":
+            quote = ch
+        if ch == '(':
+            depth += 1
+            if depth == 1:
+                cur = ''
+                continue
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                out += f'__SUB{len(parts)}__'
+                parts.append(cur)
+                continue
+        if depth:
+            cur += ch
+        else:
+            out += ch
+    return out, parts
+
+
+def _select_parts(query: str):
+    """(select list, FROM part with brackets flattened, the bracketed
+    parts) of a SELECT, split at its own FROM; None when not parsed."""
+    import re
+    q = re.sub(r'\s+', ' ', query).strip()
+    flat, parts = _flatten(q)
+    m = re.match(r'(?is)^select (.*?) from (.*)$', flat)
+    if not m:
+        return None
+    select = re.sub(r'__SUB(\d+)__', lambda x: f'({parts[int(x.group(1))]})', m.group(1))
+    rest = re.split(r'(?i)\b(where|group by|order by|limit|union)\b', m.group(2))[0]
+    return select, rest, parts
+
+
+def _first_table(query: str):
+    """The first table a SELECT reads (through a bracketed SELECT in its
+    FROM), or None."""
+    import re
+    got = _select_parts(query)
+    if not got:
+        return None
+    tm = re.match(r'\s*(?:__SUB(\d+)__|([A-Za-z_]\w*))', got[1])
+    if not tm:
+        return None
+    return _first_table(got[2][int(tm.group(1))]) if tm.group(1) else tm.group(2)
+
+
 def select_columns(query: str) -> dict:
     """{(table, column): report name} for the plain columns a query selects
-    (a column, or COALESCE(column, constant)), table aliases resolved; a
+    (a column, or COALESCE(column, a quoted or number constant)), table aliases resolved (a
+    bracketed SELECT in the FROM stands for the table it reads); a
     computed value is not listed (it is not that column's value); a table
     joined twice (a row and its parent) keeps its first use. For the
     check that a deleted-records report names the same database column the
     way its main report does. Simple SELECTs only: {} when not parsed."""
     import re
-    q = re.sub(r'\s+', ' ', query).strip()
-    m = re.match(r'(?is)^select (.*?) from (.*)$', q)
-    if not m:
+    got = _select_parts(query)
+    if not got:
         return {}
-    select, rest = m.group(1), m.group(2)
-    rest = re.split(r'(?i)\b(where|group by|order by|limit|union)\b', rest)[0]
+    select, rest, parts = got
     aliases, first = {}, None
-    for tm in re.finditer(r'(?i)(?:^|\bjoin\b|,)\s*([A-Za-z_][\w]*)(?:\s+(?:as\s+)?(?!on\b|left\b|join\b|inner\b|where\b)([A-Za-z_]\w*))?', rest):
+    for tm in re.finditer(r'(?i)(?:^|\bjoin\b|,)\s*(?:[A-Za-z_]\w*\.)?(__SUB\d+__|[A-Za-z_][\w]*)(?:\s+(?:as\s+)?(?!on\b|left\b|join\b|inner\b|where\b)([A-Za-z_]\w*))?', rest):
         table, alias = tm.group(1), tm.group(2) or tm.group(1)
+        sub = re.match(r'__SUB(\d+)__$', table)
+        if sub:
+            table = _first_table(parts[int(sub.group(1))])
+            if table is None:
+                continue
         aliases[alias] = table
         first = first or table
     out = {}
     for item in _split_top(select):
         am = re.match(r'(?is)^(.*?)\s+as\s+([A-Za-z_]\w*)$', item)
         expr, name = (am.group(1).strip(), am.group(2)) if am else (item, None)
-        cm = re.match(r'(?i)^(?:coalesce\(\s*)?(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*(?:,\s*[^,()]+\))?$', expr)
+        cm = re.match(r"(?i)^(?:coalesce\(\s*)?(?:([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)\s*(?:,\s*(?:'[^']*'|-?\d+(?:\.\d+)?)\s*\))?$", expr)
         if not cm or cm.group(2).lower() in ('null',):
             continue
         tbl = aliases.get(cm.group(1), cm.group(1)) if cm.group(1) else first

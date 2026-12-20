@@ -77,6 +77,8 @@ def test_deleted_reports_name_columns_as_the_main_report(platform):
         units = getattr(mod, 'timestamp_fields', None) or {}
         for entry in mod.deleted_tables:
             for col, dname in (entry.get('fields') or {}).items():
+                if dname == 'row_id':
+                    continue        # the deleted report's own rowid column (Record hex reads it)
                 mname = main.get((entry.get('file_key'), entry['table'], col))
                 if mname and mname != dname:
                     bad.append(f"{entry['script']}: {entry['table']}.{col} is {dname!r}, main report {mname!r}")
@@ -118,3 +120,16 @@ def test_made_columns_sit_after_their_source():
     assert sql_recipe.column_order(['a', '_s', 'b', 'p'], {
         's_label': ('_s', {}), 'link': ('p', {}), 'link_ok': ('link', {}), 'a': ('a', {})}) == \
         ['a', '_s', 's_label', 'b', 'p', 'link', 'link_ok']
+
+
+def test_select_columns_reads_the_query_own_from():
+    """A subquery in the column list or as the table does not hide the
+    query's own FROM (an attached table is named without its schema); COALESCE of two columns is computed, not a column."""
+    q = """SELECT COALESCE((SELECT u.name FROM users u WHERE u.id = m.uid), '?') AS who,
+                  m.time AS timestamp, COALESCE(m.a, m.b) AS ab, COALESCE(m.c, '') AS c
+           FROM messages m LEFT JOIN chats c2 ON c2.id = m.chat ORDER BY m.time"""
+    assert sql_recipe.select_columns(q) == {('messages', 'time'): 'timestamp', ('messages', 'c'): 'c'}
+    q = """SELECT m.id AS raw_id, b.phone AS phone
+           FROM (SELECT d.*, (SELECT 1 FROM x) AS k FROM DbMessage d) m
+           LEFT JOIN other.Burner b ON b.id = m.bid"""
+    assert sql_recipe.select_columns(q) == {('DbMessage', 'id'): 'raw_id', ('Burner', 'phone'): 'phone'}

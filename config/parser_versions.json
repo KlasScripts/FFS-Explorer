@@ -835,6 +835,13 @@
       "hash": "8be2315e43678e2a",
       "version": 6
     },
+    "android:samsung_media_provider": {
+      "changelog": {
+        "1": "New report: Samsung media.db per file: captured app and URL of screenshots, camera, scene labels, QR/barcode and OCR text, user tags, face rows, hidden in Gallery, location/address, original file hash; linked to the file. Cross-checked against ALEAPP samsungMediaProvider.py."
+      },
+      "hash": "bf38d06e86483c69",
+      "version": 1
+    },
     "android:settings_secure": {
       "changelog": {
         "1": "New parser -- exercises app/ccl_abx.py's ABX decoder (including this session's own two real correctness fixes) against a real shipped parser, the ABX counterpart to ios/wifi_known_networks.py's bplist demonstration. Modeled on ALEAPP's own settingsSecure.py (android_id/bluetooth_name/bluetooth_address/mock_location), reshaped into named columns matching this project's own convention. settings_secure.xml is real ABX on all three of this project's own Android archives, and is one of the exact files that failed outright before this session's own multi-root fix. Verified: real values on all three archives; the decoded Bluetooth MAC on Android 14 JoshHickman matches that archive's own documented ground truth bt_mac exactly.",

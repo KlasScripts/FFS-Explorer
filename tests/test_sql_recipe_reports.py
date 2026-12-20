@@ -345,3 +345,39 @@ def test_media_files_origin_camera_not_indexed_and_google_photos(tmp_path):
         ('/storage/emulated/0/.hidden/x.jpg', 'Not in Media Store', 'Same make, model differs', 'Not in Google Photos')]
     assert rows[0]['this_device'] == 'Google Pixel 7a' and rows[0]['exif_gps'] == '35.6,-78.7'
     assert rows[5]['source_reasons'].startswith('header scan type: Picture')
+
+
+def test_samsung_media_provider_scene_ocr_tags_faces(tmp_path):
+    db = _db(tmp_path / 'media.db', """
+        CREATE TABLE files (_id INTEGER PRIMARY KEY, _data TEXT, _display_name TEXT, mime_type TEXT, _size INTEGER,
+          owner_package_name TEXT, captured_app TEXT, captured_url TEXT, cam_model TEXT, datetaken INTEGER,
+          date_added INTEGER, date_modified INTEGER, date_restored INTEGER, original_file_hash TEXT,
+          latitude REAL, longitude REAL, addr TEXT, is_hide INTEGER, is_favorite INTEGER, is_trashed INTEGER,
+          sef_file_type INTEGER, bucket_display_name TEXT);
+        CREATE TABLE scene (_id INTEGER PRIMARY KEY, sec_media_id INTEGER, scene_name TEXT,
+          scene_qr_barcode_info TEXT, ocr_tags TEXT);
+        CREATE TABLE usertag (_id INTEGER PRIMARY KEY, sec_media_id INTEGER, tag TEXT, timestamp INTEGER);
+        CREATE TABLE faces (_id INTEGER PRIMARY KEY, sec_media_id INTEGER, person_id INTEGER);
+        INSERT INTO files (_id, _data, owner_package_name, captured_app, captured_url, cam_model, datetaken,
+          latitude, longitude, is_hide) VALUES
+          (10, '/storage/emulated/0/DCIM/Screenshots/s.jpg', 'com.android.systemui', 'com.android.chrome',
+               'https://example.com/page', NULL, 1, 0, 0, 0),
+          (11, '/storage/emulated/0/DCIM/Camera/c.jpg', 'com.sec.android.app.camera', NULL, NULL,
+               'samsung;SM-S536DL', 2, 44.4, -73.1, 1);
+        INSERT INTO scene (sec_media_id, scene_name, scene_qr_barcode_info, ocr_tags) VALUES
+          (10, 'cap_others', NULL, 'Menu' || char(31) || 'Burger'), (11, 'Dog', 'https://qr.example', NULL),
+          (11, 'Park', NULL, NULL);
+        INSERT INTO usertag (sec_media_id, tag, timestamp) VALUES (11, 'evidence', 3);
+        INSERT INTO faces (sec_media_id, person_id) VALUES (11, 1), (11, 2);
+    """)
+    rows = _report('android', 'samsung_media_provider').run({'media': db})
+    got = [{k: r[k] for k in ('path', 'captured_app', 'captured_url', 'camera', 'scene_labels', 'qr_barcode',
+                              'ocr_text', 'user_tags', 'faces', 'hidden', 'latitude')} for r in rows]
+    assert got == [
+        {'path': '/storage/emulated/0/DCIM/Screenshots/s.jpg', 'captured_app': 'com.android.chrome',
+         'captured_url': 'https://example.com/page', 'camera': None, 'scene_labels': 'cap_others',
+         'qr_barcode': None, 'ocr_text': 'Menu | Burger', 'user_tags': None, 'faces': 0, 'hidden': '',
+         'latitude': None},                                       # 0/0 is no location
+        {'path': '/storage/emulated/0/DCIM/Camera/c.jpg', 'captured_app': None, 'captured_url': None,
+         'camera': 'samsung SM-S536DL', 'scene_labels': 'Dog; Park', 'qr_barcode': 'https://qr.example',
+         'ocr_text': None, 'user_tags': 'evidence', 'faces': 2, 'hidden': 'Yes', 'latitude': 44.4}]

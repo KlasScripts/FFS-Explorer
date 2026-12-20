@@ -711,10 +711,11 @@
     "android:media_store": {
       "changelog": {
         "2": "New report: every file in MediaProvider's external.db (files table, folders left out), linked to the file in the archive: path, type, size, owner app, added/modified/taken times, download source (download_uri, referer_uri), trashed/pending/favourite.",
-        "3": "is_download shown as 'In Downloads collection' (AOSP: the item is in the Downloads collection, not proof it was downloaded); was labelled 'Downloaded'."
+        "3": "is_download shown as 'In Downloads collection' (AOSP: the item is in the Downloads collection, not proof it was downloaded); was labelled 'Downloaded'.",
+        "4": "Source (worked out) and Source: reasons: FFS Explorer's reading of owner app, folder and download_uri (restored from Google Photos, downloaded, camera app, screenshot, shell user, download manager, saved by an app, unknown); labelled as worked out, not recorded by Android."
       },
-      "hash": "4495f828ea8d196d",
-      "version": 3
+      "hash": "5085f2cafa185232",
+      "version": 4
     },
     "android:media_trash": {
       "changelog": {

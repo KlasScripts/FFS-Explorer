@@ -33,7 +33,19 @@ description = (
     "10 or added by a media scan. Taken is MediaStore datetaken (from the file's EXIF or video "
     "container); for a picture whose EXIF has no time-zone offset, how MediaProvider turned "
     "its local time into UTC is not established here. Expires is when a trashed or pending "
-    "file is due to be removed. Downloaded from and Download page are MediaStore download_uri and "
+    "file is due to be removed.\n\n"
+    "Source (worked out) is FFS Explorer's reading of the stored fields, not something Android "
+    "recorded; Source: reasons lists the fields it came from. The first rule that fits: in "
+    "DCIM/Restored written by Google Photos = Restored from the cloud; a download_uri that is a "
+    "URL = Downloaded; written by an app whose package name contains 'camera' = Camera app on "
+    "this device; written by System UI or a screenshot app = Screenshot on this device; written "
+    "by com.android.shell = the shell user (adb or a shell command, e.g. files pushed over USB); "
+    "written by the download manager with no URL = Download manager; any other owner = Saved by "
+    "an app (named in reasons: a messaging app, a social app, a gallery vault...); no owner = "
+    "Unknown (files from before Android 10 or found by a media scan). It does not compare the "
+    "picture's EXIF camera make and model with this phone: a picture saved by an app can still "
+    "have been taken on this phone earlier.\n\n"
+    "Downloaded from and Download page are MediaStore download_uri and "
     "referer_uri, set by the app that saved the file. In Downloads collection is is_download: AOSP "
     "describes it as the item being in the Downloads collection, which does not by itself show the "
     "file was downloaded (Discord and Slack set a source; other rows have none). The value "
@@ -71,12 +83,13 @@ timeline_fields = {
     },
 }
 timeline_skip = {"date_expires": "When a trashed or pending file is due to be removed: a deadline, not an event."}
-core_fields = ["path", "file_link", "media_type", "mime_type", "size", "owner", "date_added",
+core_fields = ["path", "file_link", "media_type", "mime_type", "size", "source_worked_out",
+               "source_reasons", "owner", "date_added",
                "date_modified", "date_taken", "in_downloads", "download_uri", "trashed", "pending", "favourite",
                "file_in_archive"]
 media_fields = ["file_link"]
 link_fields = ["file_link"]
-column_labels = {"file_link": "File", "in_downloads": "In Downloads collection", "download_uri": "Downloaded from", "referer_uri": "Download page", "file_in_archive": "File in archive", "date_taken": "Taken",
+column_labels = {"source_worked_out": "Source (worked out)", "source_reasons": "Source: reasons", "file_link": "File", "in_downloads": "In Downloads collection", "download_uri": "Downloaded from", "referer_uri": "Download page", "file_in_archive": "File in archive", "date_taken": "Taken",
                  "date_expires": "Expires", "owner": "Owner (app)", "media_store_id": "Media store id"}
 byte_fields = ["size"]
 
@@ -95,7 +108,25 @@ sql_query = """
            f.width, f.height, f.orientation, f.duration, f.latitude, f.longitude,
            OPTIONAL(f.relative_path) AS relative_path, OPTIONAL(f.volume_name) AS volume_name,
            OPTIONAL(f.generation_added) AS generation_added,
-           OPTIONAL(f.generation_modified) AS generation_modified
+           OPTIONAL(f.generation_modified) AS generation_modified,
+           -- Source (worked out): the first rule that fits; not recorded by Android.
+           CASE WHEN f.relative_path LIKE 'DCIM/Restored/%'
+                     AND OPTIONAL(f.owner_package_name) = 'com.google.android.apps.photos'
+                THEN 'Restored from the cloud (Google Photos)'
+                WHEN OPTIONAL(f.download_uri) LIKE 'http%' THEN 'Downloaded'
+                WHEN OPTIONAL(f.owner_package_name) LIKE '%camera%' THEN 'Camera app on this device'
+                WHEN OPTIONAL(f.owner_package_name) IN ('com.android.systemui', 'com.miui.screenshot')
+                     OR OPTIONAL(f.owner_package_name) LIKE '%screenshot%' THEN 'Screenshot on this device'
+                WHEN OPTIONAL(f.owner_package_name) = 'com.android.shell'
+                THEN 'Written by the shell user (adb or a shell command)'
+                WHEN OPTIONAL(f.owner_package_name) LIKE 'com.android.providers.downloads%'
+                THEN 'Download manager (no source URL)'
+                WHEN COALESCE(OPTIONAL(f.owner_package_name), '') <> '' THEN 'Saved by an app'
+                ELSE 'Unknown' END AS source_worked_out,
+           'owner: ' || COALESCE(NULLIF(OPTIONAL(f.owner_package_name), ''), 'none recorded')
+             || '; folder: ' || COALESCE(f.relative_path, '')
+             || CASE WHEN COALESCE(OPTIONAL(f.download_uri), '') <> ''
+                     THEN '; download_uri: ' || OPTIONAL(f.download_uri) ELSE '' END AS source_reasons
     FROM files f
     WHERE f.format IS NOT 12289
     ORDER BY f._id

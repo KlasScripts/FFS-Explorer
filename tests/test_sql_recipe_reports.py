@@ -255,3 +255,34 @@ def test_google_photos_labels_grouped_by_type(tmp_path):
         {'path': '/storage/emulated/0/b.png', 'things': None, 'thing_ids': None,
          'document_kinds': 'Screenshots', 'document_categories': 'Receipts', 'places': None,
          'type_0_groups': None, 'type_4_groups': 0, 'caption': None}]
+
+
+def test_media_store_source_worked_out_rules(tmp_path):
+    db = _db(tmp_path / 'external.db', """
+        CREATE TABLE files (_id INTEGER PRIMARY KEY, _data TEXT, _display_name TEXT, media_type INTEGER,
+          mime_type TEXT, _size INTEGER, owner_package_name TEXT, date_added INTEGER, date_modified INTEGER,
+          datetaken INTEGER, date_expires INTEGER, is_trashed INTEGER, is_pending INTEGER, is_favorite INTEGER,
+          is_download INTEGER, download_uri TEXT, referer_uri TEXT, width INTEGER, height INTEGER,
+          orientation INTEGER, duration INTEGER, latitude REAL, longitude REAL, relative_path TEXT,
+          volume_name TEXT, generation_added INTEGER, generation_modified INTEGER, format INTEGER);
+        INSERT INTO files (_id, _data, owner_package_name, download_uri, relative_path, format, is_download) VALUES
+          (1, '/storage/emulated/0/DCIM/Restored/a.jpg', 'com.google.android.apps.photos',
+              'https://lh3.googleusercontent.com/x', 'DCIM/Restored/', 0, 0),
+          (2, '/storage/emulated/0/Download/b.jpg', 'com.discord', 'https://cdn.discordapp.com/b', 'Download/', 0, 1),
+          (3, '/storage/emulated/0/DCIM/Camera/c.jpg', 'com.google.android.GoogleCamera', NULL, 'DCIM/Camera/', 0, 0),
+          (4, '/storage/emulated/0/Pictures/Screenshots/d.png', 'com.android.systemui', NULL, 'Pictures/Screenshots/', 0, 0),
+          (5, '/storage/emulated/0/DCIM/e.jpg', 'com.android.shell', NULL, 'DCIM/', 0, 0),
+          (6, '/storage/emulated/0/Download/f.jpg', 'com.android.providers.downloads',
+              'non-dwnldmngr-download-dont-retry2download', 'Download/', 0, 1),
+          (7, '/storage/emulated/0/Android/media/com.whatsapp/g.jpg', 'com.whatsapp', NULL, 'Android/media/', 0, 0),
+          (8, '/storage/emulated/0/Music/h.mp3', NULL, NULL, 'Music/', 0, 0),
+          (9, '/storage/emulated/0/DCIM', NULL, NULL, 'DCIM/', 12289, 0);
+    """)
+    rows = _report('android', 'media_store').run({'external_db': db})
+    assert [(r['media_store_id'], r['source_worked_out']) for r in rows] == [
+        (1, 'Restored from the cloud (Google Photos)'), (2, 'Downloaded'), (3, 'Camera app on this device'),
+        (4, 'Screenshot on this device'), (5, 'Written by the shell user (adb or a shell command)'),
+        (6, 'Download manager (no source URL)'), (7, 'Saved by an app'), (8, 'Unknown')]   # 9: a folder, left out
+    assert rows[1]['source_reasons'] == 'owner: com.discord; folder: Download/; download_uri: https://cdn.discordapp.com/b'
+    assert rows[7]['source_reasons'] == 'owner: none recorded; folder: Music/'
+    assert rows[1]['in_downloads'] == 'Yes' and rows[0]['in_downloads'] == ''

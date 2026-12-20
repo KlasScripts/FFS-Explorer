@@ -47,19 +47,12 @@ optional_files = {
 
 
 # Raw values (never a formatted string) so the Report table can display
-# them per the case's timestamp-display setting. The first six are this
-# module's own run() output fields; the last five are the SAME message
-# table columns' own SQL names ("date", "date_edited", ...) as they'd
-# appear on a row from generic carving instead (relevant only if that
-# backstop ever finds something on a different extraction — checked
-# negative on this one, see description above). All are Cocoa/Mac epoch
+# them per the case's timestamp-display setting. All are Cocoa/Mac epoch
 # NANOSECONDS (message.date and its siblings — NOT the more common Cocoa
 # seconds or Unix ms used elsewhere in this project).
 timestamp_fields = {
     "timestamp": "cocoa_ns", "delete_date": "cocoa_ns", "edited_at": "cocoa_ns",
     "retracted_at": "cocoa_ns", "delivered_at": "cocoa_ns", "read_at": "cocoa_ns",
-    "date": "cocoa_ns", "date_edited": "cocoa_ns", "date_retracted": "cocoa_ns",
-    "date_delivered": "cocoa_ns", "date_read": "cocoa_ns",
 }
 # What each time means on the Timeline (2026-12-19).
 timeline_fields = {'timestamp': {'meaning': 'Message time (sms.db message.date)',
@@ -89,17 +82,7 @@ timeline_fields = {'timestamp': {'meaning': 'Message time (sms.db message.date)'
                                           '(read receipts on); on a received one when this phone '
                                           'marked it read.'}}
 timeline_skip = {'retracted_at': 'an older name for this value (deleted-records reports use it); '
-                                 'not a column of this report',
-                 'date': 'an older name for this value (deleted-records reports use it); not a '
-                         'column of this report',
-                 'date_edited': 'an older name for this value (deleted-records reports use it); '
-                                'not a column of this report',
-                 'date_retracted': 'an older name for this value (deleted-records reports use it); '
-                                   'not a column of this report',
-                 'date_delivered': 'an older name for this value (deleted-records reports use it); '
-                                   'not a column of this report',
-                 'date_read': 'an older name for this value (deleted-records reports use it); not '
-                              'a column of this report'}
+                                 'not a column of this report'}
 
 # "attachment_path" is a full archive ui_path for the thumbnail/full-view
 # feature (see app/artifact_media.py). attachment.filename is stored as
@@ -177,85 +160,100 @@ def _parse_attributed_body(blob):
 # table of them (see ArtifactViewerMixin._art_chat_groups).
 chat_groups = {"key": "raw_chat_id", "name": ["conversation"], "sent": ["Sent"], "media": ["attachment_path"], "time": "timestamp", "participants": ["sender"], "members": "chat_members", "deleted": {"recovered": ["True"]}, "type": "chat_type"}
 
+sql_file = "sms"
+# A column named as the report's is shown as stored (run() keeps it only
+# where it says); the others ('_…') are read by run(). An older sms.db has
+# no destination_caller_id.
+_MESSAGE_QUERY = """
+    SELECT ROWID AS raw_message_id, guid AS raw_message_guid, text AS _text,
+           attributedBody AS _attributed_body, handle_id AS raw_handle_id,
+           is_from_me AS _is_from_me, date AS timestamp, date_edited AS edited_at,
+           date_retracted AS retracted_at, associated_message_type AS _reaction_code,
+           associated_message_guid AS reaction_target_guid, service AS service,
+           is_sent AS _is_sent, is_delivered AS _is_delivered, is_read AS _is_read,
+           date_delivered AS delivered_at, date_read AS read_at,
+           {dest} AS _destination_caller_id
+    FROM message
+    ORDER BY date
+"""
+sql_query = [_MESSAGE_QUERY.format(dest="destination_caller_id"), _MESSAGE_QUERY.format(dest="NULL")]
+
+# Lookups run() reads (sql_lookup: their columns are not the report's).
+_CHATS = {"sql_file": "sms", "sql_lookup": True,
+          "sql_query": "SELECT ROWID, chat_identifier, display_name, room_name FROM chat"}
+_HANDLES = {"sql_file": "sms", "sql_lookup": True, "sql_query": "SELECT ROWID, id FROM handle"}
+# message_id -> chat_id for messages still in a normal conversation.
+_CHAT_MESSAGES = {"sql_file": "sms", "sql_lookup": True,
+                  "sql_query": "SELECT message_id, chat_id FROM chat_message_join"}
+# message_id -> (chat_id, delete_date) for messages inside the "Recently
+# Deleted" retention window — a message here is not in the join above.
+_RECOVERABLE = {"sql_file": "sms", "sql_lookup": True,
+                "sql_query": "SELECT message_id, chat_id, delete_date FROM chat_recoverable_message_join"}
+# Recipients (2026-10-24): a chat's members are chat_handle_join (current
+# membership, at extraction).
+_CHAT_HANDLES = {"sql_file": "sms", "sql_lookup": True,
+                 "sql_query": "SELECT chat_id, handle_id FROM chat_handle_join"}
+# message_id -> each attachment's name, type, size, filename and rowid.
+_ATTACHMENTS = {"sql_file": "sms", "sql_lookup": True, "sql_query": """
+    SELECT maj.message_id, a.ROWID AS rowid, a.transfer_name, a.mime_type,
+           a.total_bytes, a.filename
+    FROM message_attachment_join maj JOIN attachment a ON a.ROWID = maj.attachment_id
+"""}
+
+
 def run(paths):
-    mobile_root = paths.get('_ui_path_for', lambda p: p)('mobile')
-    from artifact_runner import missing_ref_label, open_db_readonly, resolve_path_after_marker
-
-    conn = open_db_readonly(paths["sms"])
-
-    chats = {r["ROWID"]: r for r in conn.execute(
-        "SELECT ROWID, chat_identifier, display_name, room_name FROM chat")}
-    handles = {r["ROWID"]: r["id"] for r in conn.execute("SELECT ROWID, id FROM handle")}
-    # message_id -> chat_id for messages still in a normal conversation.
-    chat_by_message = {r["message_id"]: r["chat_id"]
-                       for r in conn.execute("SELECT message_id, chat_id FROM chat_message_join")}
-    # message_id -> (chat_id, delete_date) for messages inside the "Recently
-    # Deleted" retention window — a message here is not in the join above.
-    recoverable_by_message = {r["message_id"]: (r["chat_id"], r["delete_date"])
-                              for r in conn.execute(
-                                  "SELECT message_id, chat_id, delete_date FROM chat_recoverable_message_join")}
-
-    rows = conn.execute("""
-        SELECT ROWID, guid, text, attributedBody, handle_id, is_from_me, date,
-               date_edited, date_retracted, associated_message_type,
-               associated_message_guid, service,
-               is_sent, is_delivered, is_read, date_delivered, date_read,
-               {dest}
-        FROM message
-        ORDER BY date
-    """.replace("{dest}", "destination_caller_id" if any(
-        c[1] == "destination_caller_id" for c in conn.execute("PRAGMA table_info(message)"))
-        else "NULL AS destination_caller_id")).fetchall()
-
-    # Recipients (2026-10-24): a chat's members are chat_handle_join (current
-    # membership, at extraction); the device owner's own number/address is
-    # an incoming message's destination_caller_id (IOS17 +19195794674,
-    # CTF23 +12065937224), else the most common one.
     import collections
+
+    from artifact_runner import missing_ref_label, resolve_path_after_marker
+    from sql_recipe import sql_report_rows
+
+    mobile_root = paths.get('_ui_path_for', lambda p: p)('mobile')
+    chats = {r["ROWID"]: r for r in sql_report_rows(paths, _CHATS)}
+    handles = {r["ROWID"]: r["id"] for r in sql_report_rows(paths, _HANDLES)}
+    chat_by_message = {r["message_id"]: r["chat_id"] for r in sql_report_rows(paths, _CHAT_MESSAGES)}
+    recoverable_by_message = {r["message_id"]: (r["chat_id"], r["delete_date"])
+                              for r in sql_report_rows(paths, _RECOVERABLE)}
+    rows = sql_report_rows(paths, globals())
+
+    # The device owner's own number/address is an incoming message's
+    # destination_caller_id (IOS17 +19195794674, CTF23 +12065937224), else
+    # the most common one.
     chat_members = {}
-    for chat_id_, handle_id_ in conn.execute("SELECT chat_id, handle_id FROM chat_handle_join"):
-        if handle_id_ in handles:
-            chat_members.setdefault(chat_id_, []).append(handles[handle_id_])
-    owner_ids = collections.Counter(r["destination_caller_id"] for r in rows
-                                    if not r["is_from_me"] and r["destination_caller_id"])
+    for r in sql_report_rows(paths, _CHAT_HANDLES):
+        if r["handle_id"] in handles:
+            chat_members.setdefault(r["chat_id"], []).append(handles[r["handle_id"]])
+    owner_ids = collections.Counter(r["_destination_caller_id"] for r in rows
+                                    if not r["_is_from_me"] and r["_destination_caller_id"])
     default_owner = owner_ids.most_common(1)[0][0] if owner_ids else None
 
-    # message_id -> list of {name, mime_type, size, filename, rowid} for
-    # inline attachment info.
     attachments_by_message = {}
-    for r in conn.execute("""
-        SELECT maj.message_id, a.ROWID AS rowid, a.transfer_name, a.mime_type,
-               a.total_bytes, a.filename
-        FROM message_attachment_join maj JOIN attachment a ON a.ROWID = maj.attachment_id
-    """):
+    for r in sql_report_rows(paths, _ATTACHMENTS):
         attachments_by_message.setdefault(r["message_id"], []).append(
             {"name": r["transfer_name"], "mime_type": r["mime_type"],
              "size": r["total_bytes"], "filename": r["filename"], "rowid": r["rowid"]})
 
     def cocoa_ts(ns):
-        # Named passthrough, not a no-op: keeps every call site below
-        # reading the same way now that formatting moved to display time
-        # (see timestamp_fields above) as it did when this actually
-        # converted to a UTC string — same "cocoa nanoseconds in, raw
-        # cocoa_ns value out" contract either way.
+        # Cocoa nanoseconds in, the raw value out (formatted at display
+        # time, see timestamp_fields); 0 is no time.
         return ns or None
 
     out = []
     for r in rows:
-        recovered_entry = recoverable_by_message.get(r["ROWID"])
-        chat_id = chat_by_message.get(r["ROWID"]) or (recovered_entry[0] if recovered_entry else None)
+        message_id = r["raw_message_id"]
+        recovered_entry = recoverable_by_message.get(message_id)
+        chat_id = chat_by_message.get(message_id) or (recovered_entry[0] if recovered_entry else None)
         chat = chats.get(chat_id)
         conversation = ((chat["display_name"] or chat["room_name"] or chat["chat_identifier"])
-                        if chat else missing_ref_label("chat record", "message ROWID", r["ROWID"]))
+                        if chat else missing_ref_label("chat record", "message ROWID", message_id))
 
-        sender = "Me" if r["is_from_me"] else handles.get(
-            r["handle_id"], missing_ref_label("handle record", "handle_id", r["handle_id"]))
+        sender = "Me" if r["_is_from_me"] else handles.get(
+            r["raw_handle_id"], missing_ref_label("handle record", "handle_id", r["raw_handle_id"]))
         members = chat_members.get(chat_id) or ([chat["chat_identifier"]] if chat else [])
         everyone = ", ".join([f"Me ({default_owner})" if default_owner else "Me"] + members)
 
-        body = r["text"] or _parse_attributed_body(r["attributedBody"])
+        body = r["_text"] or _parse_attributed_body(r["_attributed_body"])
 
-        atts = attachments_by_message.get(r["ROWID"], [])
+        atts = attachments_by_message.get(message_id, [])
         attachment_path = ''
         if atts:
             att_desc = ", ".join(f"{a['name']} ({a['mime_type']})" if a["mime_type"] else (a["name"] or "?")
@@ -274,18 +272,18 @@ def run(paths):
 
         entry = {
             "conversation": conversation,
-            "timestamp": cocoa_ts(r["date"]),
+            "timestamp": cocoa_ts(r["timestamp"]),
             "sender": sender,
             "chat_members": everyone,
             "chat_type": "Group" if len(members) > 1 else "1:1",
-            "direction": "Sent" if r["is_from_me"] else "Received",
+            "direction": "Sent" if r["_is_from_me"] else "Received",
             "message": body,
             "attachment_path": attachment_path,
             "service": r["service"],
-            "raw_message_id": r["ROWID"],
-            "raw_message_guid": r["guid"],
+            "raw_message_id": message_id,
+            "raw_message_guid": r["raw_message_guid"],
             "raw_chat_id": chat_id,
-            "raw_handle_id": r["handle_id"] or None,
+            "raw_handle_id": r["raw_handle_id"] or None,
             "raw_attachment_rowid": atts[0]["rowid"] if atts else None,
             "recovered": recovered_entry is not None,
             "source_table": "message",
@@ -293,27 +291,27 @@ def run(paths):
         if recovered_entry is not None:
             entry["recovery_method"] = "recently_deleted_window"
             entry["delete_date"] = cocoa_ts(recovered_entry[1])
-        if r["associated_message_type"]:
+        if r["_reaction_code"]:
             entry["reaction_type"] = _REACTION_TYPES.get(
-                r["associated_message_type"], f"[unrecognized type {r['associated_message_type']}]")
-            entry["reaction_target_guid"] = r["associated_message_guid"]
-        if r["date_edited"]:
-            entry["edited_at"] = cocoa_ts(r["date_edited"])
-        if r["date_retracted"]:
-            entry["retracted_at"] = cocoa_ts(r["date_retracted"])
-        if r["is_from_me"]:
+                r["_reaction_code"], f"[unrecognized type {r['_reaction_code']}]")
+            entry["reaction_target_guid"] = r["reaction_target_guid"]
+        if r["edited_at"]:
+            entry["edited_at"] = cocoa_ts(r["edited_at"])
+        if r["retracted_at"]:
+            entry["retracted_at"] = cocoa_ts(r["retracted_at"])
+        if r["_is_from_me"]:
             # Sent/delivered status only means something for the local
             # user's own outgoing messages (was it sent, did it deliver).
-            entry["sent"] = bool(r["is_sent"])
-            entry["delivered"] = bool(r["is_delivered"])
-            if r["date_delivered"]:
-                entry["delivered_at"] = cocoa_ts(r["date_delivered"])
+            entry["sent"] = bool(r["_is_sent"])
+            entry["delivered"] = bool(r["_is_delivered"])
+            if r["delivered_at"]:
+                entry["delivered_at"] = cocoa_ts(r["delivered_at"])
         # is_read/date_read is meaningful either direction, just different
         # things: on an outgoing row it's the recipient's read receipt; on
         # an incoming row it's whether the local user read it, and when.
-        entry["read"] = bool(r["is_read"])
-        if r["date_read"]:
-            entry["read_at"] = cocoa_ts(r["date_read"])
+        entry["read"] = bool(r["_is_read"])
+        if r["read_at"]:
+            entry["read_at"] = cocoa_ts(r["read_at"])
         out.append(entry)
     return out
 
@@ -401,37 +399,37 @@ deleted_tables = [{'script': 'sms_deleted',
                  "before the extraction are gone, from this table and from Apple's own "
                  "recoverable-message tables. A message deleted within iOS's ~30-40 day window "
                  'is still live, and shown in SMS Messages.',
-  'timestamp_fields': {'date': 'cocoa_ns',
-                       'date_read': 'cocoa_ns',
-                       'date_delivered': 'cocoa_ns',
-                       'date_edited': 'cocoa_ns',
-                       'date_retracted': 'cocoa_ns'},
-  'timeline_fields': {'date': {'meaning': 'date of a deleted or older message record (Message)',
+  'timestamp_fields': {'timestamp': 'cocoa_ns',
+                       'read_at': 'cocoa_ns',
+                       'delivered_at': 'cocoa_ns',
+                       'edited_at': 'cocoa_ns',
+                       'retracted_at': 'cocoa_ns'},
+  'timeline_fields': {'timestamp': {'meaning': 'date of a deleted or older message record (Message)',
                                'event': 'status',
                                'app_name': 'SMS & iMessage',
                                'caution': 'A recovered record: see its Status and How Found. What '
                                           'the column records is as in the main report.'},
-                      'date_read': {'meaning': 'date_read of a deleted or older message record '
+                      'read_at': {'meaning': 'date_read of a deleted or older message record '
                                                '(Message)',
                                     'event': 'status',
                                     'app_name': 'SMS & iMessage',
                                     'caution': 'A recovered record: see its Status and How Found. '
                                                'What the column records is as in the main report.'},
-                      'date_delivered': {'meaning': 'date_delivered of a deleted or older message '
+                      'delivered_at': {'meaning': 'date_delivered of a deleted or older message '
                                                     'record (Message)',
                                          'event': 'status',
                                          'app_name': 'SMS & iMessage',
                                          'caution': 'A recovered record: see its Status and How '
                                                     'Found. What the column records is as in the '
                                                     'main report.'},
-                      'date_edited': {'meaning': 'date_edited of a deleted or older message record '
+                      'edited_at': {'meaning': 'date_edited of a deleted or older message record '
                                                  '(Message)',
                                       'event': 'status',
                                       'app_name': 'SMS & iMessage',
                                       'caution': 'A recovered record: see its Status and How '
                                                  'Found. What the column records is as in the main '
                                                  'report.'},
-                      'date_retracted': {'meaning': 'date_retracted of a deleted or older message '
+                      'retracted_at': {'meaning': 'date_retracted of a deleted or older message '
                                                     'record (Message)',
                                          'event': 'status',
                                          'app_name': 'SMS & iMessage',
@@ -439,7 +437,7 @@ deleted_tables = [{'script': 'sms_deleted',
                                                     'Found. What the column records is as in the '
                                                     'main report.'}},
   'core_fields': ['status',
-                  'date',
+                  'timestamp',
                   'message',
                   'linked_attachments',
                   'linked_handle',
@@ -452,23 +450,23 @@ deleted_tables = [{'script': 'sms_deleted',
   'file_key': 'sms',
   'table': 'message',
   'label': 'Message',
-  'fields': {'ROWID': 'message_id',
-             'guid': 'guid',
-             'handle_id': 'handle_id',
+  'fields': {'ROWID': 'raw_message_id',
+             'guid': 'raw_message_guid',
+             'handle_id': 'raw_handle_id',
              'service': 'service',
              'account': 'account',
-             'date': 'date',
-             'date_read': 'date_read',
-             'date_delivered': 'date_delivered',
-             'date_edited': 'date_edited',
-             'date_retracted': 'date_retracted',
+             'date': 'timestamp',
+             'date_read': 'read_at',
+             'date_delivered': 'delivered_at',
+             'date_edited': 'edited_at',
+             'date_retracted': 'retracted_at',
              'is_from_me': 'is_from_me',
              'text': 'message',
              'attributedBody': 'attributed_body',
              'item_type': 'item_type',
              'group_title': 'group_title',
              'cache_has_attachments': 'has_attachments',
-             'associated_message_guid': 'associated_message_guid'},
+             'associated_message_guid': 'reaction_target_guid'},
   'version_fields': ['text',
                      'attributedBody',
                      'handle_id',

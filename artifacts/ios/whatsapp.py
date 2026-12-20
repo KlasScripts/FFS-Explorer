@@ -95,13 +95,12 @@ link_fields = ["attachment_path", "thumbnail_link"]
 
 
 # Raw values (never a formatted string) so the Report table can display
-# them per the case's timestamp-display setting. "timestamp" is this
-# module's own run() output for ZMESSAGEDATE; "ZMESSAGEDATE" is that same
-# column's own SQL name as it appears on a carved/recovered row instead.
+# them per the case's timestamp-display setting. "timestamp" is
+# ZWAMESSAGE.ZMESSAGEDATE.
 # Core Data TIMESTAMP columns are Cocoa/Mac epoch SECONDS (not iOS SMS's
 # nanosecond variant — that's message.date specifically, not a general
 # Core Data convention).
-timestamp_fields = {"timestamp": "cocoa_s", "ZMESSAGEDATE": "cocoa_s", "disappears_at": "cocoa_s"}
+timestamp_fields = {"timestamp": "cocoa_s", "disappears_at": "cocoa_s"}
 # What each time means on the Timeline (2026-12-19).
 timeline_fields = {'timestamp': {'meaning': 'Message time (WhatsApp ZWAMESSAGE.ZMESSAGEDATE)',
                                  'event': 'direction',
@@ -110,9 +109,7 @@ timeline_fields = {'timestamp': {'meaning': 'Message time (WhatsApp ZWAMESSAGE.Z
                                  'caution': 'For a received message, whether this is when it was '
                                             'sent or when it arrived is not established here.'}}
 timeline_skip = {'disappears_at': 'when a disappearing message was due to vanish (a set expiry, '
-                                  'not an event)',
-                 'ZMESSAGEDATE': 'an older name for this value (deleted-records reports use it); '
-                                 'not a column of this report'}
+                                  'not an event)'}
 
 # "attachment_path" holds an archive ui_path (never a filesystem path) to
 # the message's media file, painted as a thumbnail in the Report table and
@@ -201,37 +198,47 @@ def _metadata_field(blob, field):
         return None
     return None
 
-def _recipient_context(conn):
-    """Who a message went to, from ChatStorage itself (2026-10-24):
-    - the device owner's own JID: the ZTOJID of incoming 1:1 messages
-      (most common value; 19195794674 on IOS17, 12065937224 on CTF23);
-    - names: 1:1 sessions' ZPARTNERNAME by ZCONTACTJID, group members'
-      ZCONTACTNAME/ZFIRSTNAME, ZWAPROFILEPUSHNAME push names;
-    - members per session from ZWAGROUPMEMBER, with ZISACTIVE (membership
-      at extraction, NOT at the time of the message)."""
+# Who a message went to, from ChatStorage itself (2026-10-24):
+# - the device owner's own JID: the ZTOJID of incoming 1:1 messages
+#   (most common value; 19195794674 on IOS17, 12065937224 on CTF23);
+# - names: 1:1 sessions' ZPARTNERNAME by ZCONTACTJID, group members'
+#   ZCONTACTNAME/ZFIRSTNAME, ZWAPROFILEPUSHNAME push names (a later source
+#   wins);
+# - members per session from ZWAGROUPMEMBER, with ZISACTIVE (membership
+#   at extraction, NOT at the time of the message).
+_OWNER = {"sql_file": "chatstorage", "sql_lookup": True, "sql_query": """
+    SELECT m.ZTOJID FROM ZWAMESSAGE m JOIN ZWACHATSESSION c ON c.Z_PK = m.ZCHATSESSION
+    WHERE m.ZISFROMME = 0 AND c.ZSESSIONTYPE = 0 AND m.ZTOJID IS NOT NULL
+"""}
+_PUSH_NAMES = {"sql_file": "chatstorage", "sql_lookup": True,
+               "sql_query": "SELECT ZJID, ZPUSHNAME FROM ZWAPROFILEPUSHNAME"}
+_GROUP_MEMBERS = {"sql_file": "chatstorage", "sql_lookup": True, "sql_query":
+                  "SELECT ZCHATSESSION, ZMEMBERJID, ZCONTACTNAME, ZFIRSTNAME, ZISACTIVE FROM ZWAGROUPMEMBER"}
+_SESSIONS = {"sql_file": "chatstorage", "sql_lookup": True,
+             "sql_query": "SELECT ZCONTACTJID, ZPARTNERNAME, ZSESSIONTYPE FROM ZWACHATSESSION"}
+
+
+def _recipient_context(paths):
+    """(owner JID, {jid: name}, {session: [(jid, active)]})."""
     import collections
-    owner = collections.Counter(
-        r[0] for r in conn.execute(
-            "SELECT m.ZTOJID FROM ZWAMESSAGE m JOIN ZWACHATSESSION c ON c.Z_PK = m.ZCHATSESSION "
-            "WHERE m.ZISFROMME = 0 AND c.ZSESSIONTYPE = 0 AND m.ZTOJID IS NOT NULL"))
+
+    from sql_recipe import sql_report_rows
+    owner = collections.Counter(r["ZTOJID"] for r in sql_report_rows(paths, _OWNER))
     owner_jid = owner.most_common(1)[0][0] if owner else None
     names = {}
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "ZWAPROFILEPUSHNAME" in tables:
-        for jid, push in conn.execute("SELECT ZJID, ZPUSHNAME FROM ZWAPROFILEPUSHNAME"):
-            if jid and push:
-                names[jid] = push
+    for r in sql_report_rows(paths, _PUSH_NAMES):      # none in an older app version
+        if r["ZJID"] and r["ZPUSHNAME"]:
+            names[r["ZJID"]] = r["ZPUSHNAME"]
     members = {}
-    for session, jid, cname, fname, active in conn.execute(
-            "SELECT ZCHATSESSION, ZMEMBERJID, ZCONTACTNAME, ZFIRSTNAME, ZISACTIVE FROM ZWAGROUPMEMBER"):
+    for r in sql_report_rows(paths, _GROUP_MEMBERS):
+        jid, cname, fname = r["ZMEMBERJID"], r["ZCONTACTNAME"], r["ZFIRSTNAME"]
         if jid and (cname or fname):
             names[jid] = cname or fname
         if jid:
-            members.setdefault(session, []).append((jid, active))
-    for jid, partner, stype in conn.execute(
-            "SELECT ZCONTACTJID, ZPARTNERNAME, ZSESSIONTYPE FROM ZWACHATSESSION"):
-        if jid and partner and stype == 0:
-            names[jid] = partner
+            members.setdefault(r["ZCHATSESSION"], []).append((jid, r["ZISACTIVE"]))
+    for r in sql_report_rows(paths, _SESSIONS):
+        if r["ZCONTACTJID"] and r["ZPARTNERNAME"] and r["ZSESSIONTYPE"] == 0:
+            names[r["ZCONTACTJID"]] = r["ZPARTNERNAME"]
     return owner_jid, names, members
 
 
@@ -250,72 +257,77 @@ def _chat_members(r, owner_jid, names, members):
     ("(inactive)" = ZISACTIVE 0) — membership as at extraction, never a
     claim about who received a particular message."""
     me = f"Me ({owner_jid})" if owner_jid else "Me"
-    if r["session_type"] == 0:                       # 1:1
-        partner = r["contact_jid"] or r["to_jid"]
+    if r["_session_type"] == 0:                      # 1:1
+        partner = r["_contact_jid"] or r["_to_jid"]
         return ", ".join([me] + ([_who(partner, names)] if partner else []))
-    listed = [(j, a) for j, a in members.get(r["chat_id"], []) if j != owner_jid]
+    listed = [(j, a) for j, a in members.get(r["raw_chat_id"], []) if j != owner_jid]
     if not listed:
-        return f"{me}, [group members not recorded]" if r["session_type"] == 1 else me
+        return f"{me}, [group members not recorded]" if r["_session_type"] == 1 else me
     return ", ".join([me] + [_who(j, names) + ("" if a else " (inactive)") for j, a in listed])
 
 
+sql_file = "chatstorage"
+# A column named as the report's is shown as stored (run() keeps it only
+# where it says); the others ('_…') are read by run().
+sql_query = """
+    SELECT
+        m.Z_PK          AS raw_message_id,
+        m.ZCHATSESSION  AS raw_chat_id,
+        m.ZISFROMME     AS is_from_me,
+        m.ZMESSAGETYPE  AS _message_type,
+        m.ZGROUPEVENTTYPE AS group_event_type,
+        m.ZMESSAGEDATE  AS timestamp,
+        m.ZSORT         AS chat_sort,
+        m.ZMESSAGEERRORSTATUS AS disappears_at,
+        c.ZMESSAGECOUNTER AS chat_issued,
+        med.ZMETADATA   AS _media_metadata,
+        m.ZFROMJID      AS _from_jid,
+        m.ZTOJID        AS _to_jid,
+        m.ZTEXT         AS message,
+        c.ZSESSIONTYPE  AS _session_type,
+        c.ZPARTNERNAME  AS _partner_name,
+        c.ZCONTACTJID   AS _contact_jid,
+        gm.ZCONTACTNAME AS _group_member_name,
+        gm.ZMEMBERJID   AS _group_member_jid,
+        m.ZGROUPMEMBER  AS raw_group_member_id,
+        med.ZMEDIALOCALPATH AS _media_local_path,
+        med.ZXMPPTHUMBPATH  AS _media_thumb_path,
+        med.Z_PK        AS raw_media_item_id
+    FROM ZWAMESSAGE m
+    LEFT JOIN ZWACHATSESSION c ON c.Z_PK = m.ZCHATSESSION
+    LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
+    LEFT JOIN ZWAMEDIAITEM med ON med.ZMESSAGE = m.Z_PK
+    ORDER BY m.ZMESSAGEDATE
+"""
+
+
 def run(paths):
-    from artifact_runner import first_nonempty, missing_ref_label, open_db_readonly
+    from artifact_runner import first_nonempty, missing_ref_label
+    from sql_recipe import sql_report_rows
 
     app_base = paths.get("_app_base_ui_path")
-
-    conn = open_db_readonly(paths["chatstorage"])
-    owner_jid, jid_names, members = _recipient_context(conn)
-
-    rows = conn.execute("""
-        SELECT
-            m.Z_PK          AS message_id,
-            m.ZCHATSESSION  AS chat_id,
-            m.ZISFROMME     AS is_from_me,
-            m.ZMESSAGETYPE  AS message_type,
-            m.ZGROUPEVENTTYPE AS group_event_type,
-            m.ZMESSAGEDATE  AS msg_date,
-            m.ZSORT         AS zsort,
-            m.ZMESSAGEERRORSTATUS AS expires_at,
-            c.ZMESSAGECOUNTER AS chat_counter,
-            med.ZMETADATA   AS media_metadata,
-            m.ZFROMJID      AS from_jid,
-            m.ZTOJID        AS to_jid,
-            m.ZTEXT         AS text,
-            c.ZSESSIONTYPE  AS session_type,
-            c.ZPARTNERNAME  AS partner_name,
-            c.ZCONTACTJID   AS contact_jid,
-            gm.ZCONTACTNAME AS group_member_name,
-            gm.ZMEMBERJID   AS group_member_jid,
-            m.ZGROUPMEMBER  AS group_member_row_id,
-            med.ZMEDIALOCALPATH AS media_local_path,
-            med.ZXMPPTHUMBPATH  AS media_thumb_path,
-            med.Z_PK        AS media_item_id
-        FROM ZWAMESSAGE m
-        LEFT JOIN ZWACHATSESSION c ON c.Z_PK = m.ZCHATSESSION
-        LEFT JOIN ZWAGROUPMEMBER gm ON gm.Z_PK = m.ZGROUPMEMBER
-        LEFT JOIN ZWAMEDIAITEM med ON med.ZMESSAGE = m.Z_PK
-        ORDER BY m.ZMESSAGEDATE
-    """).fetchall()
+    owner_jid, jid_names, members = _recipient_context(paths)
+    rows = sql_report_rows(paths, globals())
 
     out = []
     for r in rows:
-        conversation = r["partner_name"] or missing_ref_label("chat record", "chat_id", r["chat_id"])
+        conversation = r["_partner_name"] or missing_ref_label("chat record", "chat_id", r["raw_chat_id"])
 
         if r["is_from_me"]:
             sender = "Me"
-        elif r["session_type"] == 1:   # group chat
-            sender = (_who(r["group_member_jid"], jid_names, r["group_member_name"])
+        elif r["_session_type"] == 1:   # group chat
+            sender = (_who(r["_group_member_jid"], jid_names, r["_group_member_name"])
                       or "[group member unresolved]")
         else:
-            sender = _who(r["from_jid"] or r["contact_jid"], jid_names) or "[unknown sender]"
+            sender = _who(r["_from_jid"] or r["_contact_jid"], jid_names) or "[unknown sender]"
 
         # message is ZTEXT exactly as stored. When there is no text, the
         # label for the row's type goes in event, never into the message.
-        event = "" if r["text"] else _MESSAGE_TYPE_LABELS.get(
-            r["message_type"], f"No text — message type {r['message_type']}")
-        if r["message_type"] == 28:
-            secs = _metadata_field(r["media_metadata"], 36)
+        mtype = r["_message_type"]
+        event = "" if r["message"] else _MESSAGE_TYPE_LABELS.get(
+            mtype, f"No text — message type {mtype}")
+        if mtype == 28:
+            secs = _metadata_field(r["_media_metadata"], 36)
             event = (f"Disappearing messages {'turned off' if secs == 0 else 'set to ' + _duration_label(secs)}"
                      f" by {'me' if r['is_from_me'] else 'the other party'} — decoded, see Validation"
                      if secs is not None else "Disappearing-messages setting change — timer not decoded")
@@ -325,40 +337,40 @@ def run(paths):
         # full-size case (not a different location/format) — see
         # first_nonempty's own docstring for why this pattern exists.
         attachment_path = ''
-        local_path = first_nonempty(r["media_local_path"], r["media_thumb_path"])
+        local_path = first_nonempty(r["_media_local_path"], r["_media_thumb_path"])
         if local_path and app_base:
             attachment_path = f"{app_base}/Message/{local_path}"
 
         entry = {
             "conversation": conversation,
-            "timestamp": r["msg_date"],
+            "timestamp": r["timestamp"],
             "sender": sender,
             "chat_members": _chat_members(r, owner_jid, jid_names, members),
-            "chat_type": {0: "1:1", 1: "Group", 2: "Broadcast", 3: "Status"}.get(r["session_type"], ""),
+            "chat_type": {0: "1:1", 1: "Group", 2: "Broadcast", 3: "Status"}.get(r["_session_type"], ""),
             # Type 6 is a group event (Belkasoft), not a message either party
             # sent: System, whatever ZISFROMME says. ZISFROMME stays visible.
-            "direction": ("System" if r["message_type"] == 6
+            "direction": ("System" if mtype == 6
                           else "Sent" if r["is_from_me"] else "Received"),
             "is_from_me": r["is_from_me"],
-            "message": r["text"],
+            "message": r["message"],
             "event": event,
             "attachment_path": attachment_path,
-            "thumbnail_link": (f"{app_base}/Message/{r['media_thumb_path']}"
-                               if app_base and r["media_thumb_path"]
-                               and r["media_thumb_path"] != local_path else ""),
+            "thumbnail_link": (f"{app_base}/Message/{r['_media_thumb_path']}"
+                               if app_base and r["_media_thumb_path"]
+                               and r["_media_thumb_path"] != local_path else ""),
             # Deletion / disappearing-messages activity — validation status
             # of each field is in `description` (Validation section).
-            "disappears_at": r["expires_at"] if r["expires_at"] else None,
-            "disappearing_setting": (_duration_label(_metadata_field(r["media_metadata"], 36) or 0)
-                                     if r["message_type"] == 28 else ""),
+            "disappears_at": r["disappears_at"] if r["disappears_at"] else None,
+            "disappearing_setting": (_duration_label(_metadata_field(r["_media_metadata"], 36) or 0)
+                                     if mtype == 28 else ""),
             "deleted_for_everyone": ((f"Deleted for everyone (by {'me' if r['is_from_me'] else 'them'})")
-                                     if r["message_type"] == 14 else ""),
-            "chat_sort": r["zsort"],
-            "chat_issued": r["chat_counter"],
-            "raw_message_id": r["message_id"],
-            "raw_chat_id": r["chat_id"],
-            "raw_group_member_id": r["group_member_row_id"],
-            "raw_media_item_id": r["media_item_id"],
+                                     if mtype == 14 else ""),
+            "chat_sort": r["chat_sort"],
+            "chat_issued": r["chat_issued"],
+            "raw_message_id": r["raw_message_id"],
+            "raw_chat_id": r["raw_chat_id"],
+            "raw_group_member_id": r["raw_group_member_id"],
+            "raw_media_item_id": r["raw_media_item_id"],
             "recovered": False,
             "source_table": "ZWAMESSAGE",
         }
@@ -367,8 +379,6 @@ def run(paths):
             # enum reference for this column (see description above).
             entry["group_event_type"] = r["group_event_type"]
         out.append(entry)
-
-    conn.close()
     return out
 
 
@@ -421,8 +431,8 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                  'PRAGMA secure_delete = FAST; carving found nothing for a documented deleted '
                  'message, and a byte search of the file for its text found no trace. The '
                  'deletion itself shows as a one-row gap in ZWAMESSAGE.Z_PK (see that report).',
-  'timestamp_fields': {'message_date': 'cocoa_s', 'sent_date': 'cocoa_s'},
-  'timeline_fields': {'message_date': {'meaning': 'ZMESSAGEDATE of a deleted or older ZWAMESSAGE '
+  'timestamp_fields': {'timestamp': 'cocoa_s', 'sent_date': 'cocoa_s'},
+  'timeline_fields': {'timestamp': {'meaning': 'ZMESSAGEDATE of a deleted or older ZWAMESSAGE '
                                                   'record (Message)',
                                        'event': 'status',
                                        'app_name': 'WhatsApp',
@@ -436,7 +446,7 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                                     'caution': 'A recovered record: see its Status and How Found. '
                                                'What the column records is as in the main report.'}},
   'core_fields': ['status',
-                  'message_date',
+                  'timestamp',
                   'message',
                   'linked_media',
                   'linked_chat',
@@ -447,11 +457,11 @@ deleted_tables = [{'script': 'whatsapp_deleted',
   'file_key': 'chatstorage',
   'table': 'ZWAMESSAGE',
   'label': 'Message',
-  'fields': {'Z_PK': 'message_id',
-             'ZCHATSESSION': 'chat_session_id',
-             'ZGROUPMEMBER': 'group_member_id',
+  'fields': {'Z_PK': 'raw_message_id',
+             'ZCHATSESSION': 'raw_chat_id',
+             'ZGROUPMEMBER': 'raw_group_member_id',
              'ZISFROMME': 'is_from_me',
-             'ZMESSAGEDATE': 'message_date',
+             'ZMESSAGEDATE': 'timestamp',
              'ZSENTDATE': 'sent_date',
              'ZTEXT': 'message',
              'ZMESSAGETYPE': 'message_type',
@@ -541,7 +551,7 @@ deleted_tables = [{'script': 'whatsapp_deleted',
   'file_key': 'chatstorage',
   'table': 'ZWAMEDIAITEM',
   'label': 'Media',
-  'fields': {'Z_PK': 'media_item_id',
+  'fields': {'Z_PK': 'raw_media_item_id',
              'ZMESSAGE': 'message_id',
              'ZMEDIALOCALPATH': 'media_path',
              'ZTHUMBNAILLOCALPATH': 'thumbnail_path',
@@ -636,7 +646,7 @@ deleted_tables = [{'script': 'whatsapp_deleted',
              'ZLASTMESSAGETEXT': 'ZLASTMESSAGETEXT',
              'ZLASTMESSAGEDATE': 'ZLASTMESSAGEDATE',
              'ZLASTMESSAGE': 'last_message_id',
-             'ZMESSAGECOUNTER': 'ZMESSAGECOUNTER',
+             'ZMESSAGECOUNTER': 'chat_issued',
              'ZSESSIONTYPE': 'ZSESSIONTYPE',
              'ZARCHIVED': 'ZARCHIVED',
              'ZHIDDEN': 'ZHIDDEN',

@@ -412,25 +412,28 @@
         "12": "Chat Groups no longer shows Last Incoming Notification. A later re-post of an old notification moves that time, so it is not a marker for a deleted last message.",
         "16": "Deleted & Changed Parts: a deleted record's cached attachment links to its file when still there (B-102).",
         "17": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "18": "SQLite recipe: the queries are declared in the script (lookups marked sql_lookup); run() keeps the row assembly; sender_destination is read as a working column (the participants table is read as the sender only). Report rows unchanged on the test images. The unused received_timestamp time setting is gone.",
         "2": "Removed local _display_name()/_resolve_cache_path() in favor of shared first_nonempty(default=...)/resolve_path_after_marker() (no output change).",
         "9": "The first column is conversation_id, the conversations primary key. That is the Chat Groups key and the id Recent Message Notifications stores for this app. It is not the SMS thread id."
       },
-      "hash": "f89232933ceed2e3",
-      "version": 17
+      "hash": "193f93eebc75e349",
+      "version": 18
     },
     "android:google_messages_deleted": {
       "changelog": {
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "Columns named as in Google Messages: raw_message_id, raw_sender_id, date (were message_id, sender_id, received_timestamp); a saved column layout for them needs redoing."
       },
-      "hash": "7dfc67f1e6f1ceba",
-      "version": 4
+      "hash": "4f3ee19af420db8a",
+      "version": 5
     },
     "android:google_messages_deleted_conversation_rows": {
       "changelog": {
-        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "3": "Column named as in Google Messages: conversation (was name); a saved column layout for them needs redoing."
       },
-      "hash": "24bb4d817f1d448a",
-      "version": 2
+      "hash": "174a98756b94783e",
+      "version": 3
     },
     "android:google_messages_deleted_conversations": {
       "changelog": {
@@ -977,10 +980,11 @@
     },
     "ios:sms_deleted": {
       "changelog": {
-        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "6": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "7": "Columns named as in SMS Messages: raw_message_id, raw_message_guid, raw_handle_id, timestamp, read_at, delivered_at, edited_at, retracted_at, reaction_target_guid (were message_id, guid, handle_id, date, date_read, date_delivered, date_edited, date_retracted, associated_message_guid); changed_fields and how_found use the new names; a saved column layout for them needs redoing."
       },
-      "hash": "8a72a3e9c889fd16",
-      "version": 6
+      "hash": "ebfa72236db6a712",
+      "version": 7
     },
     "ios:sms_deleted_attachments": {
       "changelog": {
@@ -1004,10 +1008,11 @@
     "ios:sms_messages": {
       "changelog": {
         "15": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "16": "SQLite recipe: the queries are declared in the script (lookups marked sql_lookup); run() keeps the row assembly. Report rows unchanged on the test images. The unused date / date_edited / date_retracted / date_delivered / date_read time settings are gone.",
         "2": "Use shared missing_ref_label()/resolve_path_after_marker() instead of inline f-strings/startswith logic for the no-chat/no-handle-record fallbacks and attachment path resolution (no output change)."
       },
-      "hash": "d0c4a0324b7cb1bb",
-      "version": 15
+      "hash": "ead46229c290fcd2",
+      "version": 16
     },
     "ios:timezone_report": {
       "changelog": {},
@@ -1039,31 +1044,35 @@
         "14": "Message is ZTEXT exactly as stored. When a row has no text, the label for its type (media attachment, deleted for everyone, system event type 59, disappearing-message change, no text with the type number) is in a new Event column instead of the message. Re-run: the message column changes on those rows.",
         "15": "Direction of a type 6 row (group event, per Belkasoft) is now System, not Sent or Received (IOS17 image: 6 rows, all ZISFROMME 0). A new is_from_me column shows the stored ZISFROMME. Chat Groups no longer counts them as incoming. Type 59 and type 10 keep the stored direction; the notes say it has not been checked whether that shows who acted.",
         "19": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "20": "SQLite recipe: the queries are declared in the script (lookups marked sql_lookup); run() keeps the row assembly. Report rows unchanged on the test images. The unused ZMESSAGEDATE time setting is gone.",
         "3": "Use shared missing_ref_label() instead of inline f-string for the no-chat-record fallback (no output change)."
       },
-      "hash": "d5749bc67103fda6",
-      "version": 19
+      "hash": "133c9f37811b6b52",
+      "version": 20
     },
     "ios:whatsapp_deleted": {
       "changelog": {
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "Columns named as in WhatsApp Messages: raw_message_id, raw_chat_id, raw_group_member_id, timestamp (were message_id, chat_session_id, group_member_id, message_date); a saved column layout for them needs redoing."
       },
-      "hash": "b43f3dfe2b42f37c",
-      "version": 4
+      "hash": "4a4cb81be40ef2c6",
+      "version": 5
     },
     "ios:whatsapp_deleted_chats": {
       "changelog": {
-        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "3": "Column named as in WhatsApp Messages: chat_issued (was ZMESSAGECOUNTER); a saved column layout for them needs redoing."
       },
-      "hash": "8e9cf0798bf5b090",
-      "version": 2
+      "hash": "f1d2f5c254d674f9",
+      "version": 3
     },
     "ios:whatsapp_deleted_media": {
       "changelog": {
-        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "3": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "4": "Column named as in WhatsApp Messages: raw_media_item_id (was media_item_id); a saved column layout for them needs redoing."
       },
-      "hash": "48349f0f4017e3f8",
-      "version": 3
+      "hash": "337f49c469f6fabd",
+      "version": 4
     },
     "ios:wifi_known_networks": {
       "changelog": {

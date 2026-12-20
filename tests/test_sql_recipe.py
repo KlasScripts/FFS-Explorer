@@ -50,12 +50,14 @@ def test_select_columns():
 
 def _declarations(mod):
     """The report's query declarations: its own, and any second one it keeps
-    in a module dict (a second database or table), each with its sql_file."""
+    in a module dict (a second database or table), each with its sql_file;
+    not a lookup (sql_lookup: its columns feed run(), they are not shown)."""
     found = []
     if getattr(mod, 'sql_query', None):
         found.append((mod.sql_file, mod.sql_query))
     for value in vars(mod).values():
-        if isinstance(value, dict) and 'sql_query' in value and 'sql_file' in value:
+        if (isinstance(value, dict) and 'sql_query' in value and 'sql_file' in value
+                and not value.get('sql_lookup')):
             found.append((value['sql_file'], value['sql_query']))
     return found
 

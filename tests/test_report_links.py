@@ -54,15 +54,15 @@ def test_ios_whatsapp_chat_members():
     wa = _parser('ios', 'whatsapp')
     names = {'111@s.whatsapp.net': 'Liz', '222@s.whatsapp.net': 'Ed'}
     members = {7: [('999@s.whatsapp.net', 1), ('111@s.whatsapp.net', 1), ('222@s.whatsapp.net', 0)]}
-    base = {'chat_id': 7, 'contact_jid': None, 'to_jid': None, 'group_member_jid': None}
-    one = {**base, 'session_type': 0, 'contact_jid': '111@s.whatsapp.net'}
+    base = {'raw_chat_id': 7, '_contact_jid': None, '_to_jid': None, '_group_member_jid': None}
+    one = {**base, '_session_type': 0, '_contact_jid': '111@s.whatsapp.net'}
     for from_me in (0, 1):     # the same for every message of the chat
         assert wa._chat_members({**one, 'is_from_me': from_me}, '999@s.whatsapp.net', names, members) == \
             'Me (999@s.whatsapp.net), Liz (111@s.whatsapp.net)'
-    group = {**base, 'session_type': 1}
+    group = {**base, '_session_type': 1}
     assert wa._chat_members(group, '999@s.whatsapp.net', names, members) == \
         'Me (999@s.whatsapp.net), Liz (111@s.whatsapp.net), Ed (222@s.whatsapp.net) (inactive)'
-    assert wa._chat_members({**group, 'chat_id': 8}, None, names, members) == \
+    assert wa._chat_members({**group, 'raw_chat_id': 8}, None, names, members) == \
         'Me, [group members not recorded]'
 
 

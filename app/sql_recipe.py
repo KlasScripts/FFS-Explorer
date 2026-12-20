@@ -24,6 +24,11 @@ record_source. The declarations (app/report_api.py):
 
 A made column (label or path) sits right after its source column.
 
+A second query of a report is a module dict of the same declarations, run
+with sql_report_rows(paths, that_dict); "sql_lookup": True marks one whose
+columns only feed run() (lookups), not columns of the report, so the
+deleted-records name check leaves it out.
+
 When a query fails only because its table is not in the database, the run
 log says so and the report has no rows (an app version without it).
 

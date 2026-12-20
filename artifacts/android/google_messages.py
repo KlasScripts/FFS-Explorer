@@ -21,13 +21,11 @@ optional_files = {
 
 
 # Raw values (never a formatted string) so the Report table can display
-# them per the case's timestamp-display setting. "date" is this module's
-# own run() output for messages.received_timestamp; "received_timestamp"
-# is that same column's own SQL name as it appears on a carved/recovered
-# messages row instead; "timestamp" is parts' own mirror column (kept in
-# sync with received_timestamp by a DB trigger) as it appears on a carved
-# parts row. All three are Unix epoch milliseconds.
-timestamp_fields = {"date": "ms", "received_timestamp": "ms", "timestamp": "ms"}
+# them per the case's timestamp-display setting. "date" is
+# messages.received_timestamp; "timestamp" is parts' own mirror column
+# (kept in sync with received_timestamp by a DB trigger) as it appears on
+# a carved parts row. Both are Unix epoch milliseconds.
+timestamp_fields = {"date": "ms", "timestamp": "ms"}
 # What each time means on the Timeline (2026-12-19).
 timeline_fields = {'date': {'meaning': 'Message time (Google Messages messages.received_timestamp)',
                             'event': 'direction',
@@ -35,9 +33,7 @@ timeline_fields = {'date': {'meaning': 'Message time (Google Messages messages.r
                             'detail': ['conversation', 'sender', 'body'],
                             'caution': 'The report uses received_timestamp for every message; for '
                                        'a sent message what it marks is not established here.'}}
-timeline_skip = {'received_timestamp': 'an older name for this value (deleted-records reports use '
-                                       'it); not a column of this report',
-                 'timestamp': 'an older name for this value (deleted-records reports use it); not '
+timeline_skip = {'timestamp': 'an older name for this value (deleted-records reports use it); not '
                               'a column of this report'}
 
 # "attachment_path" is a full archive ui_path for the thumbnail/full-view
@@ -90,65 +86,74 @@ record_source = [
 # table of them (see ArtifactViewerMixin._art_chat_groups).
 chat_groups = {"key": "conversation_id", "id": "conversation_id", "name": ["conversation"], "sent": ["Sent"], "media": ["attachment_path"], "time": "date", "participants": ["sender"], "members": "chat_members", "message": "body", "deleted": {}, "type": "chat_type"}
 
+sql_file = "bugle_db"
+# One row per message part, grouped into messages in run(). A column named
+# as the report's is shown as stored; the others ('_…') are read by
+# run(). INNER JOIN parts (not LEFT): messages with zero parts are
+# confirmed (by inspecting real data) to be self-originated
+# protocol/session bookkeeping rows with nothing user-visible, never
+# actual sent/received content — matches Josh Hickman's ALEAPP
+# googleMessages.py reference implementation, which excludes them the
+# same way.
+sql_query = """
+    SELECT
+        m._id            AS raw_message_id,
+        m.conversation_id AS conversation_id,
+        m.sender_id      AS raw_sender_id,
+        m.received_timestamp AS date,
+        c.name           AS conversation,
+        sender.sub_id    AS _sender_sub_id,
+        sender.full_name AS _sender_full_name,
+        sender.display_destination AS _sender_dest,
+        p._id            AS _part_id,
+        p.text           AS _part_text,
+        p.uri            AS _part_uri,
+        p.content_type   AS _part_content_type,
+        p.latitude       AS _part_lat,
+        p.longitude      AS _part_lon,
+        p.local_cache_path AS _part_cache_path
+    FROM parts p
+    JOIN messages m         ON m._id = p.message_id
+    JOIN conversations c    ON c._id = p.conversation_id
+    LEFT JOIN participants sender ON sender._id = m.sender_id
+    ORDER BY m.conversation_id, m.received_timestamp, m._id
+"""
+
+# Recipients (2026-10-24): a conversation's members are
+# conversation_participants (at extraction); the device owner's own
+# entries are participants with sub_id != -2 (the same test the direction
+# uses), and messages.self_id names which of the owner's numbers a
+# message used (A15: +19843761898 and +447578947805).
+_PEOPLE = {"sql_file": "bugle_db", "sql_lookup": True, "sql_query":
+           "SELECT _id, sub_id, full_name, display_destination, normalized_destination FROM participants"}
+_CONV_PARTICIPANTS = {"sql_file": "bugle_db", "sql_lookup": True,
+                      "sql_query": "SELECT conversation_id, participant_id FROM conversation_participants"}
+_SELF_IDS = {"sql_file": "bugle_db", "sql_lookup": True,
+             "sql_query": "SELECT DISTINCT conversation_id, self_id FROM messages"}
+
+
 def run(paths):
-    from artifact_runner import first_nonempty, open_db_readonly, resolve_path_after_marker
+    from artifact_runner import first_nonempty, resolve_path_after_marker
+    from sql_recipe import sql_report_rows
 
     app_base = paths.get("_app_base_ui_path")
-
-    conn = open_db_readonly(paths["bugle_db"])
-
-    rows = conn.execute("""
-        SELECT
-            m._id            AS id,
-            m.conversation_id,
-            m.sender_id,
-            m.received_timestamp AS ts,
-            m.self_id         AS self_id,
-            c.name            AS conv_name,
-            sender.sub_id     AS sender_sub_id,
-            sender.full_name  AS sender_full_name,
-            sender.display_destination AS sender_dest,
-            p._id             AS part_id,
-            p.text            AS part_text,
-            p.uri             AS part_uri,
-            p.content_type    AS part_content_type,
-            p.latitude        AS part_lat,
-            p.longitude       AS part_lon,
-            p.local_cache_path AS part_cache_path
-        FROM parts p
-        JOIN messages m         ON m._id = p.message_id
-        JOIN conversations c    ON c._id = p.conversation_id
-        LEFT JOIN participants sender ON sender._id = m.sender_id
-        ORDER BY m.conversation_id, m.received_timestamp, m._id
-    """).fetchall()
-    # INNER JOIN parts (not LEFT): messages with zero parts are confirmed (by
-    # inspecting real data) to be self-originated protocol/session bookkeeping
-    # rows with nothing user-visible, never actual sent/received content —
-    # matches Josh Hickman's ALEAPP googleMessages.py reference implementation,
-    # which excludes them the same way.
-
-    # Group part rows by message — a message can have several parts (text +
-    # one or more attachments, e.g. a caption plus an image).
-    # Recipients (2026-10-24): a conversation's members are
-    # conversation_participants (at extraction); the device owner's own
-    # entries are participants with sub_id != -2 (the same test the
-    # direction uses), and messages.self_id names which of the owner's
-    # numbers a message used (A15: +19843761898 and +447578947805).
+    rows = sql_report_rows(paths, globals())
     people = {}
-    for pid, sub, full, disp, norm in conn.execute(
-            "SELECT _id, sub_id, full_name, display_destination, normalized_destination FROM participants"):
-        people[pid] = (sub, full or disp or norm or f"[participant {pid}]", norm or disp)
+    for r in sql_report_rows(paths, _PEOPLE):
+        pid, disp, norm = r["_id"], r["display_destination"], r["normalized_destination"]
+        people[pid] = (r["sub_id"], r["full_name"] or disp or norm or f"[participant {pid}]", norm or disp)
     conv_members = {}
-    for cid, pid in conn.execute("SELECT conversation_id, participant_id FROM conversation_participants"):
+    for r in sql_report_rows(paths, _CONV_PARTICIPANTS):
+        cid, pid = r["conversation_id"], r["participant_id"]
         if pid in people and people[pid][0] == -2:
             conv_members.setdefault(cid, []).append(pid)
     own_numbers = [v[2] for v in people.values() if v[0] != -2 and v[2]]
     default_me = f"Me ({own_numbers[0]})" if own_numbers else "Me"
     own_by_conv = {}
-    for cid, sid in conn.execute("SELECT DISTINCT conversation_id, self_id FROM messages"):
-        own = people.get(sid)
+    for r in sql_report_rows(paths, _SELF_IDS):
+        own = people.get(r["self_id"])
         if own and own[2]:
-            own_by_conv.setdefault(cid, {})[f"Me ({own[2]})"] = None
+            own_by_conv.setdefault(r["conversation_id"], {})[f"Me ({own[2]})"] = None
 
     def _chat_members(r):
         """Everyone in the conversation (Chat Groups summary only): the
@@ -159,10 +164,12 @@ def run(paths):
         return ", ".join(list(mine) + [people[p][1] for p in members]
                          or ["[conversation members not recorded]"])
 
+    # Group part rows by message — a message can have several parts (text +
+    # one or more attachments, e.g. a caption plus an image).
     by_message = {}
     order = []
     for r in rows:
-        mid = r["id"]
+        mid = r["raw_message_id"]
         if mid not in by_message:
             by_message[mid] = {"row": r, "parts": []}
             order.append(mid)
@@ -174,18 +181,18 @@ def run(paths):
         r = entry["row"]
         parts = entry["parts"]
 
-        texts = [p["part_text"] for p in parts if p["part_text"]]
+        texts = [p["_part_text"] for p in parts if p["_part_text"]]
         media = [p for p in parts
-                 if p["part_uri"] or (p["part_content_type"] and "text" not in (p["part_content_type"] or ""))]
+                 if p["_part_uri"] or (p["_part_content_type"] and "text" not in (p["_part_content_type"] or ""))]
 
         if texts:
             body = " | ".join(texts)
-        elif any(p["part_lat"] for p in parts):
-            loc = next(p for p in parts if p["part_lat"])
-            body = f"[Location] {loc['part_lat']}, {loc['part_lon']}"
+        elif any(p["_part_lat"] for p in parts):
+            loc = next(p for p in parts if p["_part_lat"])
+            body = f"[Location] {loc['_part_lat']}, {loc['_part_lon']}"
         elif media:
             body = f"[{len(media)} attachment(s): " + ", ".join(
-                m["part_content_type"] or "unknown" for m in media) + "]"
+                m["_part_content_type"] or "unknown" for m in media) + "]"
         else:
             body = None
 
@@ -196,52 +203,42 @@ def run(paths):
         attachment_path = ''
         for m in media:
             resolved = resolve_path_after_marker(
-                app_base, m["part_cache_path"], 'com.google.android.apps.messaging/')
+                app_base, m["_part_cache_path"], 'com.google.android.apps.messaging/')
             if resolved:
                 attachment_path = resolved
                 break
-
-        # Raw ms epoch, not a formatted string — the Report table formats
-        # this per the case's timestamp-display setting (see
-        # timestamp_fields above). A prior version of this line used a bare
-        # fromtimestamp() with no tz=, which converts using the ANALYSIS
-        # MACHINE's OS timezone rather than UTC — a real bug, found and
-        # fixed the same way in whatsapp.py — but that whole concern is
-        # moot now that no formatting happens here at all.
-        date_str = r["ts"]
 
         # AOSP Messaging: ParticipantData.OTHER_THAN_SELF_SUB_ID = -2. A
         # sender whose sub_id is anything else is the self participant (the
         # message is outgoing). A NULL sub_id is left blank rather than
         # assumed Incoming, since a NULL comparison is neither true nor
         # false — matches Josh Hickman's ALEAPP googleMessages.py reference.
-        sub_id = r["sender_sub_id"]
+        sub_id = r["_sender_sub_id"]
         if sub_id is None:
-            direction, sender_name = None, first_nonempty(r["sender_full_name"], r["sender_dest"], default=None)
+            direction, sender_name = None, first_nonempty(r["_sender_full_name"], r["_sender_dest"], default=None)
         elif sub_id != -2:
             direction, sender_name = "Sent", "Me"
         else:
-            direction, sender_name = "Received", first_nonempty(r["sender_full_name"], r["sender_dest"], default=None)
+            direction, sender_name = "Received", first_nonempty(r["_sender_full_name"], r["_sender_dest"], default=None)
 
         out.append({
             "conversation_id": r["conversation_id"],
-            "date": date_str,
-            "conversation": r["conv_name"],
+            # Raw ms epoch, formatted at display time (timestamp_fields).
+            "date": r["date"],
+            "conversation": r["conversation"],
             "sender": sender_name,
-            "sender_destination": r["sender_dest"],   # raw number/handle — citation, not just resolved name
+            "sender_destination": r["_sender_dest"],   # raw number/handle — citation, not just resolved name
             "chat_members": _chat_members(r),
             "chat_type": "Group" if len(conv_members.get(r["conversation_id"], [])) > 1 else "1:1",
             "direction": direction,
             "attachment_path": attachment_path,
             "body": body,
             "attachment_count": len(media),
-            "attachment_types": ", ".join(sorted({m["part_content_type"] for m in media if m["part_content_type"]})) or None,
-            "raw_message_id": r["id"],
-            "raw_sender_id": r["sender_id"],
-            "raw_first_part_id": parts[0]["part_id"],
+            "attachment_types": ", ".join(sorted({m["_part_content_type"] for m in media if m["_part_content_type"]})) or None,
+            "raw_message_id": r["raw_message_id"],
+            "raw_sender_id": r["raw_sender_id"],
+            "raw_first_part_id": parts[0]["_part_id"],
         })
-
-    conn.close()
     return out
 
 
@@ -299,7 +296,7 @@ deleted_tables = [{'script': 'google_messages_deleted',
                  'secure_delete = FAST; the freed page ranges were all zero on a database '
                  'known to have a deleted conversation. A real negative for recovery, not '
                  'evidence nothing was deleted.',
-  'timestamp_fields': {'sent_timestamp': 'ms', 'received_timestamp': 'ms'},
+  'timestamp_fields': {'sent_timestamp': 'ms', 'date': 'ms'},
   'timeline_fields': {'sent_timestamp': {'meaning': 'sent_timestamp of a deleted or older messages '
                                                     'record (Message)',
                                          'event': 'status',
@@ -307,7 +304,7 @@ deleted_tables = [{'script': 'google_messages_deleted',
                                          'caution': 'A recovered record: see its Status and How '
                                                     'Found. What the column records is as in the '
                                                     'main report.'},
-                      'received_timestamp': {'meaning': 'received_timestamp of a deleted or older '
+                      'date': {'meaning': 'received_timestamp of a deleted or older '
                                                         'messages record (Message)',
                                              'event': 'status',
                                              'app_name': 'Google Messages',
@@ -315,7 +312,7 @@ deleted_tables = [{'script': 'google_messages_deleted',
                                                         'How Found. What the column records is as '
                                                         'in the main report.'}},
   'core_fields': ['status',
-                  'received_timestamp',
+                  'date',
                   'sent_timestamp',
                   'mms_subject',
                   'linked_parts',
@@ -327,11 +324,11 @@ deleted_tables = [{'script': 'google_messages_deleted',
   'file_key': 'bugle_db',
   'table': 'messages',
   'label': 'Message',
-  'fields': {'_id': 'message_id',
+  'fields': {'_id': 'raw_message_id',
              'conversation_id': 'conversation_id',
-             'sender_id': 'sender_id',
+             'sender_id': 'raw_sender_id',
              'sent_timestamp': 'sent_timestamp',
-             'received_timestamp': 'received_timestamp',
+             'received_timestamp': 'date',
              'message_protocol': 'message_protocol',
              'message_status': 'message_status',
              'mms_subject': 'mms_subject',
@@ -586,7 +583,7 @@ deleted_tables = [{'script': 'google_messages_deleted',
                                                       'main report.'}},
   'core_fields': ['status',
                   'sort_timestamp',
-                  'name',
+                  'conversation',
                   'snippet_text',
                   'participant_display_destination',
                   'linked_participants',
@@ -598,7 +595,7 @@ deleted_tables = [{'script': 'google_messages_deleted',
   'table': 'conversations',
   'label': 'Conversation',
   'fields': {'_id': 'conversation_id',
-             'name': 'name',
+             'name': 'conversation',
              'snippet_text': 'snippet_text',
              'subject_text': 'subject_text',
              'draft_snippet_text': 'draft_snippet_text',

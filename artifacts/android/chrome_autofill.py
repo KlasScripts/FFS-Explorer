@@ -215,14 +215,37 @@ record_source = [
 ]
 
 
+# Chrome History's visits with their page URL and title, to infer the site
+# an entry was typed on. History's visit_time is webkit_us (microseconds
+# since 1601-01-01 UTC); run() makes it Unix seconds, the epoch of
+# date_created.
+_HISTORY_VISITS = {"sql_file": "history", "sql_lookup": True, "sql_query": """
+    SELECT v.visit_time AS visit_time, u.url AS url, u.title AS title
+    FROM visits v JOIN urls u ON u.id = v.url
+    ORDER BY v.rowid
+"""}
+
+
+def _history_events(paths):
+    """(unix_seconds, url, title) of every visit with a URL and a time,
+    sorted by time; None without a History file."""
+    from sql_recipe import sql_report_rows
+    if "history" not in paths:
+        return None
+    events = [(r["visit_time"] / 1e6 - 11644473600, r["url"], r["title"] or "")
+              for r in sql_report_rows(paths, _HISTORY_VISITS)
+              if r["url"] is not None and r["visit_time"] is not None]
+    events.sort(key=lambda e: e[0])
+    return events
+
+
 def run(paths):
-    import chrome_shared
     from sql_recipe import sql_report_rows
 
     out = sql_report_rows(paths, globals())
     if "account_web_data" in paths:
         out += sql_report_rows(paths, _ACCOUNT)
-    history_events = chrome_shared.history_visits(paths["history"]) if "history" in paths else None
+    history_events = _history_events(paths)
     for row in out:
         title = url = ""
         seconds_before = None

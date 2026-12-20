@@ -175,12 +175,28 @@ sql_blob_files = {"icon_image_path": ("_image_data", "icon_{_icon_id}_{_bitmap_i
 sql_media_links = {"icon_link": ("_image_data", "favicon_bitmaps", "image_data", "_bitmap_id")}
 
 
+# Every URL Chrome History and Segmentation Platform (ukm_db) know, for
+# history_coverage; None when the file is absent or cannot be read
+# ("couldn't check", never "not found").
+_HISTORY_URLS = {"sql_file": "history", "sql_query": "SELECT DISTINCT url FROM urls",
+                 "sql_lookup": True, "sql_optional": True}
+_UKM_URLS = {"sql_file": "ukm_db", "sql_query": "SELECT DISTINCT url FROM urls",
+             "sql_lookup": True, "sql_optional": True}
+
+
+def _url_set(paths, decl):
+    from sql_recipe import sql_report_rows
+    if not paths.get(decl["sql_file"]):
+        return None
+    rows = sql_report_rows(paths, decl, missing=None)
+    return None if rows is None else {r["url"] for r in rows}
+
+
 def run(paths):
-    import chrome_shared
     from sql_recipe import sql_report_rows, without_working_columns
 
-    history_urls = chrome_shared.url_set(paths.get("history"))
-    ukm_urls = chrome_shared.url_set(paths.get("ukm_db"))
+    history_urls = _url_set(paths, _HISTORY_URLS)
+    ukm_urls = _url_set(paths, _UKM_URLS)
     rows = sql_report_rows(paths, globals())
     for r in rows:
         r["icon_type_label"] = _decode_icon_type(r["_icon_type"])

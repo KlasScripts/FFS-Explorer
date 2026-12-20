@@ -1,4 +1,3 @@
-from safari_shared import sqlite_rows
 
 
 def _closed(value):
@@ -65,12 +64,28 @@ def _group_names(row, by_id):
     return names, root_name
 
 
+# SafariTabs.db: open tabs are bookmarks rows under their tab group folders.
+_SAFARI_TABS = {"sql_file": "safari_tabs", "sql_lookup": True, "sql_query": """
+    SELECT b.id AS id, b.parent AS parent, b.title AS title, b.url AS url, OPTIONAL(b.type) AS type,
+           OPTIONAL(b.deleted) AS deleted, OPTIONAL(b.date_closed) AS date_closed,
+           OPTIONAL(b.external_uuid) AS external_uuid
+    FROM bookmarks b
+"""}
+# BrowserState.db: tabs written there on closing (iOS 27.2 test).
+_BROWSER_STATE = {"sql_file": "browser_state", "sql_lookup": True, "sql_query": """
+    SELECT t.id AS id, OPTIONAL(t.title) AS title, t.url AS url,
+           OPTIONAL(t.private_browsing) AS private_browsing, OPTIONAL(t.uuid) AS uuid,
+           OPTIONAL(t.last_viewed_time) AS last_viewed_time
+    FROM tabs t
+"""}
+
+
 def run(paths):
+    from sql_recipe import sql_report_rows
+
     result = []
     if paths.get("safari_tabs"):
-        rows = sqlite_rows(paths["safari_tabs"], "bookmarks",
-                           ("id", "parent", "title", "url", "type", "deleted", "date_closed", "external_uuid"),
-                           required=("id", "parent", "title", "url"))
+        rows = sql_report_rows(paths, _SAFARI_TABS)
         by_id = {row["id"]: row for row in rows}
         for row in rows:
             if not row["url"] or row["deleted"]:
@@ -87,9 +102,7 @@ def run(paths):
                 "tab_uuid": row["external_uuid"], "safari_tab_id": row["id"], "browser_tab_id": None,
             })
     if paths.get("browser_state"):
-        rows = sqlite_rows(paths["browser_state"], "tabs",
-                           ("id", "title", "url", "private_browsing", "uuid", "last_viewed_time"),
-                           required=("id", "url"))
+        rows = sql_report_rows(paths, _BROWSER_STATE)
         for row in rows:
             result.append({
                 "source": "BrowserState.db", "url": row["url"], "title": row["title"],

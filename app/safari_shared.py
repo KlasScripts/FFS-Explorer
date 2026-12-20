@@ -1,50 +1,38 @@
 """Shared readers for Safari's iOS artifact reports."""
 
-from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 import base64
 import plistlib
-import sqlite3
 from urllib.parse import parse_qs, urlsplit
 
-from artifact_runner import open_db_readonly
 
 HISTORY_FILES = {"history": "History.db"}
 HISTORY_TIME = {"visit_time": "cocoa_s"}
 
 
-def sqlite_rows(path, table, fields, *, required=(), where="", order=""):
-    """Read named columns, retaining NULL for optional columns on older schemas."""
-    with closing(open_db_readonly(path)) as db:
-        columns = {r[1] for r in db.execute(f'PRAGMA table_info("{table}")')}
-        missing = set(required) - columns
-        if missing:
-            raise ValueError(f"{Path(path).name}: {table} missing {', '.join(sorted(missing))}")
-        select = ", ".join(f'"{field}"' if field in columns else f'NULL AS "{field}"'
-                           for field in fields)
-        db.row_factory = sqlite3.Row
-        return [dict(row) for row in db.execute(f'SELECT {select} FROM "{table}" {where} {order}')]
-
-
-def history_visits(path):
-    fields = ("id", "history_item", "visit_time", "title", "load_successful",
-              "redirect_source", "redirect_destination", "origin", "http_non_get", "synthesized")
-    visits = sqlite_rows(path, "history_visits", fields,
-                         required=("id", "history_item", "visit_time"), order="ORDER BY visit_time, id")
-    items = sqlite_rows(path, "history_items", ("id", "url"), required=("id", "url"))
-    urls = {item["id"]: item["url"] for item in items}
-    visit_urls = {visit["id"]: urls.get(visit["history_item"]) for visit in visits}
-    return [{
-        "visit_time": visit["visit_time"], "url": visit_urls[visit["id"]],
-        "title": visit["title"], "load_successful": visit["load_successful"],
-        "redirect_from_url": visit_urls.get(visit["redirect_source"]),
-        "redirect_to_url": visit_urls.get(visit["redirect_destination"]),
-        "origin": visit["origin"], "http_non_get": visit["http_non_get"],
-        "synthesized": visit["synthesized"], "visit_id": visit["id"],
-        "history_item_id": visit["history_item"], "redirect_source_id": visit["redirect_source"],
-        "redirect_destination_id": visit["redirect_destination"],
-    } for visit in visits]
+# Safari History.db visits, each with its page's URL and the URLs of the
+# visits it was redirected from and to (history_visits.redirect_source /
+# redirect_destination name other visits). Columns an older History.db
+# lacks are empty; id, history_item and visit_time, and history_items' id
+# and url, must be there. Declared by Safari History, Safari Search and
+# Safari Page Activity (sql_query = HISTORY_VISITS_QUERY).
+HISTORY_VISITS_QUERY = """
+    SELECT v.visit_time AS visit_time, i.url AS url, OPTIONAL(v.title) AS title,
+           OPTIONAL(v.load_successful) AS load_successful,
+           OPTIONAL(rsi.url) AS redirect_from_url, OPTIONAL(rdi.url) AS redirect_to_url,
+           OPTIONAL(v.origin) AS origin, OPTIONAL(v.http_non_get) AS http_non_get,
+           OPTIONAL(v.synthesized) AS synthesized, v.id AS visit_id, v.history_item AS history_item_id,
+           OPTIONAL(v.redirect_source) AS redirect_source_id,
+           OPTIONAL(v.redirect_destination) AS redirect_destination_id
+    FROM history_visits v
+    LEFT JOIN history_items i ON i.id = v.history_item
+    LEFT JOIN {history_visits?} rs ON rs.id = v.redirect_source
+    LEFT JOIN {history_items?} rsi ON rsi.id = rs.history_item
+    LEFT JOIN {history_visits?} rd ON rd.id = v.redirect_destination
+    LEFT JOIN {history_items?} rdi ON rdi.id = rd.history_item
+    ORDER BY v.visit_time, v.id
+"""
 
 
 def plist_entries(path, key):

@@ -151,25 +151,18 @@ a = Analysis(
         'uuid',
         'struct',
         'plistlib',
-        # app/chrome_cache.py and app/chrome_shared.py are themselves only
-        # ever reached via a dynamic `import chrome_cache`/`import
-        # chrome_shared` INSIDE a dynamically-loaded artifact script
-        # (chrome_cache_media.py/chrome_cache_pages.py; chrome_login_data.py,
-        # chrome_cookies.py, chrome_favicons.py, chrome_autofill.py, etc. for
-        # chrome_shared) — never a static top-level import anywhere
-        # PyInstaller's own analysis walks, so — same reason as every other
-        # entry in this list — they're invisible to it and never get bundled
-        # without being listed here explicitly. Confirmed the real failure
-        # this causes when omitted: a frozen build's Chrome Cache/Favicons/
-        # Login Data/etc. parsers fail at runtime with "No module named
-        # 'chrome_cache'"/'chrome_shared', not just a theoretical risk.
+        # app/chrome_cache.py is only ever reached via a dynamic `import
+        # chrome_cache` INSIDE a dynamically-loaded artifact script
+        # (chrome_cache_media.py/chrome_cache_pages.py), invisible to
+        # PyInstaller's own analysis. Confirmed the real failure when
+        # omitted: "No module named 'chrome_cache'" in a frozen build.
+        # (Every app/ module is also added by frozen_imports below.)
         'chrome_cache',
-        'chrome_shared',
         # app/ccl_leveldb.py and app/ccl_simplesnappy.py (vendored 2026-09-05
         # from iLEAPP, same CCL Forensics lineage as ccl_segb/ccl_abx) are
         # only ever reached via a dynamic `import ccl_leveldb` INSIDE
         # chrome_local_storage.py's run() — same invisible-to-PyInstaller
-        # situation as chrome_cache/chrome_shared just above, and the exact
+        # situation as chrome_cache just above, and the exact
         # bug class already reported once for those ("No module named
         # 'chrome_cache'" in a frozen build). Listed here so it isn't
         # repeated for the new Local Storage parser.

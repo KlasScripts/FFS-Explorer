@@ -1,4 +1,4 @@
-from safari_shared import HISTORY_FILES, HISTORY_TIME, history_visits
+from safari_shared import HISTORY_FILES, HISTORY_TIME, HISTORY_VISITS_QUERY
 
 name = "Safari Web History"
 app_group_label = "Safari"
@@ -56,5 +56,6 @@ deleted_tables = [
 ]
 
 
-def run(paths):
-    return history_visits(paths["history"])
+# The visits with their URLs (safari_shared.HISTORY_VISITS_QUERY).
+sql_file = "history"
+sql_query = HISTORY_VISITS_QUERY

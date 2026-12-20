@@ -1,10 +1,9 @@
 """Safari page records in the Biome App.Activity stream, matched to History.db."""
 import logging
 import re
-import sqlite3
 from urllib.parse import unquote, urlsplit
 
-from safari_shared import history_visits
+from safari_shared import HISTORY_VISITS_QUERY
 from segb_records import biome_report_rows, biome_segment
 
 name = "Safari — Page Activity (Biome)"
@@ -69,13 +68,19 @@ def parse_payload(payload):
     return m.group(1), unquote(m.group(2)), unquote(m.group(3))
 
 
-def _history(path):
-    if not path:
+# Safari History.db's visits (safari_shared.HISTORY_VISITS_QUERY), to match
+# each page activity to a visit; a History.db this cannot read is "not
+# available" (the run log says why).
+_HISTORY = {"sql_file": "history", "sql_query": HISTORY_VISITS_QUERY,
+            "sql_lookup": True, "sql_optional": True}
+
+
+def _history(paths):
+    from sql_recipe import sql_report_rows
+    if not paths.get("history"):
         return None
-    try:
-        visits = history_visits(path)
-    except (sqlite3.Error, ValueError) as error:
-        _LOG.warning("Could not read Safari History.db for matching: %s", error)
+    visits = sql_report_rows(paths, _HISTORY, missing=None)
+    if visits is None:
         return None
     by_url = {}
     for visit in visits:
@@ -113,7 +118,7 @@ def run(paths):
         row.update(title=title, url=url, host=urlsplit(url).hostname, activity_type=activity_type,
                    profile=profile or None, page_identifier=page_id or identifier or None)
         rows.append(row)
-    by_url = _history(paths.get("history"))
+    by_url = _history(paths)
     for row in rows:
         _match(row, by_url)
     return rows

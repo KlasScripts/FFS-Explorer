@@ -4,7 +4,7 @@ analysis can't see them, for ffs_explorer.spec's hiddenimports.
 Report scripts in artifacts/ are loaded with importlib while the app runs,
 so PyInstaller never sees what they import: a module only a report imports
 was left out, and the report failed in the Windows build with "No module
-named ..." (chrome_cache / chrome_shared, then files_by_google_glide for
+named ..." (chrome_cache, then files_by_google_glide for
 the three Files by Google reports, 2026-11-17). Hand-kept lists missed each
 new one, so this lists them from the source instead:
 

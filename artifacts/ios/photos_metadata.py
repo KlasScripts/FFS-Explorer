@@ -20,6 +20,8 @@ import struct
 import unicodedata
 import uuid
 
+from sql_recipe import lookup     # a query whose columns feed run()
+
 
 name           = "Photos Metadata"
 description    = (
@@ -251,11 +253,6 @@ def _decode_reverse_location(blob) -> str:
 
 # ── Queries ───────────────────────────────────────────────────────────────────
 
-def _lookup(file_key, query):
-    """A query whose columns feed run() (sql_lookup); the report does
-    without it when this version lacks what it reads (sql_optional)."""
-    return {"sql_file": file_key, "sql_query": query, "sql_lookup": True, "sql_optional": True}
-
 
 # {asset_pk: 'Album1, Album2'}. Core Data names the album<->asset join
 # table and its columns after entity numbers, which shift as iOS adds
@@ -265,7 +262,7 @@ def _lookup(file_key, query):
 # Z_34ASSETS), 14 (Z_26ASSETS, Z_3ASSETS), 15 (Z_27ASSETS), 16-17
 # (Z_28ASSETS) and 18 (Z_30ASSETS). 3571-3573 are internal
 # progress-sync/-ota-restore/-fs-import albums.
-_ALBUMS = _lookup("photos_db", """
+_ALBUMS = lookup("photos_db", """
     SELECT j.{Z_<Asset|GenericAsset>ASSETS} AS asset, GROUP_CONCAT(g.ZTITLE, ', ') AS albums
     FROM {Z_<Album>ASSETS} j JOIN ZGENERICALBUM g ON g.Z_PK = j.{Z_<Album>ALBUMS}
     WHERE g.ZTITLE IS NOT NULL AND g.ZTITLE != ''
@@ -273,17 +270,17 @@ _ALBUMS = _lookup("photos_db", """
     GROUP BY j.{Z_<Asset|GenericAsset>ASSETS}
 """)
 # Each detected face's asset and age type (0 / NULL = not evaluated).
-_FACES = _lookup("photos_db", """
+_FACES = lookup("photos_db", """
     SELECT f.{ZASSET|ZASSETFORFACE} AS asset, OPTIONAL(f.ZAGETYPE) AS age
     FROM ZDETECTEDFACE f
     WHERE f.{ZASSET|ZASSETFORFACE} IS NOT NULL
 """)
-_FACE_CROPS = _lookup("photos_db", """
+_FACE_CROPS = lookup("photos_db", """
     SELECT Z_PK, ZASSET, ZRESOURCEDATA FROM ZFACECROP WHERE ZRESOURCEDATA IS NOT NULL
 """)
 # psi.sqlite: the on-device scene/object classifier's labels, by asset
 # UUID (stored as two little-endian 64-bit halves).
-_PSI_LABELS = _lookup("psi_db", f"""
+_PSI_LABELS = lookup("psi_db", f"""
     SELECT a.uuid_0, a.uuid_1, g.content_string
     FROM ga
     JOIN groups g ON g.rowid = ga.groupid

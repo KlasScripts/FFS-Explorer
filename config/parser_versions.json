@@ -50,11 +50,12 @@
     "android:chrome_autofill": {
       "changelog": {
         "12": "Declares its query (the SQLite recipe). Fix: Record hex for a synced row now reads Account Web Data; it read the row with the same id in Web Data.",
+        "13": "The Chrome History visits lookup is a declared query. Report rows unchanged on the test images.",
         "3": "record_source gained an explicit label ('Autofill Entry') -- the Hex panel's joined-record combo is now always visible even for a single entry, so an undeclared label would otherwise surface as a bare '?'.",
         "9": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
       },
-      "hash": "398ebbf401907534",
-      "version": 12
+      "hash": "5ed0146fa942034d",
+      "version": 13
     },
     "android:chrome_autofill_deleted": {
       "changelog": {
@@ -150,10 +151,11 @@
     "android:chrome_favicons": {
       "changelog": {
         "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
-        "8": "SQLite recipe: one declared query (icon mapping, icon and bitmaps joined); each bitmap saved as a file by sql_blob_files and linked to the embedded-media sweep's copy by sql_media_links; run() only decodes the icon type and cross-checks History. Report rows unchanged on the test images."
+        "8": "SQLite recipe: one declared query (icon mapping, icon and bitmaps joined); each bitmap saved as a file by sql_blob_files and linked to the embedded-media sweep's copy by sql_media_links; run() only decodes the icon type and cross-checks History. Report rows unchanged on the test images.",
+        "9": "The History and Segmentation Platform URL lookups for history_coverage are declared queries. Report rows unchanged on the test images."
       },
-      "hash": "b4a37e95b28efa02",
-      "version": 8
+      "hash": "55deb0794712f91e",
+      "version": 9
     },
     "android:chrome_history": {
       "changelog": {},
@@ -675,10 +677,11 @@
         "30": "Deleted & Changed Media: a deleted record's attachment links to its file when still in the extraction (B-102).",
         "31": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "32": "SQLite recipe: every query is declared in the script (wa.db attached with sql_attach; one query per schema for media_caption; each lookup marked sql_lookup and sql_optional, so a table an older msgstore lacks is a run-log note, and each system subtype table is its own lookup); run() keeps the row assembly. Report rows unchanged on the test images. The unused timestamp time setting is gone.",
+        "33": "Uses the recipe's shared lookup declaration. Report rows unchanged on the test images.",
         "4": "Media/Location record_source entries gained presence_fields (media_path / latitude) -- their reused rowid (message_id) is always populated regardless of whether that LEFT JOIN matched, so it alone couldn't tell the Hex panel's per-row combo whether to list them; now correctly hidden for a row whose join found nothing."
       },
-      "hash": "46574a710b8005d9",
-      "version": 32
+      "hash": "9917bd2a50382e03",
+      "version": 33
     },
     "android:whatsapp_deleted": {
       "changelog": {
@@ -907,15 +910,18 @@
         "13": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "14": "SQLite recipe: the queries are declared in the script with schema markers ({ZASSET|ZGENERICASSET}, the album join table {Z_[0-9]*ASSETS}, optional joins, OPTIONAL(column)) instead of being built from the schema in code; the run log lists columns this version lacks. Report rows unchanged on iOS 16.5, 17 and 18 and on older and mixed test schemas.",
         "15": "The album join table is found by Core Data entity name (Z_<Album>ASSETS, read from Z_PRIMARYKEY) instead of a name pattern; a description lists the versions checked. Rows unchanged; checked on iOS 11.1.2 to 18 libraries against direct counts.",
-        "16": "Reads the Shared with You library too (a second Photos.sqlite), with a thumbnail from its derivatives; new Source column says which library a row is from. Main-library rows unchanged."
+        "16": "Reads the Shared with You library too (a second Photos.sqlite), with a thumbnail from its derivatives; new Source column says which library a row is from. Main-library rows unchanged.",
+        "17": "Uses the recipe's shared lookup declaration. Report rows unchanged on the test images."
       },
-      "hash": "68ae3690329ba7c6",
-      "version": 16
+      "hash": "4c778ff93fc14951",
+      "version": 17
     },
     "ios:safari_bookmarks": {
-      "changelog": {},
-      "hash": "b4755bee9a4cd840",
-      "version": 4
+      "changelog": {
+        "5": "SQLite recipe: the bookmarks query (folder title joined) is declared, with optional-column markers. Report rows unchanged on the test images."
+      },
+      "hash": "7528a591d063879f",
+      "version": 5
     },
     "ios:safari_cache_media": {
       "changelog": {},
@@ -966,19 +972,21 @@
     },
     "ios:safari_history": {
       "changelog": {
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "SQLite recipe: the visits query (safari_shared.HISTORY_VISITS_QUERY, one query with optional-column markers and the redirect visits joined) is declared; no run(). Report rows unchanged on the test images."
       },
-      "hash": "858930127e99501d",
-      "version": 4
+      "hash": "45b938c93d24db73",
+      "version": 5
     },
     "ios:safari_page_activity": {
       "changelog": {
         "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "5": "Code tidy: the report's own constants are private (leading _), per the report API rule. Rows unchanged.",
-        "6": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log."
+        "6": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log.",
+        "7": "The History.db visits lookup is a declared query (safari_shared.HISTORY_VISITS_QUERY). Report rows unchanged on the test images."
       },
-      "hash": "5aae508c1e50971e",
-      "version": 6
+      "hash": "e01f7ecff645e134",
+      "version": 7
     },
     "ios:safari_recent_searches": {
       "changelog": {
@@ -990,15 +998,18 @@
     "ios:safari_search": {
       "changelog": {
         "3": "Google query decoding moved to safari_shared.py (shared with Safari Favicons); output unchanged.",
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "SQLite recipe: declares the visits query (safari_shared.HISTORY_VISITS_QUERY); run() keeps the Google searches. Report rows unchanged on the test images."
       },
-      "hash": "3196f2c478bdc067",
-      "version": 4
+      "hash": "c38bc6a7716ae3e5",
+      "version": 5
     },
     "ios:safari_tabs": {
-      "changelog": {},
-      "hash": "ff3eecf88a589bae",
-      "version": 5
+      "changelog": {
+        "6": "SQLite recipe: the SafariTabs.db and BrowserState.db queries are declared, with optional-column markers. Report rows unchanged on the test images."
+      },
+      "hash": "f66dbf2c2acfd05c",
+      "version": 6
     },
     "ios:sms_deleted": {
       "changelog": {

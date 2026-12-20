@@ -1,4 +1,4 @@
-from safari_shared import HISTORY_FILES, HISTORY_TIME, google_search_term, history_visits
+from safari_shared import HISTORY_FILES, HISTORY_TIME, HISTORY_VISITS_QUERY, google_search_term
 
 name = "Safari Search URLs"
 app_group_label = "Safari"
@@ -23,7 +23,14 @@ record_source = [
 ]
 
 
+# The visits with their URLs (safari_shared.HISTORY_VISITS_QUERY); run()
+# keeps the Google searches.
+sql_file = "history"
+sql_query = HISTORY_VISITS_QUERY
+
+
 def run(paths):
+    from sql_recipe import sql_report_rows
     return [{"search_term": term, **visit}
-            for visit in history_visits(paths["history"])
+            for visit in sql_report_rows(paths, globals())
             if (term := google_search_term(visit["url"]))]

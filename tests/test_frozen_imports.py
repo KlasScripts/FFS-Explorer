@@ -14,7 +14,7 @@ import frozen_imports  # noqa: E402
 
 def test_report_only_helpers_are_bundled():
     names = set(frozen_imports.hidden_imports(ROOT))
-    assert {'files_by_google_glide', 'chrome_cache', 'chrome_shared', 'artifact_runner'} <= names
+    assert {'files_by_google_glide', 'chrome_cache', 'sql_recipe', 'artifact_runner'} <= names
     assert set(frozen_imports.app_modules(ROOT)) <= names
 
 

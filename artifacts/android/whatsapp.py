@@ -273,14 +273,10 @@ def _owner(paths):
 
 
 def _lookup(query, contacts=False):
-    """A query of msgstore.db whose columns feed run() (sql_lookup), that
-    the report can do without (sql_optional: a table or column an older
-    msgstore lacks is a run-log note and no rows); contacts=True attaches
+    """A lookup of msgstore.db (sql_recipe.lookup); contacts=True attaches
     wa.db as contacts_db, read-only."""
-    decl = {"sql_file": "msgstore", "sql_query": query, "sql_lookup": True, "sql_optional": True}
-    if contacts:
-        decl["sql_attach"] = {"contacts_db": "wa"}
-    return decl
+    from sql_recipe import lookup
+    return lookup("msgstore", query, {"contacts_db": "wa"} if contacts else None)
 
 
 # The username stored on a @lid (lid_display_name.lid_row_id is that jid).

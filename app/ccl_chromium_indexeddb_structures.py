@@ -28,8 +28,8 @@ sake of one 6-line Protocol class. `ArtifactLocationProtocol` is
 extracted alone instead, confirmed to need no import of its own beyond
 stdlib `typing` (it references no other name from common.py or
 elsewhere) — a real, disclosed trim, not a silent one, consistent with
-this project's own standing preference elsewhere (chrome_shared.py,
-known_evidence_patterns.py's removal) for vendoring/keeping only what's
+this project's own standing preference elsewhere (known_evidence_patterns.py's
+removal) for vendoring/keeping only what's
 actually exercised rather than a whole upstream module wholesale.
 
 Copyright 2020, CCL Forensics

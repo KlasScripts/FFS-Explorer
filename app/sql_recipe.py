@@ -470,6 +470,17 @@ def column_order(cols: list, made: dict) -> list:
     return order + [c for rest in after.values() for c in rest]
 
 
+def lookup(file_key: str, query, attach: dict | None = None) -> dict:
+    """The declaration of a lookup: a query of *file_key* whose columns feed
+    run() (sql_lookup), that the report can do without (sql_optional: a
+    table or column a version lacks is a run-log line and no rows);
+    *attach* as sql_attach."""
+    decl = {"sql_file": file_key, "sql_query": query, "sql_lookup": True, "sql_optional": True}
+    if attach:
+        decl["sql_attach"] = dict(attach)
+    return decl
+
+
 def without_working_columns(rows: list) -> list:
     """Drop the columns whose name starts with '_' (values a recipe used to
     make another column, e.g. a label's source): for a report with no

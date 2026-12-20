@@ -1,6 +1,5 @@
 import plistlib
 
-from safari_shared import sqlite_rows
 
 name = "Safari Bookmarks"
 app_group_label = "Safari"
@@ -58,27 +57,38 @@ def _attributes(blob):
     return inner if isinstance(inner, dict) else {}
 
 
+sql_file = "bookmarks"
+# Each bookmark with its folder's title (the row its parent names); columns
+# an older Bookmarks.db lacks are empty (id and url must be there).
+sql_query = """
+    SELECT b.id AS id, OPTIONAL(b.title) AS title, b.url AS url, OPTIONAL(b.parent) AS parent,
+           OPTIONAL(b.hidden) AS hidden, OPTIONAL(b.deleted) AS deleted_flag,
+           OPTIONAL(b.locally_added) AS locally_added, OPTIONAL(b.extra_attributes) AS extra_attributes,
+           OPTIONAL(f.title) AS folder
+    FROM bookmarks b
+    LEFT JOIN {bookmarks?} f ON f.id = b.parent
+"""
+
+
 def run(paths):
-    rows = sqlite_rows(paths["bookmarks"], "bookmarks",
-                       ("id", "title", "url", "parent", "hidden", "deleted", "locally_added",
-                        "extra_attributes"), required=("id", "url"))
-    folders = {r["id"]: r["title"] for r in sqlite_rows(paths["bookmarks"], "bookmarks",
-                                                        ("id", "title"), required=("id",))}
+    from datetime import timezone
+
+    from sql_recipe import sql_report_rows
+
     out = []
-    for row in rows:
+    for row in sql_report_rows(paths, globals()):
         if not row["url"]:
             continue
         attrs = _attributes(row["extra_attributes"])
         added = attrs.get("DateAdded")
         if added is not None and hasattr(added, "timestamp"):
-            from datetime import timezone
             added = (added if added.tzinfo else added.replace(tzinfo=timezone.utc)).timestamp()
         else:
             added = None
         out.append({
             "date_added": added, "title": row["title"], "url": row["url"],
-            "folder": folders.get(row["parent"]), "parent": row["parent"],
-            "hidden": row["hidden"], "deleted_flag": row["deleted"],
+            "folder": row["folder"], "parent": row["parent"],
+            "hidden": row["hidden"], "deleted_flag": row["deleted_flag"],
             "locally_added": row["locally_added"],
             "preview_text": attrs.get("PreviewText") or None, "id": row["id"],
         })

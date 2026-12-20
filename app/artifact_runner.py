@@ -576,12 +576,9 @@ def open_db_readonly(db_path: str) -> sqlite3.Connection:
     read-only restriction from a read-only main connection automatically
     — standard SQLite behavior, nothing this project has to enforce
     itself. Returns a connection with row_factory already set to
-    sqlite3.Row (row["col_name"], never a bare tuple) — the exact shape
-    chrome_shared.query_rows already gave its own callers; that function
-    now opens through this helper internally rather than duplicating the
-    connect/row_factory ceremony, and this is the ONE place every
-    SQL-based parser's live-query connect should go through, Chrome or
-    not — see chrome_shared.py's own module docstring."""
+    sqlite3.Row (row["col_name"], never a bare tuple). This is the ONE
+    place every live-query connect goes through: reports declare their
+    queries and sql_recipe.sql_report_rows opens through it."""
     # The open itself (read-only URI, immutable for a WAL-mode file with no
     # sidecar beside it, a temporary finished copy when SQLite must write
     # first) is sqlite_reader's, shared with every other evidence reader.
@@ -886,11 +883,8 @@ def open_leveldb(paths: dict, relative_dir: str, extract_subdir: str | None = No
 
     Lives here rather than a new leveldb_shared.py — this logic isn't
     Chrome-schema-specific at all (any app storing data in LevelDB could
-    use it), the same reasoning that already keeps chrome_shared.py
-    scoped to its own two genuinely Chrome-specific functions
-    (url_set/history_visits) while open_db_readonly itself lives here,
-    not in a sql_shared.py. One canonical place, matching the existing
-    convention.
+    use it), as open_db_readonly itself lives here, not in a
+    sql_shared.py. One canonical place, matching the existing convention.
 
     *relative_dir* — the LevelDB directory's own path relative to the
     app's own container base (paths['_app_base_ui_path']), no leading or

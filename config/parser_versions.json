@@ -710,10 +710,11 @@
     },
     "android:media_store": {
       "changelog": {
-        "2": "New report: every file in MediaProvider's external.db (files table, folders left out), linked to the file in the archive: path, type, size, owner app, added/modified/taken times, download source (download_uri, referer_uri), trashed/pending/favourite."
+        "2": "New report: every file in MediaProvider's external.db (files table, folders left out), linked to the file in the archive: path, type, size, owner app, added/modified/taken times, download source (download_uri, referer_uri), trashed/pending/favourite.",
+        "3": "is_download shown as 'In Downloads collection' (AOSP: the item is in the Downloads collection, not proof it was downloaded); was labelled 'Downloaded'."
       },
-      "hash": "9e9e5143fa28be6f",
-      "version": 2
+      "hash": "4495f828ea8d196d",
+      "version": 3
     },
     "android:media_trash": {
       "changelog": {

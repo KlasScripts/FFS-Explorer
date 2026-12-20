@@ -34,7 +34,9 @@ description = (
     "container); for a picture whose EXIF has no time-zone offset, how MediaProvider turned "
     "its local time into UTC is not established here. Expires is when a trashed or pending "
     "file is due to be removed. Downloaded from and Download page are MediaStore download_uri and "
-    "referer_uri, recorded for a file saved as a download (Downloaded: is_download); the value "
+    "referer_uri, set by the app that saved the file. In Downloads collection is is_download: AOSP "
+    "describes it as the item being in the Downloads collection, which does not by itself show the "
+    "file was downloaded (Discord and Slack set a source; other rows have none). The value "
     "non-dwnldmngr-download-dont-retry2download is a placeholder, not a source (seen on the "
     "Android 14 test image). On the test images: Discord and Slack attachment URLs (Android 14), "
     "Google Photos' googleusercontent.com for files in DCIM/Restored (Android 15); Download page "
@@ -70,11 +72,11 @@ timeline_fields = {
 }
 timeline_skip = {"date_expires": "When a trashed or pending file is due to be removed: a deadline, not an event."}
 core_fields = ["path", "file_link", "media_type", "mime_type", "size", "owner", "date_added",
-               "date_modified", "date_taken", "downloaded", "download_uri", "trashed", "pending", "favourite",
+               "date_modified", "date_taken", "in_downloads", "download_uri", "trashed", "pending", "favourite",
                "file_in_archive"]
 media_fields = ["file_link"]
 link_fields = ["file_link"]
-column_labels = {"file_link": "File", "download_uri": "Downloaded from", "referer_uri": "Download page", "file_in_archive": "File in archive", "date_taken": "Taken",
+column_labels = {"file_link": "File", "in_downloads": "In Downloads collection", "download_uri": "Downloaded from", "referer_uri": "Download page", "file_in_archive": "File in archive", "date_taken": "Taken",
                  "date_expires": "Expires", "owner": "Owner (app)", "media_store_id": "Media store id"}
 byte_fields = ["size"]
 
@@ -104,7 +106,7 @@ sql_labels = {
     "trashed": ("is_trashed", {1: "Yes", "*": ""}),
     "pending": ("is_pending", {1: "Yes", "*": ""}),
     "favourite": ("is_favorite", {1: "Yes", "*": ""}),
-    "downloaded": ("is_download", {1: "Yes", "*": ""}),
+    "in_downloads": ("is_download", {1: "Yes", "*": ""}),
 }
 sql_paths = {"file_link": ("path", {"device_path": True})}
 sql_labels["file_in_archive"] = ("file_link", {"": "No", "*": "Yes"})

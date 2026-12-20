@@ -47,41 +47,26 @@ def open_unified_log_db(path, *, readonly=False) -> sqlite3.Connection:
     return sqlite3.connect(path, timeout=120, uri=readonly)
 
 
-# ── Cache DB ──────────────────────────────────────────────────────────────────
+def _apply_schema(conn: sqlite3.Connection, steps) -> None:
+    """Run a case database's schema steps in order: a CREATE ... IF NOT
+    EXISTS statement; ('alter', sql) a column added, where "already there"
+    is not an error; or a function of the connection (a data fix). Each
+    step only adds what is missing, so running them again changes nothing."""
+    for step in steps:
+        if callable(step):
+            step(conn)
+        elif isinstance(step, tuple):
+            try:
+                conn.execute(step[1])
+            except sqlite3.OperationalError:
+                pass  # column already exists
+        else:
+            conn.execute(step)
 
-def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
-    """Open (or create) casecache.db inside *cache_dir*.
 
-    Reconstructable cache — auto-deletes and recreates on schema mismatch.
-    Tables: thumbnails, blobs, header_types, guid_bundle,
-    processing_registry (generic "already processed for capability X"
-    tracker, see its own CREATE TABLE comment below).
-
-    Raises ValueError if cache_dir is falsy.
-    """
-    if not cache_dir:
-        raise ValueError("cache_dir must be set")
-    os.makedirs(cache_dir, exist_ok=True)
-    db_path = os.path.join(cache_dir, 'casecache.db')
-
-    conn = sqlite3.connect(db_path, timeout=5)
-    conn.execute('PRAGMA journal_mode=WAL')
-    # WAL's default synchronous=FULL fsyncs every commit — costly on Windows.
-    # NORMAL is the standard WAL pairing and this DB is rebuildable anyway.
-    conn.execute('PRAGMA synchronous=NORMAL')
-
-    ver = conn.execute('PRAGMA user_version').fetchone()[0]
-    if ver != 0 and ver != _CACHE_SCHEMA_VERSION:
-        conn.close()
-        try:
-            os.remove(db_path)
-        except OSError:
-            pass
-        conn = sqlite3.connect(db_path, timeout=5)
-        conn.execute('PRAGMA journal_mode=WAL')
-        conn.execute('PRAGMA synchronous=NORMAL')
-
-    conn.execute('''
+# casecache.db's tables, in order (_open_cache_db runs them with _apply_schema).
+_CACHE_SCHEMA = (
+    '''
         CREATE TABLE IF NOT EXISTS thumbnails (
             ui_path    TEXT    NOT NULL,
             file_size  INTEGER NOT NULL,
@@ -89,22 +74,22 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
             data       BLOB    NOT NULL,
             PRIMARY KEY (ui_path, file_size, thumb_size)
         )
-    ''')
+    ''',
 
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS blobs (
             key     TEXT NOT NULL PRIMARY KEY,
             version TEXT NOT NULL,
             data    BLOB NOT NULL
         )
-    ''')
+    ''',
 
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS header_types (
             ui_path       TEXT NOT NULL PRIMARY KEY,
             detected_type TEXT NOT NULL
         )
-    ''')
+    ''',
 
     # EXIF/video-container metadata (app/media_metadata_scan.py) for the
     # File Browser's "(EXIF)" columns — added 2026-10-11, direct request
@@ -119,17 +104,19 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
     # Every text metadata field of each picture/video (media_metadata_scan.
     # extract_all_text): what Keyword Search searches instead of the media
     # files' bytes (2026-11-22). Rebuilt with the stage, like media_metadata.
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS media_metadata_text (
             ui_path TEXT NOT NULL,
             source  TEXT NOT NULL,
             key     TEXT NOT NULL,
             value   TEXT NOT NULL
         )
-    ''')
-    conn.execute('CREATE INDEX IF NOT EXISTS idx_media_metadata_text_path '
-                 'ON media_metadata_text (ui_path)')
-    conn.execute('''
+    ''',
+
+    'CREATE INDEX IF NOT EXISTS idx_media_metadata_text_path '
+                 'ON media_metadata_text (ui_path)',
+
+    '''
         CREATE TABLE IF NOT EXISTS media_metadata (
             ui_path     TEXT NOT NULL PRIMARY KEY,
             taken       TEXT,
@@ -141,14 +128,12 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
             software    TEXT,
             orientation INTEGER
         )
-    ''')
+    ''',
+
     # Migration: taken_offset, the UTC offset the file gives for 'taken'
     # (EXIF OffsetTimeOriginal; '+00:00' for a video container's UTC
     # creation_time). NULL: none given, so 'taken' is local time.
-    try:
-        conn.execute('ALTER TABLE media_metadata ADD COLUMN taken_offset TEXT')
-    except sqlite3.OperationalError:
-        pass  # column already exists
+    ('alter', 'ALTER TABLE media_metadata ADD COLUMN taken_offset TEXT'),
 
     # Size+CRC32+MD5 duplicate detection (app/duplicate_scan.py) — added
     # 2026-10-16, direct request. One row per file CONFIRMED (by MD5, not
@@ -156,25 +141,26 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
     # other file in the archive; group_size is how many files (including
     # this one) share that md5. A file with no duplicate has no row here
     # at all — same "absent means not present" convention as media_metadata.
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS duplicate_files (
             ui_path    TEXT    NOT NULL PRIMARY KEY,
             md5        TEXT    NOT NULL,
             size       INTEGER NOT NULL,
             group_size INTEGER NOT NULL
         )
-    ''')
-    conn.execute('''
+    ''',
+
+    '''
         CREATE INDEX IF NOT EXISTS idx_duplicate_files_md5
         ON duplicate_files (md5)
-    ''')
+    ''',
 
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS guid_bundle (
             guid      TEXT NOT NULL PRIMARY KEY,
             bundle_id TEXT NOT NULL
         )
-    ''')
+    ''',
 
     # The "master registry" (app/adapters/ffs.py's LaunchServices csstore
     # extraction) — one row per resolvable app, built once at first-open
@@ -184,7 +170,7 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
     # own row here too (its own bundle_id, a dotted suffix of its host
     # app's), not a nested field on the host's row; find "every container
     # for app X" via bundle_id = X OR bundle_id LIKE 'X.%'.
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS app_registry (
             bundle_id             TEXT NOT NULL PRIMARY KEY,
             display_name          TEXT,
@@ -194,9 +180,9 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
             app_group_paths_json  TEXT NOT NULL DEFAULT '{}',
             has_parser            INTEGER NOT NULL DEFAULT 0
         )
-    ''')
+    ''',
 
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS nested_archives (
             ui_path         TEXT    NOT NULL PRIMARY KEY,
             stored_filename TEXT    NOT NULL,
@@ -206,9 +192,9 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
                              DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
             error_msg       TEXT
         )
-    ''')
+    ''',
 
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS nested_archive_entries (
             archive_ui_path TEXT    NOT NULL,
             entry_path      TEXT    NOT NULL,
@@ -217,16 +203,17 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
             file_type       TEXT,
             PRIMARY KEY (archive_ui_path, entry_path)
         )
-    ''')
-    conn.execute('''
+    ''',
+
+    '''
         CREATE INDEX IF NOT EXISTS idx_nae_archive
         ON nested_archive_entries (archive_ui_path)
-    ''')
+    ''',
 
     # Per-app coverage/category/permission intelligence + interest score
     # (app/app_intelligence.py) — fully re-derivable from the archive +
     # existing parser coverage, so it belongs here, not in caseresults.db.
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS app_intelligence (
             platform             TEXT    NOT NULL,
             app_id               TEXT    NOT NULL,
@@ -267,7 +254,7 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
             embedded_archives_json TEXT NOT NULL DEFAULT '[]',
             PRIMARY KEY (platform, app_id)
         )
-    ''')
+    ''',
 
     # Per-file SQLite page ownership map (app/sqlite_carve.py's
     # build_page_map) — which table/index (and leaf-vs-interior) owns
@@ -280,7 +267,7 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
     # that file, then reused for every later hit in the same file, this
     # session or any future one — the whole point of persisting it here
     # rather than only caching it in memory for the current process.
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS evidence_page_map (
             ui_path  TEXT    NOT NULL,
             page_no  INTEGER NOT NULL,
@@ -290,7 +277,7 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
             is_leaf  INTEGER,
             PRIMARY KEY (ui_path, page_no)
         )
-    ''')
+    ''',
 
     # Searchable text for real LevelDB/IndexedDB records — added 2026-09-19
     # so Keyword Search can reach content that only exists after this
@@ -318,7 +305,7 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
     # label) records have nothing here that the main archive search
     # doesn't already cover from the real, still-physically-present raw
     # bytes; only real, own-decoded TEXT is indexed.
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS leveldb_search_index (
             folder_ui_path  TEXT    NOT NULL,
             record_index    INTEGER NOT NULL,
@@ -327,11 +314,12 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
             content_type    TEXT,
             PRIMARY KEY (folder_ui_path, record_index)
         )
-    ''')
-    conn.execute('''
+    ''',
+
+    '''
         CREATE INDEX IF NOT EXISTS idx_leveldb_search_folder
         ON leveldb_search_index (folder_ui_path)
-    ''')
+    ''',
 
     # Generic "have we already processed this file for capability X"
     # registry — added 2026-09-23 for the embedded-media scan's own
@@ -362,7 +350,7 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
     # is built generic enough to absorb that migration later if a THIRD
     # real need for the same pattern shows up, without needing a shape
     # change then.
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS processing_registry (
             ui_path       TEXT    NOT NULL,
             capability    TEXT    NOT NULL,
@@ -372,11 +360,12 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
             result_count  INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (ui_path, capability)
         )
-    ''')
-    conn.execute('''
+    ''',
+
+    '''
         CREATE INDEX IF NOT EXISTS idx_processing_registry_capability
         ON processing_registry (capability)
-    ''')
+    ''',
 
     # Deleted/older SQLite records found by sqlite_recovery.py, per database
     # (path + size + CRC of it and its sidecars) and table, so the Database
@@ -384,7 +373,7 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
     # part of the key: a carver change never reuses older results. Rebuilt
     # like everything here (the archive is the source).
     # Additive (CREATE TABLE IF NOT EXISTS): no schema version bump needed.
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS recovered_records (
             db_key           TEXT NOT NULL,
             table_name       TEXT NOT NULL,
@@ -394,7 +383,7 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
             notes            TEXT NOT NULL,
             PRIMARY KEY (db_key, table_name, recovery_version)
         )
-    ''')
+    ''',
 
     # Red flags (chat_flags.score_chats) per chat_groups report, so the
     # Chat Groups page and each chat open at once instead of re-scoring
@@ -402,13 +391,51 @@ def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
     # the keyword lists, the meaning-check vectors and the scorer's version
     # (chat_flags.fingerprint); any change gives a new one. JSON+zlib.
     # Additive: no schema version bump needed.
-    conn.execute('''
+    '''
         CREATE TABLE IF NOT EXISTS red_flags (
             script_name TEXT PRIMARY KEY,
             fingerprint TEXT NOT NULL,
             flags       BLOB NOT NULL
         )
-    ''')
+    ''',
+)
+
+
+# ── Cache DB ──────────────────────────────────────────────────────────────────
+
+def _open_cache_db(cache_dir: str) -> sqlite3.Connection:
+    """Open (or create) casecache.db inside *cache_dir*.
+
+    Reconstructable cache — auto-deletes and recreates on schema mismatch.
+    Tables: thumbnails, blobs, header_types, guid_bundle,
+    processing_registry (generic "already processed for capability X"
+    tracker, see its own CREATE TABLE comment below).
+
+    Raises ValueError if cache_dir is falsy.
+    """
+    if not cache_dir:
+        raise ValueError("cache_dir must be set")
+    os.makedirs(cache_dir, exist_ok=True)
+    db_path = os.path.join(cache_dir, 'casecache.db')
+
+    conn = sqlite3.connect(db_path, timeout=5)
+    conn.execute('PRAGMA journal_mode=WAL')
+    # WAL's default synchronous=FULL fsyncs every commit — costly on Windows.
+    # NORMAL is the standard WAL pairing and this DB is rebuildable anyway.
+    conn.execute('PRAGMA synchronous=NORMAL')
+
+    ver = conn.execute('PRAGMA user_version').fetchone()[0]
+    if ver != 0 and ver != _CACHE_SCHEMA_VERSION:
+        conn.close()
+        try:
+            os.remove(db_path)
+        except OSError:
+            pass
+        conn = sqlite3.connect(db_path, timeout=5)
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('PRAGMA synchronous=NORMAL')
+
+    _apply_schema(conn, _CACHE_SCHEMA)
 
     conn.execute(f'PRAGMA user_version = {_CACHE_SCHEMA_VERSION}')
     conn.commit()
@@ -426,6 +453,408 @@ def _file_identity(path: str):
     except OSError:
         return None
     return (st.st_dev, st.st_ino)
+
+
+def _tidy_embedded_media_hits(conn: sqlite3.Connection) -> None:
+    """Rewrite embedded_media_hits rows stored by older versions (a step of
+    _RESULTS_SCHEMA; changes nothing on a file already tidied)."""
+    # From 2026-11-17 to 2026-11-19 a live hit read without its -wal said so
+    # at the end of its location; it is a note now. Moved in place, so a
+    # rescan finds the row (location is part of the UNIQUE key) instead of
+    # adding a second one. A row whose plain form already exists is left
+    # as it is: nothing is deleted.
+    _wal_suffix = ' [main file without its WAL: the WAL could not be applied]'
+    conn.execute(
+        "UPDATE OR IGNORE embedded_media_hits "
+        "SET location = substr(location, 1, length(location) - length(?1)), "
+        "    notes = CASE WHEN notes IS NULL OR notes = '' THEN ?2 ELSE notes || '; ' || ?2 END "
+        "WHERE source_kind = 'sqlite' AND length(location) > length(?1) "
+        "  AND substr(location, length(location) - length(?1) + 1) = ?1",
+        (_wal_suffix, _wal_suffix.strip(' []')))
+    # Likewise a PARTIAL carve's 'rowid=N (page N, <source>, overflow chain,
+    # PARTIAL a of b bytes: <why>)' (until 2026-11-19): the location keeps
+    # where it was found, the rest is its note (embedded_media_scan.
+    # partial_note). recovery_source still holds the whole text.
+    import re
+    partial_note = embedded_media_partial_note
+    _partial = re.compile(r'^(.*, overflow chain), PARTIAL ([\d,]+) of ([\d,]+) bytes: ([^)]*)\)$')
+    for rid, loc, notes in conn.execute(
+            "SELECT id, location, notes FROM embedded_media_hits "
+            "WHERE source_kind = 'sqlite' AND location LIKE '%, overflow chain, PARTIAL %'").fetchall():
+        m = _partial.match(loc)
+        if not m:
+            continue
+        note = partial_note(m.group(2), m.group(3), m.group(4))
+        conn.execute("UPDATE OR IGNORE embedded_media_hits SET location = ?, notes = ? WHERE id = ?",
+                     (m.group(1) + ')', f'{notes}; {note}' if notes else note, rid))
+    conn.commit()
+
+
+# caseresults.db's tables and migrations, in order (_open_results_db runs them
+# with _apply_schema).
+_RESULTS_SCHEMA = (
+    '''
+        CREATE TABLE IF NOT EXISTS search_index (
+            id             INTEGER PRIMARY KEY,
+            keyword        TEXT    NOT NULL UNIQUE,
+            used_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+            complete       INTEGER NOT NULL DEFAULT 1,
+            files_searched INTEGER NOT NULL DEFAULT 0,
+            total_files    INTEGER NOT NULL DEFAULT 0
+        )
+    ''',
+
+    '''
+        CREATE TABLE IF NOT EXISTS search_results (
+            term_id  INTEGER NOT NULL REFERENCES search_index(id) ON DELETE CASCADE,
+            filename TEXT    NOT NULL,
+            offset   INTEGER NOT NULL,
+            context  TEXT    NOT NULL
+        )
+    ''',
+
+    '''
+        CREATE INDEX IF NOT EXISTS idx_search_results_term
+        ON search_results (term_id)
+    ''',
+
+    # Migration 2026-12-16: a hit inside an unpacked archive or a LevelDB
+    # record needs more than (filename, offset, context) to open; they were
+    # not saved at all, so a kept Keyword search came back without them
+    # (18,190 of 51,812 hits for "whatsapp" on IOS17). JSON, NULL for a hit
+    # in an archive file.
+    ('alter', 'ALTER TABLE search_results ADD COLUMN extra TEXT'),
+
+    # Keyword Search ▸ Unified Log (F-185): each search kept so it can be
+    # reviewed again without decoding the log again. One row per term and
+    # mode ("Decode all" or not); a new run replaces the old one's records.
+    '''
+        CREATE TABLE IF NOT EXISTS unified_log_searches (
+            id               INTEGER PRIMARY KEY,
+            term             TEXT    NOT NULL,
+            exact            INTEGER NOT NULL,
+            run_at           INTEGER NOT NULL,
+            complete         INTEGER NOT NULL,
+            record_count     INTEGER NOT NULL,
+            saved_count      INTEGER NOT NULL,
+            decoded_files    INTEGER,
+            trace_files      INTEGER,
+            in_format_strings INTEGER,
+            seconds          REAL,
+            UNIQUE (term, exact)
+        )
+    ''',
+
+    '''
+        CREATE TABLE IF NOT EXISTS unified_log_search_hits (
+            search_id    INTEGER NOT NULL REFERENCES unified_log_searches(id) ON DELETE CASCADE,
+            timestamp    TEXT,
+            timestamp_ms INTEGER,
+            process      TEXT,
+            pid          INTEGER,
+            event_type   TEXT,
+            log_type     TEXT,
+            subsystem    TEXT,
+            category     TEXT,
+            message      TEXT,
+            evidence     TEXT,
+            source_path  TEXT,
+            capture      TEXT
+        )
+    ''',
+
+    '''
+        CREATE INDEX IF NOT EXISTS idx_unified_log_search_hits
+        ON unified_log_search_hits (search_id)
+    ''',
+
+    '''
+        CREATE TABLE IF NOT EXISTS device_info (
+            field_name TEXT NOT NULL PRIMARY KEY,
+            data       TEXT NOT NULL DEFAULT '',
+            source     TEXT NOT NULL DEFAULT ''
+        )
+    ''',
+
+    '''
+        CREATE TABLE IF NOT EXISTS run_log (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_type     TEXT    NOT NULL,
+            run_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
+            completed_at TEXT,
+            total        INTEGER,
+            processed    INTEGER,
+            output_rows  INTEGER,
+            complete     INTEGER NOT NULL DEFAULT 0,
+            notes        TEXT
+        )
+    ''',
+
+    '''
+        CREATE INDEX IF NOT EXISTS idx_run_log_type
+        ON run_log (run_type)
+    ''',
+
+    # Migration: add completed_at to existing run_log tables created before this column existed.
+    ('alter', 'ALTER TABLE run_log ADD COLUMN completed_at TEXT'),
+
+    # Migration: add parser_version — the artifact parser's own version
+    # number (parser_versions.py, hash-derived) at the time an
+    # 'artifact_<script_name>' run happened, so a report opened later can
+    # tell whether the parser has since changed. NULL for non-artifact
+    # run_types (header_scan, mcp, etc.), which have no parser version.
+    ('alter', 'ALTER TABLE run_log ADD COLUMN parser_version INTEGER'),
+
+    # Migration: add coverage_fingerprint — for a `device_wide` parser
+    # (app_report.py), a hash over EVERY parser's own version for that
+    # platform at run time (parser_versions.get_coverage_fingerprint),
+    # since that parser's own has_parser/score output depends on the full
+    # set of available parsers, not just its own script content. NULL for
+    # every other run_type, including a non-device_wide artifact run.
+    ('alter', 'ALTER TABLE run_log ADD COLUMN coverage_fingerprint INTEGER'),
+
+    '''
+        CREATE TABLE IF NOT EXISTS bookmark_groups (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            name        TEXT    NOT NULL UNIQUE,
+            description TEXT,
+            created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now'))
+        )
+    ''',
+
+    '''
+        CREATE TABLE IF NOT EXISTS bookmark_entries (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            group_id      INTEGER NOT NULL REFERENCES bookmark_groups(id) ON DELETE CASCADE,
+            ui_path       TEXT    NOT NULL,
+            display_name  TEXT,
+            bookmarked_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
+            UNIQUE(group_id, ui_path)
+        )
+    ''',
+
+    '''
+        CREATE INDEX IF NOT EXISTS idx_bm_entries_group
+        ON bookmark_entries (group_id)
+    ''',
+
+    # Bookmarks that are not files (2026-12-10): a report row or a Unified Log
+    # record, each with its own copy of the values (a report's rowids change
+    # when it is run again), found again by content (app/bookmark_records.py).
+    '''
+        CREATE TABLE IF NOT EXISTS bookmark_records (
+            id            INTEGER PRIMARY KEY AUTOINCREMENT,
+            group_id      INTEGER NOT NULL REFERENCES bookmark_groups(id) ON DELETE CASCADE,
+            kind          TEXT    NOT NULL,
+            source        TEXT    NOT NULL,
+            source_label  TEXT,
+            record_time   REAL,
+            title         TEXT,
+            data          TEXT    NOT NULL,
+            locator       TEXT,
+            fingerprint   TEXT    NOT NULL,
+            bookmarked_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
+            UNIQUE(group_id, kind, source, fingerprint)
+        )
+    ''',
+
+    '''
+        CREATE INDEX IF NOT EXISTS idx_bm_records_group
+        ON bookmark_records (group_id)
+    ''',
+
+    # Recent for Keyword Search's Reports and Search All modes (2026-12-11):
+    # the term and scope, plus what Search All needs to show its parts again
+    # (the content search's key, its Unified Log search, each part's ending)
+    # as JSON in *detail*. One row per mode, term and scope; a new run
+    # replaces it.
+    '''
+        CREATE TABLE IF NOT EXISTS recent_mode_searches (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            mode     TEXT NOT NULL,
+            term     TEXT NOT NULL,
+            scope    TEXT NOT NULL DEFAULT '',
+            detail   TEXT NOT NULL DEFAULT '{}',
+            used_at  REAL NOT NULL,
+            UNIQUE(mode, term, scope)
+        )
+    ''',
+
+    # Migration: color added 2026-09-25, direct request ("make it clear
+    # which images are bookmarked... colour for each bookmark [group]
+    # that is set when the [group] is created") — a real case_dir can
+    # already have this table from before this column existed, same
+    # ALTER-TABLE-then-ignore-if-present pattern as embedded_media_hits'
+    # own display_name column above.
+    ('alter', 'ALTER TABLE bookmark_groups ADD COLUMN color TEXT'),
+
+    # The rows a Reports or Search All search showed, kept so Recent shows
+    # them again as they were instead of searching again (owner request
+    # 2026-12-16): report hits, and Search All's file and folder names.
+    # One row per mode, term, scope and part; zlib-compressed JSON.
+    '''
+        CREATE TABLE IF NOT EXISTS kept_search_parts (
+            mode    TEXT NOT NULL,
+            term    TEXT NOT NULL,
+            scope   TEXT NOT NULL DEFAULT '',
+            part    TEXT NOT NULL,
+            run_at  REAL NOT NULL,
+            count   INTEGER NOT NULL,
+            rows    BLOB NOT NULL,
+            PRIMARY KEY (mode, term, scope, part)
+        )
+    ''',
+
+    '''
+        CREATE TABLE IF NOT EXISTS search_scope_files (
+            term_id  INTEGER NOT NULL REFERENCES search_index(id) ON DELETE CASCADE,
+            ui_path  TEXT    NOT NULL
+        )
+    ''',
+
+    '''
+        CREATE INDEX IF NOT EXISTS idx_ssf_term
+        ON search_scope_files (term_id)
+    ''',
+
+    # User-defined / refined protobuf schemas for SEGB streams, keyed by the
+    # Biome stream name.  A user schema overrides the built-in one (segb_schemas).
+    '''
+        CREATE TABLE IF NOT EXISTS case_settings (
+            key   TEXT NOT NULL PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+    ''',
+
+    '''
+        CREATE TABLE IF NOT EXISTS segb_schemas (
+            stream_key   TEXT NOT NULL PRIMARY KEY,
+            typedef_json TEXT NOT NULL DEFAULT '{}',
+            labels_json  TEXT NOT NULL DEFAULT '{}',
+            hints_json   TEXT NOT NULL DEFAULT '{}',
+            updated      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now'))
+        )
+    ''',
+
+    # Embedded-media scan results (added 2026-09-22, see
+    # app/embedded_media_scan.py) — treated as precious, examiner-
+    # triggered evidentiary findings, the same category as an artifact
+    # parser's own report rows or a recoverable_tables carved row, never
+    # as a rebuildable cache: a run of this scan (especially the deleted-
+    # content half) can take real, deliberate time, and its own results
+    # are exactly the kind of finding an examiner builds a case around.
+    # Additive (CREATE TABLE IF NOT EXISTS) — no _RESULTS_SCHEMA_VERSION
+    # bump needed, same as every other table added here since version 1.
+    '''
+        CREATE TABLE IF NOT EXISTS embedded_media_hits (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            source_ui_path    TEXT    NOT NULL,
+            source_kind       TEXT    NOT NULL,
+            location          TEXT    NOT NULL,
+            display_name      TEXT    NOT NULL DEFAULT '',
+            media_kind        TEXT    NOT NULL,
+            extracted_path    TEXT    NOT NULL,
+            sha256            TEXT    NOT NULL,
+            byte_length       INTEGER NOT NULL,
+            recovered         INTEGER NOT NULL DEFAULT 0,
+            recovery_source   TEXT,
+            http_wrapped      INTEGER NOT NULL DEFAULT 0,
+            content_type_hint TEXT,
+            scan_scope        TEXT,
+            found_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
+            UNIQUE(source_ui_path, location, sha256)
+        )
+    ''',
+
+    '''
+        CREATE INDEX IF NOT EXISTS idx_embedded_media_hits_source
+        ON embedded_media_hits (source_ui_path)
+    ''',
+
+    # One row per Chromium Simple Cache record (any app) whose body the
+    # embedded-media sweep extracted as media: the URL it was fetched from,
+    # shown as "Source URL" on that media child (2026-10-22, owner request).
+    '''
+        CREATE TABLE IF NOT EXISTS cache_record_sources (
+            source_ui_path TEXT PRIMARY KEY,
+            url            TEXT,
+            content_type   TEXT
+        )
+    ''',
+
+    # Migration: display_name added 2026-09-22, the same day as the table
+    # itself — a real case_dir could already have this table from before
+    # this column existed (the table was shipped and exercised the same
+    # session), so guard rather than assume every existing row already
+    # has it, same ALTER-TABLE-then-ignore-if-present pattern run_log's
+    # own parser_version/coverage_fingerprint columns already use above.
+    ('alter', "ALTER TABLE embedded_media_hits ADD COLUMN display_name TEXT NOT NULL DEFAULT ''"),
+
+    # notes (2026-11-19): short facts about how the hit was found, shown in
+    # the File Browser's Notes column (e.g. a plist image referenced in
+    # several places). NULL = none.
+    ('alter', 'ALTER TABLE embedded_media_hits ADD COLUMN notes TEXT'),
+
+    _tidy_embedded_media_hits,
+
+    # Media Browser "seen" tracking (added 2026-09-24, direct request: a
+    # "Not Interested" button marking a whole page of media as reviewed,
+    # plus a "hide seen files" display preference) — an examiner's own
+    # review-progress decision, the same precious/never-auto-deleted
+    # category as bookmarks above, not a rebuildable cache: losing this
+    # silently would mean re-triaging thousands of already-reviewed
+    # images. A file's presence as a row here means "seen"; absence
+    # means "not yet seen" (the default for every file, including one
+    # from before this table existed). Deliberately holds no per-case
+    # reference to WHICH page/action marked it — a file is either seen
+    # or not, full stop; the Media Browser's own in-memory
+    # `_media_last_seen_batch` (not persisted) is what makes a single
+    # "Undo" of the most recent marking possible, by remembering which
+    # paths THAT specific action added, not by anything stored here.
+    # Additive (CREATE TABLE IF NOT EXISTS) — no _RESULTS_SCHEMA_VERSION
+    # bump needed, same as every other table added here since version 1.
+    '''
+        CREATE TABLE IF NOT EXISTS media_seen (
+            ui_path TEXT NOT NULL PRIMARY KEY,
+            seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now'))
+        )
+    ''',
+
+    # File Browser <-> Artifact Report cross-reference (added 2026-10-12,
+    # direct request: "i want to be able to link together the artifact
+    # view and the file browser if a[n] messaging report ha[s] a[n]
+    # attachment... you could filter for sms in that column and get all
+    # the atacha[t]ment for sms and then if you wa[nte]d you could
+    # right[-]click to see the message"). Keyed by (ui_path, script_name,
+    # row_id) rather than ui_path alone — a single attachment can be
+    # referenced by MORE than one real row (a group-MMS attachment shared
+    # across several message rows is the common real case). row_id is
+    # the artifact_<script_name> table's own implicit SQLite rowid at
+    # the moment this was written — see app/artifact_db.py's
+    # build_attachment_links for why that's stable enough across an
+    # unchanged re-run, and app/artifact_viewer.py's own pre-existing
+    # _art_jump_to_report_row for the exact row-select mechanism this
+    # row_id feeds (built for "Interpret as SQL Record," reused here
+    # rather than inventing a second one). Always rebuilt per script
+    # name (see clear_attachment_links_for_script), same "fully replaced
+    # on every parser re-run" convention write_artifact_results itself
+    # already uses — a stale link from a since-changed parser run must
+    # never survive silently.
+    '''
+        CREATE TABLE IF NOT EXISTS artifact_attachment_links (
+            ui_path     TEXT    NOT NULL,
+            script_name TEXT    NOT NULL,
+            row_id      INTEGER NOT NULL,
+            label       TEXT    NOT NULL,
+            PRIMARY KEY (ui_path, script_name, row_id)
+        )
+    ''',
+
+    '''
+        CREATE INDEX IF NOT EXISTS idx_artifact_attachment_links_ui_path
+        ON artifact_attachment_links (ui_path)
+    ''',
+)
 
 
 def _open_results_db(cache_dir: str) -> sqlite3.Connection:
@@ -472,396 +901,7 @@ def _open_results_db(cache_dir: str) -> sqlite3.Connection:
     if ver == _RESULTS_SCHEMA_VERSION and ident is not None and ident in _RESULTS_SCHEMA_READY:
         return conn
 
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS search_index (
-            id             INTEGER PRIMARY KEY,
-            keyword        TEXT    NOT NULL UNIQUE,
-            used_at        INTEGER NOT NULL DEFAULT (strftime('%s','now')),
-            complete       INTEGER NOT NULL DEFAULT 1,
-            files_searched INTEGER NOT NULL DEFAULT 0,
-            total_files    INTEGER NOT NULL DEFAULT 0
-        )
-    ''')
-
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS search_results (
-            term_id  INTEGER NOT NULL REFERENCES search_index(id) ON DELETE CASCADE,
-            filename TEXT    NOT NULL,
-            offset   INTEGER NOT NULL,
-            context  TEXT    NOT NULL
-        )
-    ''')
-    conn.execute('''
-        CREATE INDEX IF NOT EXISTS idx_search_results_term
-        ON search_results (term_id)
-    ''')
-    # Migration 2026-12-16: a hit inside an unpacked archive or a LevelDB
-    # record needs more than (filename, offset, context) to open; they were
-    # not saved at all, so a kept Keyword search came back without them
-    # (18,190 of 51,812 hits for "whatsapp" on IOS17). JSON, NULL for a hit
-    # in an archive file.
-    try:
-        conn.execute("ALTER TABLE search_results ADD COLUMN extra TEXT")
-    except sqlite3.OperationalError:
-        pass  # column already exists
-
-    # Keyword Search ▸ Unified Log (F-185): each search kept so it can be
-    # reviewed again without decoding the log again. One row per term and
-    # mode ("Decode all" or not); a new run replaces the old one's records.
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS unified_log_searches (
-            id               INTEGER PRIMARY KEY,
-            term             TEXT    NOT NULL,
-            exact            INTEGER NOT NULL,
-            run_at           INTEGER NOT NULL,
-            complete         INTEGER NOT NULL,
-            record_count     INTEGER NOT NULL,
-            saved_count      INTEGER NOT NULL,
-            decoded_files    INTEGER,
-            trace_files      INTEGER,
-            in_format_strings INTEGER,
-            seconds          REAL,
-            UNIQUE (term, exact)
-        )
-    ''')
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS unified_log_search_hits (
-            search_id    INTEGER NOT NULL REFERENCES unified_log_searches(id) ON DELETE CASCADE,
-            timestamp    TEXT,
-            timestamp_ms INTEGER,
-            process      TEXT,
-            pid          INTEGER,
-            event_type   TEXT,
-            log_type     TEXT,
-            subsystem    TEXT,
-            category     TEXT,
-            message      TEXT,
-            evidence     TEXT,
-            source_path  TEXT,
-            capture      TEXT
-        )
-    ''')
-    conn.execute('''
-        CREATE INDEX IF NOT EXISTS idx_unified_log_search_hits
-        ON unified_log_search_hits (search_id)
-    ''')
-
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS device_info (
-            field_name TEXT NOT NULL PRIMARY KEY,
-            data       TEXT NOT NULL DEFAULT '',
-            source     TEXT NOT NULL DEFAULT ''
-        )
-    ''')
-
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS run_log (
-            id           INTEGER PRIMARY KEY AUTOINCREMENT,
-            run_type     TEXT    NOT NULL,
-            run_at       TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
-            completed_at TEXT,
-            total        INTEGER,
-            processed    INTEGER,
-            output_rows  INTEGER,
-            complete     INTEGER NOT NULL DEFAULT 0,
-            notes        TEXT
-        )
-    ''')
-    conn.execute('''
-        CREATE INDEX IF NOT EXISTS idx_run_log_type
-        ON run_log (run_type)
-    ''')
-    # Migration: add completed_at to existing run_log tables created before this column existed.
-    try:
-        conn.execute('ALTER TABLE run_log ADD COLUMN completed_at TEXT')
-    except sqlite3.OperationalError:
-        pass  # column already exists
-    # Migration: add parser_version — the artifact parser's own version
-    # number (parser_versions.py, hash-derived) at the time an
-    # 'artifact_<script_name>' run happened, so a report opened later can
-    # tell whether the parser has since changed. NULL for non-artifact
-    # run_types (header_scan, mcp, etc.), which have no parser version.
-    try:
-        conn.execute('ALTER TABLE run_log ADD COLUMN parser_version INTEGER')
-    except sqlite3.OperationalError:
-        pass  # column already exists
-    # Migration: add coverage_fingerprint — for a `device_wide` parser
-    # (app_report.py), a hash over EVERY parser's own version for that
-    # platform at run time (parser_versions.get_coverage_fingerprint),
-    # since that parser's own has_parser/score output depends on the full
-    # set of available parsers, not just its own script content. NULL for
-    # every other run_type, including a non-device_wide artifact run.
-    try:
-        conn.execute('ALTER TABLE run_log ADD COLUMN coverage_fingerprint INTEGER')
-    except sqlite3.OperationalError:
-        pass  # column already exists
-
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS bookmark_groups (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            name        TEXT    NOT NULL UNIQUE,
-            description TEXT,
-            created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now'))
-        )
-    ''')
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS bookmark_entries (
-            id            INTEGER PRIMARY KEY AUTOINCREMENT,
-            group_id      INTEGER NOT NULL REFERENCES bookmark_groups(id) ON DELETE CASCADE,
-            ui_path       TEXT    NOT NULL,
-            display_name  TEXT,
-            bookmarked_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
-            UNIQUE(group_id, ui_path)
-        )
-    ''')
-    conn.execute('''
-        CREATE INDEX IF NOT EXISTS idx_bm_entries_group
-        ON bookmark_entries (group_id)
-    ''')
-    # Bookmarks that are not files (2026-12-10): a report row or a Unified Log
-    # record, each with its own copy of the values (a report's rowids change
-    # when it is run again), found again by content (app/bookmark_records.py).
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS bookmark_records (
-            id            INTEGER PRIMARY KEY AUTOINCREMENT,
-            group_id      INTEGER NOT NULL REFERENCES bookmark_groups(id) ON DELETE CASCADE,
-            kind          TEXT    NOT NULL,
-            source        TEXT    NOT NULL,
-            source_label  TEXT,
-            record_time   REAL,
-            title         TEXT,
-            data          TEXT    NOT NULL,
-            locator       TEXT,
-            fingerprint   TEXT    NOT NULL,
-            bookmarked_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
-            UNIQUE(group_id, kind, source, fingerprint)
-        )
-    ''')
-    conn.execute('''
-        CREATE INDEX IF NOT EXISTS idx_bm_records_group
-        ON bookmark_records (group_id)
-    ''')
-    # Recent for Keyword Search's Reports and Search All modes (2026-12-11):
-    # the term and scope, plus what Search All needs to show its parts again
-    # (the content search's key, its Unified Log search, each part's ending)
-    # as JSON in *detail*. One row per mode, term and scope; a new run
-    # replaces it.
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS recent_mode_searches (
-            id       INTEGER PRIMARY KEY AUTOINCREMENT,
-            mode     TEXT NOT NULL,
-            term     TEXT NOT NULL,
-            scope    TEXT NOT NULL DEFAULT '',
-            detail   TEXT NOT NULL DEFAULT '{}',
-            used_at  REAL NOT NULL,
-            UNIQUE(mode, term, scope)
-        )
-    ''')
-    # Migration: color added 2026-09-25, direct request ("make it clear
-    # which images are bookmarked... colour for each bookmark [group]
-    # that is set when the [group] is created") — a real case_dir can
-    # already have this table from before this column existed, same
-    # ALTER-TABLE-then-ignore-if-present pattern as embedded_media_hits'
-    # own display_name column above.
-    try:
-        conn.execute("ALTER TABLE bookmark_groups ADD COLUMN color TEXT")
-    except sqlite3.OperationalError:
-        pass  # column already exists
-
-    # The rows a Reports or Search All search showed, kept so Recent shows
-    # them again as they were instead of searching again (owner request
-    # 2026-12-16): report hits, and Search All's file and folder names.
-    # One row per mode, term, scope and part; zlib-compressed JSON.
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS kept_search_parts (
-            mode    TEXT NOT NULL,
-            term    TEXT NOT NULL,
-            scope   TEXT NOT NULL DEFAULT '',
-            part    TEXT NOT NULL,
-            run_at  REAL NOT NULL,
-            count   INTEGER NOT NULL,
-            rows    BLOB NOT NULL,
-            PRIMARY KEY (mode, term, scope, part)
-        )
-    ''')
-
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS search_scope_files (
-            term_id  INTEGER NOT NULL REFERENCES search_index(id) ON DELETE CASCADE,
-            ui_path  TEXT    NOT NULL
-        )
-    ''')
-    conn.execute('''
-        CREATE INDEX IF NOT EXISTS idx_ssf_term
-        ON search_scope_files (term_id)
-    ''')
-
-    # User-defined / refined protobuf schemas for SEGB streams, keyed by the
-    # Biome stream name.  A user schema overrides the built-in one (segb_schemas).
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS case_settings (
-            key   TEXT NOT NULL PRIMARY KEY,
-            value TEXT NOT NULL
-        )
-    ''')
-
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS segb_schemas (
-            stream_key   TEXT NOT NULL PRIMARY KEY,
-            typedef_json TEXT NOT NULL DEFAULT '{}',
-            labels_json  TEXT NOT NULL DEFAULT '{}',
-            hints_json   TEXT NOT NULL DEFAULT '{}',
-            updated      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now'))
-        )
-    ''')
-
-    # Embedded-media scan results (added 2026-09-22, see
-    # app/embedded_media_scan.py) — treated as precious, examiner-
-    # triggered evidentiary findings, the same category as an artifact
-    # parser's own report rows or a recoverable_tables carved row, never
-    # as a rebuildable cache: a run of this scan (especially the deleted-
-    # content half) can take real, deliberate time, and its own results
-    # are exactly the kind of finding an examiner builds a case around.
-    # Additive (CREATE TABLE IF NOT EXISTS) — no _RESULTS_SCHEMA_VERSION
-    # bump needed, same as every other table added here since version 1.
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS embedded_media_hits (
-            id                INTEGER PRIMARY KEY AUTOINCREMENT,
-            source_ui_path    TEXT    NOT NULL,
-            source_kind       TEXT    NOT NULL,
-            location          TEXT    NOT NULL,
-            display_name      TEXT    NOT NULL DEFAULT '',
-            media_kind        TEXT    NOT NULL,
-            extracted_path    TEXT    NOT NULL,
-            sha256            TEXT    NOT NULL,
-            byte_length       INTEGER NOT NULL,
-            recovered         INTEGER NOT NULL DEFAULT 0,
-            recovery_source   TEXT,
-            http_wrapped      INTEGER NOT NULL DEFAULT 0,
-            content_type_hint TEXT,
-            scan_scope        TEXT,
-            found_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now')),
-            UNIQUE(source_ui_path, location, sha256)
-        )
-    ''')
-    conn.execute('''
-        CREATE INDEX IF NOT EXISTS idx_embedded_media_hits_source
-        ON embedded_media_hits (source_ui_path)
-    ''')
-    # One row per Chromium Simple Cache record (any app) whose body the
-    # embedded-media sweep extracted as media: the URL it was fetched from,
-    # shown as "Source URL" on that media child (2026-10-22, owner request).
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS cache_record_sources (
-            source_ui_path TEXT PRIMARY KEY,
-            url            TEXT,
-            content_type   TEXT
-        )
-    ''')
-    # Migration: display_name added 2026-09-22, the same day as the table
-    # itself — a real case_dir could already have this table from before
-    # this column existed (the table was shipped and exercised the same
-    # session), so guard rather than assume every existing row already
-    # has it, same ALTER-TABLE-then-ignore-if-present pattern run_log's
-    # own parser_version/coverage_fingerprint columns already use above.
-    try:
-        conn.execute("ALTER TABLE embedded_media_hits ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
-    except sqlite3.OperationalError:
-        pass  # column already exists
-    # notes (2026-11-19): short facts about how the hit was found, shown in
-    # the File Browser's Notes column (e.g. a plist image referenced in
-    # several places). NULL = none.
-    try:
-        conn.execute("ALTER TABLE embedded_media_hits ADD COLUMN notes TEXT")
-    except sqlite3.OperationalError:
-        pass  # column already exists
-    # From 2026-11-17 to 2026-11-19 a live hit read without its -wal said so
-    # at the end of its location; it is a note now. Moved in place, so a
-    # rescan finds the row (location is part of the UNIQUE key) instead of
-    # adding a second one. A row whose plain form already exists is left
-    # as it is: nothing is deleted.
-    _wal_suffix = ' [main file without its WAL: the WAL could not be applied]'
-    conn.execute(
-        "UPDATE OR IGNORE embedded_media_hits "
-        "SET location = substr(location, 1, length(location) - length(?1)), "
-        "    notes = CASE WHEN notes IS NULL OR notes = '' THEN ?2 ELSE notes || '; ' || ?2 END "
-        "WHERE source_kind = 'sqlite' AND length(location) > length(?1) "
-        "  AND substr(location, length(location) - length(?1) + 1) = ?1",
-        (_wal_suffix, _wal_suffix.strip(' []')))
-    # Likewise a PARTIAL carve's 'rowid=N (page N, <source>, overflow chain,
-    # PARTIAL a of b bytes: <why>)' (until 2026-11-19): the location keeps
-    # where it was found, the rest is its note (embedded_media_scan.
-    # partial_note). recovery_source still holds the whole text.
-    import re
-    partial_note = embedded_media_partial_note
-    _partial = re.compile(r'^(.*, overflow chain), PARTIAL ([\d,]+) of ([\d,]+) bytes: ([^)]*)\)$')
-    for rid, loc, notes in conn.execute(
-            "SELECT id, location, notes FROM embedded_media_hits "
-            "WHERE source_kind = 'sqlite' AND location LIKE '%, overflow chain, PARTIAL %'").fetchall():
-        m = _partial.match(loc)
-        if not m:
-            continue
-        note = partial_note(m.group(2), m.group(3), m.group(4))
-        conn.execute("UPDATE OR IGNORE embedded_media_hits SET location = ?, notes = ? WHERE id = ?",
-                     (m.group(1) + ')', f'{notes}; {note}' if notes else note, rid))
-    conn.commit()
-
-    # Media Browser "seen" tracking (added 2026-09-24, direct request: a
-    # "Not Interested" button marking a whole page of media as reviewed,
-    # plus a "hide seen files" display preference) — an examiner's own
-    # review-progress decision, the same precious/never-auto-deleted
-    # category as bookmarks above, not a rebuildable cache: losing this
-    # silently would mean re-triaging thousands of already-reviewed
-    # images. A file's presence as a row here means "seen"; absence
-    # means "not yet seen" (the default for every file, including one
-    # from before this table existed). Deliberately holds no per-case
-    # reference to WHICH page/action marked it — a file is either seen
-    # or not, full stop; the Media Browser's own in-memory
-    # `_media_last_seen_batch` (not persisted) is what makes a single
-    # "Undo" of the most recent marking possible, by remembering which
-    # paths THAT specific action added, not by anything stored here.
-    # Additive (CREATE TABLE IF NOT EXISTS) — no _RESULTS_SCHEMA_VERSION
-    # bump needed, same as every other table added here since version 1.
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS media_seen (
-            ui_path TEXT NOT NULL PRIMARY KEY,
-            seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%S','now'))
-        )
-    ''')
-
-    # File Browser <-> Artifact Report cross-reference (added 2026-10-12,
-    # direct request: "i want to be able to link together the artifact
-    # view and the file browser if a[n] messaging report ha[s] a[n]
-    # attachment... you could filter for sms in that column and get all
-    # the atacha[t]ment for sms and then if you wa[nte]d you could
-    # right[-]click to see the message"). Keyed by (ui_path, script_name,
-    # row_id) rather than ui_path alone — a single attachment can be
-    # referenced by MORE than one real row (a group-MMS attachment shared
-    # across several message rows is the common real case). row_id is
-    # the artifact_<script_name> table's own implicit SQLite rowid at
-    # the moment this was written — see app/artifact_db.py's
-    # build_attachment_links for why that's stable enough across an
-    # unchanged re-run, and app/artifact_viewer.py's own pre-existing
-    # _art_jump_to_report_row for the exact row-select mechanism this
-    # row_id feeds (built for "Interpret as SQL Record," reused here
-    # rather than inventing a second one). Always rebuilt per script
-    # name (see clear_attachment_links_for_script), same "fully replaced
-    # on every parser re-run" convention write_artifact_results itself
-    # already uses — a stale link from a since-changed parser run must
-    # never survive silently.
-    conn.execute('''
-        CREATE TABLE IF NOT EXISTS artifact_attachment_links (
-            ui_path     TEXT    NOT NULL,
-            script_name TEXT    NOT NULL,
-            row_id      INTEGER NOT NULL,
-            label       TEXT    NOT NULL,
-            PRIMARY KEY (ui_path, script_name, row_id)
-        )
-    ''')
-    conn.execute('''
-        CREATE INDEX IF NOT EXISTS idx_artifact_attachment_links_ui_path
-        ON artifact_attachment_links (ui_path)
-    ''')
+    _apply_schema(conn, _RESULTS_SCHEMA)
 
     conn.execute(f'PRAGMA user_version = {_RESULTS_SCHEMA_VERSION}')
     conn.commit()

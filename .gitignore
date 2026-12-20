@@ -11,3 +11,6 @@ config/epoch_formats_user.json
 
 # Code graph (graphify): rebuilt on each machine, never committed
 graphify-out/
+
+# The examiner's own Chromium browsers (chromium_profiles.user_list_path)
+config/chromium_browsers.json

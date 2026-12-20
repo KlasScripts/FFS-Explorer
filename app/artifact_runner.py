@@ -1340,7 +1340,7 @@ def _load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple
         if not getattr(mod, 'chromium_profiles', None) or getattr(mod, 'chromium_of', None):
             continue
         at = modules.index((script_name, mod)) + 1
-        for browser in chromium_profiles.BROWSERS:
+        for browser in chromium_profiles.all_browsers():
             made = chromium_profiles.browser_module(script_name, mod, browser)
             modules.insert(at, (made.__name__, made))
             at += 1

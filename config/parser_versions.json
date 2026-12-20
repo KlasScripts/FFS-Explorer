@@ -864,6 +864,13 @@
       "hash": "f5425b0f521872a0",
       "version": 4
     },
+    "android:web_browsers": {
+      "changelog": {
+        "2": "New report: every app holding a web browser's profile (Chromium History/Cookies under app_<name>, Firefox/GeckoView places.sqlite), one row per profile, with the default browser (roles.xml) and whether a report reads it, and why not."
+      },
+      "hash": "e8010bd4e2a76c3a",
+      "version": 2
+    },
     "android:whatsapp": {
       "changelog": {
         "18": "Chat Groups adds Last Incoming Notification from the People conversation list (data/system_ce/*/people/com.whatsapp/conversations). The time is hidden on message rows. Blank when that file is absent or the chat has no time.",

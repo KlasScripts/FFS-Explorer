@@ -141,7 +141,11 @@ paths by hand. Protobuf is read with `protobuf_fields` (`fields`,
 root) become that browser's, and its deleted-records reports are made for
 each too. A path built in `run()` reads the profile folder from
 `paths["_chromium_profile"]` ([Chrome Sessions](artifacts/android/chrome_sessions.py)).
-Add a browser to the list only once its layout is seen on an image.
+Add a browser to the list only once its layout is seen on an image. The examiner can add one in
+`chromium_browsers.json` (`chromium_profiles.user_list_path()`); such a
+report says its layout was not checked. The Web Browsers report
+([android/web_browsers.py](artifacts/android/web_browsers.py)) lists every
+browser profile found on the device and whether a report reads it.
 
 **Files no row names.** An app folder whose files the report's rows point
 to (WhatsApp's `Message/Media`) can declare `unreferenced_files`: one

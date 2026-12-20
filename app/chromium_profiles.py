@@ -14,6 +14,10 @@ app_opera; Samsung Internet keeps app_sbrowser/Default (CTF26 Android 14).
 Qt-free.
 """
 import copy
+import json
+import os
+import re
+import sys
 import types
 
 CHROME = {'label': 'Chrome', 'package': 'com.android.chrome',
@@ -29,6 +33,46 @@ BROWSERS = (
     {'key': 'samsung', 'label': 'Samsung Internet', 'package': 'com.sec.android.app.sbrowser',
      'root': 'app_sbrowser', 'profile': 'app_sbrowser/Default'},
 )
+
+
+USER_FILE = "chromium_browsers.json"
+
+
+def user_list_path() -> str:
+    """The examiner's own list of Chromium browsers to read (next to the exe
+    when frozen, else config/): {"browsers": [{"label", "package", "root",
+    "profile"}]}, e.g. a browser the Web Browsers report lists as not
+    supported."""
+    if getattr(sys, "frozen", False):
+        return os.path.join(os.path.dirname(sys.executable), USER_FILE)
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", USER_FILE)
+
+
+def user_browsers() -> list:
+    """The browsers the examiner added (their layout not checked by FFS
+    Explorer), each with a key from its package; [] when there is no list."""
+    try:
+        with open(user_list_path(), encoding="utf-8") as f:
+            entries = json.load(f).get("browsers", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    known = {b['package'] for b in BROWSERS} | {CHROME['package']}
+    out = []
+    for e in entries if isinstance(entries, list) else ():
+        if not isinstance(e, dict) or not all(isinstance(e.get(k), str) and e[k] for k in
+                                              ('label', 'package', 'root', 'profile')):
+            continue
+        if e['package'] in known:
+            continue
+        key = re.sub(r'[^a-z0-9]+', '_', e['package'].lower()).strip('_')
+        out.append({'key': key, 'label': e['label'], 'package': e['package'], 'root': e['root'],
+                    'profile': e['profile'], 'user_added': True})
+    return out
+
+
+def all_browsers() -> list:
+    """BROWSERS (layout checked on a test image) and the examiner's own."""
+    return list(BROWSERS) + user_browsers()
 
 
 def profile_path(subpath: str, browser: dict) -> str:
@@ -64,8 +108,10 @@ def browser_module(script: str, mod, browser: dict):
     if getattr(mod, 'existence_check_paths', None):
         clone.existence_check_paths = [profile_path(p, browser) for p in mod.existence_check_paths]
     if isinstance(getattr(mod, 'description', None), str):
+        added = (" Added by the examiner in chromium_browsers.json: this layout was not "
+                 "checked by FFS Explorer." if browser.get('user_added') else "")
         clone.description = (f"{browser['label']} ({browser['package']}), a Chromium-based browser: "
-                             f"read as for Chrome, from its own profile ({browser['profile']}).\n\n"
+                             f"read as for Chrome, from its own profile ({browser['profile']}).{added}\n\n"
                              + mod.description)
     if getattr(mod, 'deleted_tables', None):
         tables = copy.deepcopy(mod.deleted_tables)

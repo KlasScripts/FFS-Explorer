@@ -2752,7 +2752,9 @@ def run_artifact(
                         f"(re-open the case, then try running this report again)")
         paths['_case_context'] = ctx
         try:
-            rows = module.run(paths) or []
+            from sql_recipe import sql_session
+            with sql_session():     # each database opened once for the report's queries
+                rows = module.run(paths) or []
         except Exception as exc:
             return [], f"{script_name}: {exc}"
         return rows, ''
@@ -2927,7 +2929,9 @@ def run_artifact(
                 paths[key] = dest_path
                 paths.setdefault('_ui_paths', {})[key] = _ui_path_for(ui_path)
         try:
-            rows = module.run(paths) or []
+            from sql_recipe import sql_session
+            with sql_session():     # each database opened once for the report's queries
+                rows = module.run(paths) or []
         except Exception as exc:
             return [], f"{script_name}: {exc}"
         return rows, ''

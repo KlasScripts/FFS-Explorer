@@ -58,13 +58,10 @@ def _messages():
 
 
 def run(paths):
-    from artifact_runner import open_db_readonly
+    # The queries are WhatsApp Messages' declarations (_POLL_VOTE_ADDONS,
+    # _POLL_CHOICES, _LID_NAMES).
     wa = _messages()
-    conn = open_db_readonly(paths["msgstore"])
-    conn.execute("ATTACH DATABASE ? AS contacts_db", (f'file:{paths["wa"]}?mode=ro',))
     _, reg, username, self_lid = wa._owner(paths)
     if not username:
-        username = wa._username_for_lid(conn, self_lid)
-    rows = wa.poll_vote_records(conn, wa._owner_label(reg, username))
-    conn.close()
-    return rows
+        username = wa._username_for_lid(paths, self_lid)
+    return wa.poll_vote_records(paths, wa._owner_label(reg, username))

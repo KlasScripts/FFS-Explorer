@@ -27,7 +27,10 @@ A made column (label or path) sits right after its source column.
 A second query of a report is a module dict of the same declarations, run
 with sql_report_rows(paths, that_dict); "sql_lookup": True marks one whose
 columns only feed run() (lookups), not columns of the report, so the
-deleted-records name check leaves it out.
+deleted-records name check leaves it out; "sql_optional": True makes any
+query error of that declaration a run-log note and no rows (a lookup the
+report can do without). Within sql_session() (each report's run()) a
+database is opened once for all its declarations.
 
 When a query fails only because its table is not in the database, the run
 log says so and the report has no rows (an app version without it).
@@ -37,6 +40,8 @@ it is dropped from the rows of a report with no run() of its own.
 
 Qt-free.
 """
+import contextlib
+import contextvars
 import sqlite3
 
 
@@ -59,19 +64,58 @@ def _decl(decl, name, default=None):
     return default if value is None else value
 
 
+_SESSION = contextvars.ContextVar('sql_recipe_session', default=None)
+
+
+@contextlib.contextmanager
+def sql_session():
+    """Within it, each database (with its attached ones) is opened once and
+    its connection reused by every declaration of the report, then closed
+    (artifact_runner runs each report's run() in one). Outside it, each
+    sql_report_rows call opens and closes its own."""
+    open_conns = {}
+    token = _SESSION.set(open_conns)
+    try:
+        yield
+    finally:
+        _SESSION.reset(token)
+        for conn in open_conns.values():
+            conn.close()
+
+
+def _connection(paths, decl):
+    """(connection, close it after use?) for a declaration's database."""
+    from artifact_runner import open_db_readonly
+    attach = _decl(decl, 'sql_attach', {})
+    cache_key = (paths[_decl(decl, 'sql_file')],
+                 tuple(sorted((schema, paths[k]) for schema, k in attach.items())))
+    session = _SESSION.get()
+    if session is not None and cache_key in session:
+        return session[cache_key], False
+    conn = open_db_readonly(paths[_decl(decl, 'sql_file')])
+    try:
+        for schema, file_key in attach.items():
+            conn.execute(f"ATTACH DATABASE ? AS {schema}", (f"file:{paths[file_key]}?mode=ro",))
+    except Exception:
+        conn.close()
+        raise
+    if session is not None:
+        session[cache_key] = conn
+        return conn, False
+    return conn, True
+
+
 def sql_report_rows(paths, decl) -> list:
     """The rows of a report declaring the SQLite recipe (*decl*: the report
-    module, or its globals())."""
-    from artifact_runner import log_note, open_db_readonly
+    module, or its globals(), or a module dict of the same declarations)."""
+    from artifact_runner import log_note
     key = _decl(decl, 'sql_file')
     queries = _decl(decl, 'sql_query')
     queries = [queries] if isinstance(queries, str) else list(queries)
     labels = _decl(decl, 'sql_labels', {})
     linked = _decl(decl, 'sql_paths', {})
-    conn = open_db_readonly(paths[key])
+    conn, close = _connection(paths, decl)
     try:
-        for schema, file_key in _decl(decl, 'sql_attach', {}).items():
-            conn.execute(f"ATTACH DATABASE ? AS {schema}", (f"file:{paths[file_key]}?mode=ro",))
         last = None
         failed = []
         for i, query in enumerate(queries, 1):
@@ -97,9 +141,13 @@ def sql_report_rows(paths, decl) -> list:
         if last is not None and 'no such table' in str(last):
             log_note(f"{key}: {last}; nothing read (an app version without that table)")
             return []
+        if last is not None and _decl(decl, 'sql_optional'):
+            log_note(f"{key}: {last}; nothing read (an optional lookup)")
+            return []
         raise sqlite3.OperationalError(f"no query of this report runs on this database: {last}")
     finally:
-        conn.close()
+        if close:
+            conn.close()
 
 
 def column_order(cols: list, made: dict) -> list:

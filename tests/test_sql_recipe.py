@@ -135,3 +135,25 @@ def test_select_columns_reads_the_query_own_from():
            FROM (SELECT d.*, (SELECT 1 FROM x) AS k FROM DbMessage d) m
            LEFT JOIN other.Burner b ON b.id = m.bid"""
     assert sql_recipe.select_columns(q) == {('DbMessage', 'id'): 'raw_id', ('Burner', 'phone'): 'phone'}
+
+
+def test_session_opens_each_database_once_and_optional_lookups(tmp_path, monkeypatch):
+    import artifact_runner
+    p = tmp_path / 'p.db'
+    c = sqlite3.connect(p)
+    c.execute('CREATE TABLE t (a INT)')
+    c.execute('INSERT INTO t VALUES (1)')
+    c.commit(); c.close()
+    opened = []
+    real = artifact_runner.open_db_readonly
+    monkeypatch.setattr(artifact_runner, 'open_db_readonly', lambda path: opened.append(path) or real(path))
+    paths = {'db': str(p)}
+    one = {'sql_file': 'db', 'sql_query': 'SELECT a FROM t'}
+    gone = {'sql_file': 'db', 'sql_query': 'SELECT b FROM t', 'sql_optional': True}
+    with sql_recipe.sql_session():
+        assert sql_recipe.sql_report_rows(paths, one) == [{'a': 1}]
+        assert sql_recipe.sql_report_rows(paths, gone) == []      # a column it lacks: no rows
+        assert sql_recipe.sql_report_rows(paths, one) == [{'a': 1}]
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.OperationalError):
+        sql_recipe.sql_report_rows(paths, {**gone, 'sql_optional': False})

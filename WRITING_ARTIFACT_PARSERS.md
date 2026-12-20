@@ -83,7 +83,13 @@ into a default in SQL (`COALESCE`), declare readable values in
 `sql_labels` (`'*'` for any other value), and the archive file a stored
 path names in `sql_paths`. A second database of the report is joined as
 `schema.table` once declared in `sql_attach` ({schema: `files` key};
-[Burner](artifacts/android/burner.py)). A column named with a leading `_`
+[Burner](artifacts/android/burner.py)). Another query of the report is a
+module dict of the same declarations, run with
+`sql_report_rows(paths, that_dict)`; mark one whose columns only feed
+`run()` with `"sql_lookup": True`, and one the report can do without (a
+table an older app version lacks) with `"sql_optional": True` (an error is
+a run-log line and no rows). Each database is opened once for all of a
+report's queries. A column named with a leading `_`
 is a working value (a label's source) and is left out of the rows. Where a
 deleted-records table shows the same database column as the query, it uses
 the query's name and time unit (`tests/test_sql_recipe.py` checks it). A

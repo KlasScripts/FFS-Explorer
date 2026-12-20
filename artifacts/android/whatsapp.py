@@ -157,7 +157,7 @@ record_source = [
 # content (an examiner already sees each one resolved into chat_subject/
 # chat_jid/phone_jid/lid/remote_name/media_path/latitude+longitude
 # above; the no-chat-record fallback case additionally cites the raw FK
-# inline via raw_chat_row_id, a separate field that stays visible).
+# inline in chat_subject (message.chat_row_id).
 # message_id and source_table stay visible: message_id is the row's OWN
 # id, not a joined table's, and source_table is a citation label, not a
 # raw key.
@@ -171,13 +171,9 @@ hidden_fields = ["chat_members",
 
 
 # Raw values (never a formatted string) so the Report table can display
-# them per the case's timestamp-display setting. "sent_time" is this
-# module's own run() output for the message table's "timestamp" column;
-# "timestamp" is that same column's own SQL name as it appears on a
-# carved/recovered row instead (carving dumps the table's own column names
-# verbatim, and WhatsApp's column really is called "timestamp"). Both are
-# Unix epoch milliseconds.
-timestamp_fields = {"sent_time": "ms", "timestamp": "ms", "last_reaction_time": "ms"}
+# them per the case's timestamp-display setting. "sent_time" is the
+# message table's "timestamp" column. Both are Unix epoch milliseconds.
+timestamp_fields = {"sent_time": "ms", "last_reaction_time": "ms"}
 # What each time means on the Timeline (2026-12-19).
 timeline_fields = {'sent_time': {'meaning': 'Message time (WhatsApp message.timestamp)',
                                  'event': 'direction',
@@ -190,8 +186,6 @@ timeline_fields = {'sent_time': {'meaning': 'Message time (WhatsApp message.time
                                           'event_name': 'WhatsApp reaction',
                                           'app_name': 'WhatsApp',
                                           'detail': ['chat_subject', 'reactions']}}
-timeline_skip = {'timestamp': 'an older name for this value (deleted-records reports use it); not '
-                              'a column of this report'}
 
 # "attachment_path" is a full archive ui_path for the thumbnail/full-view
 # feature (see app/artifact_media.py) — built from message_media.file_path
@@ -278,22 +272,33 @@ def _owner(paths):
     return jids, reg, username, lid
 
 
-def _username_for_lid(conn, self_lid):
+def _lookup(query, contacts=False):
+    """A query of msgstore.db whose columns feed run() (sql_lookup), that
+    the report can do without (sql_optional: a table or column an older
+    msgstore lacks is a run-log note and no rows); contacts=True attaches
+    wa.db as contacts_db, read-only."""
+    decl = {"sql_file": "msgstore", "sql_query": query, "sql_lookup": True, "sql_optional": True}
+    if contacts:
+        decl["sql_attach"] = {"contacts_db": "wa"}
+    return decl
+
+
+# The username stored on a @lid (lid_display_name.lid_row_id is that jid).
+_LID_NAMES = _lookup("""
+    SELECT j.raw_string AS lid, d.username AS username
+    FROM lid_display_name d
+    JOIN jid j ON j._id = d.lid_row_id
+    WHERE d.username IS NOT NULL AND d.username != ''
+""")
+
+
+def _username_for_lid(paths, self_lid):
     """Username stored on this phone's own @lid, when preferences have none.
-    lid_display_name.lid_row_id is that jid. Empty if the table or the row
-    is missing."""
+    Empty if the table or the row is missing."""
+    from sql_recipe import sql_report_rows
     if not self_lid:
         return None
-    try:
-        row = conn.execute("""
-            SELECT d.username
-            FROM lid_display_name d
-            JOIN jid j ON j._id = d.lid_row_id
-            WHERE j.raw_string = ? AND d.username IS NOT NULL AND d.username != ''
-        """, (self_lid,)).fetchone()
-    except Exception:
-        return None
-    return row[0] if row else None
+    return next((r["username"] for r in sql_report_rows(paths, _LID_NAMES) if r["lid"] == self_lid), None)
 
 
 def _fmt_jid(jid, jid_id):
@@ -463,40 +468,24 @@ def _unknown_label(message_type, action=None):
     return f"Unknown message type {message_type}"
 
 
-def _load_template_text(conn):
-    """{message_id: text} for template messages.
+# Type 27 leaves message.text_data empty. The wording is
+# message_template.content_text_data, then the footer, then each button
+# label in stored order (by _id, or rowid where there is none).
+_TEMPLATES = _lookup("SELECT message_row_id, content_text_data, footer_text_data FROM message_template")
+_TEMPLATE_BUTTONS = _lookup([
+    "SELECT message_row_id, text_data FROM message_template_button ORDER BY message_row_id, _id",
+    "SELECT message_row_id, text_data FROM message_template_button ORDER BY message_row_id, rowid"])
 
-    Type 27 leaves message.text_data empty. The wording is
-    message_template.content_text_data, then the footer, then each
-    button label in stored order. '' when this database has no
-    template table.
-    """
-    found = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-        ("message_template",)).fetchone()
-    if not found:
-        return {}
-    bodies = {}
-    try:
-        for mid, content, footer in conn.execute(
-                "SELECT message_row_id, content_text_data, footer_text_data FROM message_template"):
-            bodies[mid] = (content, footer)
-    except Exception:
-        return {}
+
+def _load_template_text(paths):
+    """{message_id: text} for template messages; {} when this database has
+    no template table."""
+    from sql_recipe import sql_report_rows
+    bodies = {r["message_row_id"]: (r["content_text_data"], r["footer_text_data"])
+              for r in sql_report_rows(paths, _TEMPLATES)}
     buttons = {}
-    if conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-            ("message_template_button",)).fetchone():
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(message_template_button)")}
-        if "message_row_id" in cols and "text_data" in cols:
-            order = "_id" if "_id" in cols else "rowid"
-            try:
-                for mid, text in conn.execute(
-                        f"SELECT message_row_id, text_data FROM message_template_button "
-                        f"ORDER BY message_row_id, {order}"):
-                    buttons.setdefault(mid, []).append(text)
-            except Exception:
-                buttons = {}
+    for r in sql_report_rows(paths, _TEMPLATE_BUTTONS):
+        buttons.setdefault(r["message_row_id"], []).append(r["text_data"])
     out = {}
     ids = set(bodies) | set(buttons)
     for mid in ids:
@@ -513,80 +502,64 @@ def _kind_phrase(message_type):
     return {1: "Photo", 2: "Audio", 3: "Video", 13: "GIF", 20: "Sticker"}.get(message_type, "")
 
 
-def _load_call_phrases(conn):
+_CALLS = _lookup("""
+    SELECT mcl.message_row_id, cl.video_call, cl.call_result, cl.duration
+    FROM message_call_log mcl
+    JOIN call_log cl ON cl._id = mcl.call_log_row_id
+""")
+
+
+def _load_call_phrases(paths):
     """{message_id: phrase} for calls that are chat messages (type 90).
     {} if this msgstore has no call tables."""
-    try:
-        rows = conn.execute("""
-            SELECT mcl.message_row_id, cl.video_call, cl.call_result, cl.duration
-            FROM message_call_log mcl
-            JOIN call_log cl ON cl._id = mcl.call_log_row_id
-        """).fetchall()
-    except Exception:
-        return {}
-    return {mid: _call_phrase(video, result, duration) for mid, video, result, duration in rows}
+    from sql_recipe import sql_report_rows
+    return {r["message_row_id"]: _call_phrase(r["video_call"], r["call_result"], r["duration"])
+            for r in sql_report_rows(paths, _CALLS)}
 
 
-def _optional_system_join(conn, table, alias, expr):
-    """(join SQL, select expression).
+# Type 7 rows, and what each subtype table (keyed by message_row_id;
+# older msgstore builds omit some entirely) stores for them. "v" is the
+# value read: a flag, a type, a duration, or the row's own id where only
+# its being there counts.
+_SYSTEM = _lookup("""
+    SELECT s.message_row_id, s.action_type, m.text_data
+    FROM message_system s
+    LEFT JOIN message m ON m._id = s.message_row_id
+""")
+_SYSTEM_BLOCKED = _lookup("SELECT message_row_id, is_blocked AS v FROM message_system_block_contact")
+_SYSTEM_PRIVACY = _lookup(
+    "SELECT message_row_id, message_row_id AS v FROM message_system_initial_privacy_provider")
+_SYSTEM_BUSINESS = _lookup(
+    "SELECT message_row_id, privacy_message_type AS v FROM message_system_business_state")
+_SYSTEM_NUMBER = _lookup("SELECT message_row_id, message_row_id AS v FROM message_system_number_change")
+_SYSTEM_USERNAME = _lookup(
+    "SELECT message_row_id, message_row_id AS v FROM message_system_username_change")
+_SYSTEM_PHOTO = _lookup("SELECT message_row_id, message_row_id AS v FROM message_system_photo_change")
+_SYSTEM_GROUP = _lookup("SELECT message_row_id, is_me_joined AS v FROM message_system_group")
+_TIMERS = _lookup("SELECT message_row_id, setting_duration AS v FROM message_ephemeral_setting")
 
-    Older msgstore builds omit a subtype table entirely. Joining a
-    table that is not there used to throw away every system label,
-    including the encryption notice. A missing table selects NULL."""
-    found = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-        (table,)).fetchone()
-    if not found:
-        return "", "NULL"
-    return (
-        f"LEFT JOIN {table} {alias} ON {alias}.message_row_id = s.message_row_id",
-        expr,
-    )
+
+def _by_message(paths, decl):
+    """{message_row_id: v} of one subtype declaration."""
+    from sql_recipe import sql_report_rows
+    return {r["message_row_id"]: r["v"] for r in sql_report_rows(paths, decl)}
 
 
-def _load_system_phrases(conn):
+def _load_system_phrases(paths):
     """{message_id: phrase} for type 7 rows we can name.
     Action 118 has no subtype table. A controlled pin on this phone
     wrote that action, so it is named from the action number."""
-    joins = []
-    selects = []
-    for table, alias, expr in (
-        ("message_system_block_contact", "b", "b.is_blocked"),
-        ("message_system_initial_privacy_provider", "ip", "ip.message_row_id"),
-        ("message_system_business_state", "bs", "bs.privacy_message_type"),
-        ("message_system_number_change", "nc", "nc.message_row_id"),
-        ("message_system_username_change", "uc", "uc.message_row_id"),
-        ("message_system_photo_change", "pc", "pc.message_row_id"),
-        ("message_system_group", "g", "g.is_me_joined"),
-        ("message_ephemeral_setting", "e", "e.setting_duration"),
-    ):
-        join, selected = _optional_system_join(conn, table, alias, expr)
-        if join:
-            joins.append(join)
-        selects.append(selected)
-    # Column order consumed below: blocked, privacy, privacy type,
-    # number, username, photo, joined, duration.
-    blocked, privacy, privacy_type, number, username, photo, joined, duration = selects
-    try:
-        rows = conn.execute(f"""
-            SELECT s.message_row_id, s.action_type,
-                   {blocked},
-                   {privacy},
-                   {privacy_type},
-                   {number},
-                   {username},
-                   {photo},
-                   {joined},
-                   m.text_data,
-                   {duration}
-            FROM message_system s
-            LEFT JOIN message m ON m._id = s.message_row_id
-            {' '.join(joins)}
-        """).fetchall()
-    except Exception:
-        return {}
+    from sql_recipe import sql_report_rows
+    blocked_by, privacy_by, privacy_type_by, number_by, username_by, photo_by, joined_by, duration_by = (
+        _by_message(paths, d) for d in (_SYSTEM_BLOCKED, _SYSTEM_PRIVACY, _SYSTEM_BUSINESS,
+                                        _SYSTEM_NUMBER, _SYSTEM_USERNAME, _SYSTEM_PHOTO,
+                                        _SYSTEM_GROUP, _TIMERS))
     out = {}
-    for mid, action, blocked, privacy, privacy_type, number, username, photo, joined, text, duration in rows:
+    for r in sql_report_rows(paths, _SYSTEM):
+        mid, action, text = r["message_row_id"], r["action_type"], r["text_data"]
+        blocked, privacy, privacy_type = blocked_by.get(mid), privacy_by.get(mid), privacy_type_by.get(mid)
+        number, username, photo = number_by.get(mid), username_by.get(mid), photo_by.get(mid)
+        joined, duration = joined_by.get(mid), duration_by.get(mid)
         if action == 118:
             kind, flag, ptype = "pinned", None, None
         elif privacy is not None:
@@ -613,22 +586,23 @@ def _load_system_phrases(conn):
     return out
 
 
-def _load_system_participants(conn):
-    """{message_id: [user jid raw string, ...]} from
-    message_system_chat_participant: the person a group line is about
-    (who left, was removed, was made an admin). {} when the table is absent.
-    """
+# The person a group line is about (who left, was removed, was made an
+# admin), from message_system_chat_participant.
+_SYSTEM_PARTICIPANTS = _lookup("""
+    SELECT p.message_row_id, j.raw_string, j.server
+    FROM message_system_chat_participant p
+    JOIN jid j ON j._id = p.user_jid_row_id
+    ORDER BY p.message_row_id, p.rowid
+""")
+
+
+def _load_system_participants(paths):
+    """{message_id: [user jid raw string, ...]}; {} when the table is absent."""
+    from sql_recipe import sql_report_rows
     out = {}
-    try:
-        for mid, raw, server in conn.execute("""
-            SELECT p.message_row_id, j.raw_string, j.server
-            FROM message_system_chat_participant p
-            JOIN jid j ON j._id = p.user_jid_row_id
-            ORDER BY p.message_row_id, p.rowid
-        """):
-            out.setdefault(mid, []).append("lid_me" if server == "lid_me" else raw)
-    except Exception:
-        return {}
+    for r in sql_report_rows(paths, _SYSTEM_PARTICIPANTS):
+        out.setdefault(r["message_row_id"], []).append(
+            "lid_me" if r["server"] == "lid_me" else r["raw_string"])
     return out
 
 
@@ -645,7 +619,58 @@ def _who_suffix(phrase, people, owner_jids, owner_label):
     return f"{phrase}: {', '.join(names)}" if names else phrase
 
 
-def _addon_people(conn, owner_label, addon_type):
+# message_add_on rows of one type (56 a reaction, 67 a poll vote), each
+# with the message, chat and sender rows and contact names it names.
+_ADDON_QUERY = """
+    SELECT
+        a._id AS addon_id,
+        a.parent_message_row_id AS message_id,
+        a.from_me AS from_me,
+        a.timestamp AS sent_time,
+        m.text_data AS question,
+        c._id AS chat_id,
+        c.subject AS chat_subject,
+        chat_jid.raw_string AS chat_jid_raw,
+        chat_jid._id AS chat_jid_id,
+        chat_mapped.raw_string AS chat_mapped_raw,
+        chat_mapped._id AS chat_mapped_id,
+        COALESCE(chat_mapped_contact.display_name, chat_mapped_contact.wa_name,
+                 chat_mapped_contact.given_name, chat_contact.display_name,
+                 chat_contact.wa_name, chat_contact.given_name) AS chat_name,
+        sender.raw_string AS sender_raw,
+        sender._id AS sender_jid_id,
+        sender.server AS sender_server,
+        sender_mapped.raw_string AS sender_mapped_raw,
+        sender_mapped._id AS sender_mapped_id,
+        COALESCE(sender_mapped_contact.display_name, sender_mapped_contact.wa_name,
+                 sender_mapped_contact.given_name, sender_contact.display_name,
+                 sender_contact.wa_name, sender_contact.given_name) AS sender_name
+    FROM message_add_on a
+    JOIN message m ON m._id = a.parent_message_row_id
+    LEFT JOIN chat c ON c._id = m.chat_row_id
+    LEFT JOIN jid chat_jid ON chat_jid._id = c.jid_row_id
+    LEFT JOIN jid_map chat_map ON chat_map.lid_row_id = c.jid_row_id
+    LEFT JOIN jid chat_mapped ON chat_mapped._id = chat_map.jid_row_id
+    LEFT JOIN jid sender
+           ON sender._id = a.sender_jid_row_id AND a.sender_jid_row_id > 0
+    LEFT JOIN jid_map sender_map ON sender_map.lid_row_id = sender._id
+    LEFT JOIN jid sender_mapped ON sender_mapped._id = sender_map.jid_row_id
+    LEFT JOIN contacts_db.wa_contacts chat_contact
+           ON chat_contact.jid = chat_jid.raw_string
+    LEFT JOIN contacts_db.wa_contacts chat_mapped_contact
+           ON chat_mapped_contact.jid = chat_mapped.raw_string
+    LEFT JOIN contacts_db.wa_contacts sender_contact
+           ON sender_contact.jid = sender.raw_string
+    LEFT JOIN contacts_db.wa_contacts sender_mapped_contact
+           ON sender_mapped_contact.jid = sender_mapped.raw_string
+    WHERE a.message_add_on_type = {type}
+    ORDER BY a.timestamp, a._id
+"""
+_REACTION_ADDONS = _lookup(_ADDON_QUERY.format(type=56), contacts=True)
+_POLL_VOTE_ADDONS = _lookup(_ADDON_QUERY.format(type=67), contacts=True)
+
+
+def _addon_people(paths, owner_label, decl):
     """message_add_on rows of one type, each with the person who added it.
 
     This phone is from_me 1, or a sender whose server is lid_me. The label
@@ -655,56 +680,8 @@ def _addon_people(conn, owner_label, addon_type):
     same way as an incoming group message. An add-on whose message is
     gone is left out. Returns [] when the table is absent.
     """
-    try:
-        cur = conn.execute("""
-            SELECT
-                a._id AS addon_id,
-                a.parent_message_row_id AS message_id,
-                a.from_me AS from_me,
-                a.timestamp AS sent_time,
-                m.text_data AS question,
-                c._id AS chat_id,
-                c.subject AS chat_subject,
-                chat_jid.raw_string AS chat_jid_raw,
-                chat_jid._id AS chat_jid_id,
-                chat_mapped.raw_string AS chat_mapped_raw,
-                chat_mapped._id AS chat_mapped_id,
-                COALESCE(chat_mapped_contact.display_name, chat_mapped_contact.wa_name,
-                         chat_mapped_contact.given_name, chat_contact.display_name,
-                         chat_contact.wa_name, chat_contact.given_name) AS chat_name,
-                sender.raw_string AS sender_raw,
-                sender._id AS sender_jid_id,
-                sender.server AS sender_server,
-                sender_mapped.raw_string AS sender_mapped_raw,
-                sender_mapped._id AS sender_mapped_id,
-                COALESCE(sender_mapped_contact.display_name, sender_mapped_contact.wa_name,
-                         sender_mapped_contact.given_name, sender_contact.display_name,
-                         sender_contact.wa_name, sender_contact.given_name) AS sender_name
-            FROM message_add_on a
-            JOIN message m ON m._id = a.parent_message_row_id
-            LEFT JOIN chat c ON c._id = m.chat_row_id
-            LEFT JOIN jid chat_jid ON chat_jid._id = c.jid_row_id
-            LEFT JOIN jid_map chat_map ON chat_map.lid_row_id = c.jid_row_id
-            LEFT JOIN jid chat_mapped ON chat_mapped._id = chat_map.jid_row_id
-            LEFT JOIN jid sender
-                   ON sender._id = a.sender_jid_row_id AND a.sender_jid_row_id > 0
-            LEFT JOIN jid_map sender_map ON sender_map.lid_row_id = sender._id
-            LEFT JOIN jid sender_mapped ON sender_mapped._id = sender_map.jid_row_id
-            LEFT JOIN contacts_db.wa_contacts chat_contact
-                   ON chat_contact.jid = chat_jid.raw_string
-            LEFT JOIN contacts_db.wa_contacts chat_mapped_contact
-                   ON chat_mapped_contact.jid = chat_mapped.raw_string
-            LEFT JOIN contacts_db.wa_contacts sender_contact
-                   ON sender_contact.jid = sender.raw_string
-            LEFT JOIN contacts_db.wa_contacts sender_mapped_contact
-                   ON sender_mapped_contact.jid = sender_mapped.raw_string
-            WHERE a.message_add_on_type = ?
-            ORDER BY a.timestamp, a._id
-        """, (addon_type,))
-        names = [d[0] for d in cur.description]
-        addons = [dict(zip(names, row)) for row in cur.fetchall()]
-    except Exception:
-        return []
+    from sql_recipe import sql_report_rows
+    addons = sql_report_rows(paths, decl)
     me = owner_label or "Me"
     for a in addons:
         is_group = bool(a["chat_jid_raw"] and str(a["chat_jid_raw"]).endswith("@g.us"))
@@ -742,7 +719,15 @@ def _addon_people(conn, owner_label, addon_type):
     return addons
 
 
-def poll_vote_records(conn, owner_label):
+_POLL_CHOICES = _lookup("""
+    SELECT s.message_add_on_row_id, s._id, o.option_name
+    FROM message_add_on_poll_vote_selected_option s
+    JOIN message_poll_option o ON o._id = s.message_poll_option_id
+    ORDER BY s.message_add_on_row_id, s._id
+""")
+
+
+def poll_vote_records(paths, owner_label):
     """One row per selected poll option.
 
     message_add_on_type 67 is a vote on parent_message_row_id. The option
@@ -751,18 +736,11 @@ def poll_vote_records(conn, owner_label):
     count. An add-on with no selected option is one row with a blank
     option. The voter is named as in _addon_people.
     """
-    addons = _addon_people(conn, owner_label, 67)
+    from sql_recipe import sql_report_rows
+    addons = _addon_people(paths, owner_label, _POLL_VOTE_ADDONS)
     chosen = {}
-    try:
-        for addon_id, selected_id, option_name in conn.execute("""
-            SELECT s.message_add_on_row_id, s._id, o.option_name
-            FROM message_add_on_poll_vote_selected_option s
-            JOIN message_poll_option o ON o._id = s.message_poll_option_id
-            ORDER BY s.message_add_on_row_id, s._id
-        """):
-            chosen.setdefault(addon_id, []).append((selected_id, option_name or ""))
-    except Exception:
-        chosen = {}
+    for r in sql_report_rows(paths, _POLL_CHOICES):
+        chosen.setdefault(r["message_add_on_row_id"], []).append((r["_id"], r["option_name"] or ""))
 
     records = []
     for a in addons:
@@ -801,7 +779,10 @@ def _reaction_time(ms):
     return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%H:%M:%S %d %b %Y UTC")
 
 
-def reaction_summaries(conn, owner_label):
+_REACTION_EMOJI = _lookup("SELECT message_add_on_row_id, reaction FROM message_add_on_reaction")
+
+
+def reaction_summaries(paths, owner_label):
     """{message _id: (text, newest reaction time ms)} for reacted messages.
 
     message_add_on_type 56 is a reaction on parent_message_row_id, and
@@ -810,14 +791,11 @@ def reaction_summaries(conn, owner_label):
     blank emoji is skipped. The person is named as in _addon_people. The
     time is message_add_on.timestamp, the same clock as message.timestamp.
     """
-    addons = _addon_people(conn, owner_label, 56)
+    from sql_recipe import sql_report_rows
+    addons = _addon_people(paths, owner_label, _REACTION_ADDONS)
     if not addons:
         return {}
-    try:
-        emoji = dict(conn.execute(
-            "SELECT message_add_on_row_id, reaction FROM message_add_on_reaction"))
-    except Exception:
-        return {}
+    emoji = {r["message_add_on_row_id"]: r["reaction"] for r in sql_report_rows(paths, _REACTION_EMOJI)}
     parts = {}
     newest = {}
     for a in addons:
@@ -833,27 +811,29 @@ def reaction_summaries(conn, owner_label):
     return {mid: (", ".join(items), newest.get(mid)) for mid, items in parts.items()}
 
 
-def _group_members(conn):
+_GROUP_MEMBERS = _lookup("""
+    SELECT gpu.group_jid_row_id, u._id AS uid, u.server, u.raw_string AS raw,
+           mapped.raw_string AS mapped, mapped._id AS mapped_id,
+           COALESCE(cu.display_name, cu.wa_name, cu.given_name,
+                    cm.display_name, cm.wa_name, cm.given_name) AS name
+    FROM group_participant_user gpu
+    JOIN jid u ON u._id = gpu.user_jid_row_id
+    LEFT JOIN jid_map jm ON jm.lid_row_id = u._id
+    LEFT JOIN jid mapped ON mapped._id = jm.jid_row_id
+    LEFT JOIN contacts_db.wa_contacts cu ON cu.jid = u.raw_string
+    LEFT JOIN contacts_db.wa_contacts cm ON cm.jid = mapped.raw_string
+""", contacts=True)
+
+
+def _group_members(paths):
     """{group jid row id: [(member jid row id, {jids}, label)]} from
     group_participant_user (membership at extraction, not at the time of a
     message). A member's privacy (@lid) jid is mapped to its phone jid via
     jid_map; the label is the contact name from wa.db, else the phone jid."""
-    try:
-        rows = conn.execute("""
-            SELECT gpu.group_jid_row_id, u._id, u.server, u.raw_string, mapped.raw_string, mapped._id,
-                   COALESCE(cu.display_name, cu.wa_name, cu.given_name,
-                            cm.display_name, cm.wa_name, cm.given_name)
-            FROM group_participant_user gpu
-            JOIN jid u ON u._id = gpu.user_jid_row_id
-            LEFT JOIN jid_map jm ON jm.lid_row_id = u._id
-            LEFT JOIN jid mapped ON mapped._id = jm.jid_row_id
-            LEFT JOIN contacts_db.wa_contacts cu ON cu.jid = u.raw_string
-            LEFT JOIN contacts_db.wa_contacts cm ON cm.jid = mapped.raw_string
-        """).fetchall()
-    except Exception:
-        return {}
+    from sql_recipe import sql_report_rows
     out = {}
-    for group, uid, server, raw, mapped, mapped_id, name in rows:
+    for r in sql_report_rows(paths, _GROUP_MEMBERS):
+        group, uid, server, raw, mapped, mapped_id, name = r.values()
         # server lid_me is one sentinel row (raw string "lid_me"), not a
         # phone and not self_lid. On the linked companion it is how every
         # group that has members records this phone. Me is already added
@@ -941,132 +921,118 @@ def _chat_members(r, is_group, members, owner_jids, owner_label):
     return ", ".join([owner_label] + listed)
 
 
+sql_file = "msgstore"
+# wa.db is attached read-only as contacts_db (its own file: URI: a
+# read-only main connection does NOT make an ATTACHed database read-only
+# on its own, confirmed by direct testing). sent_time is the raw
+# m.timestamp value (ms), not converted in SQL at all — deliberately not
+# `datetime(m.timestamp/1000, 'unixepoch')` (a needless SQL-side format
+# now that the Report table itself formats per the case's
+# timestamp-display setting). This also sidesteps the historical trap
+# documented at length in this project's git history: SQLite's
+# 'localtime' modifier converts using the ANALYSIS MACHINE's timezone,
+# not the device's — a bug once shipped here, verified wrong on this
+# project's own UK-based dev machine, silently 5 hours off a January EST
+# timestamp by pure winter-GMT coincidence. An older msgstore has no
+# message_media.media_caption.
+sql_attach = {"contacts_db": "wa"}
+_MESSAGE_QUERY = """
+    SELECT
+        m._id                                                               AS message_id,
+        m.from_me,
+        m.message_type                                                      AS message_type,
+        c._id                                                               AS chat_id,
+        c.subject                                                           AS chat_subject,
+        chat_jid.raw_string                                                 AS chat_jid_raw,
+        chat_jid._id                                                        AS chat_jid_id,
+        sender_jid.raw_string                                               AS sender_jid_raw,
+        sender_jid._id                                                      AS sender_jid_id,
+        chat_mapped_jid.raw_string                                          AS chat_mapped_jid_raw,
+        chat_mapped_jid._id                                                 AS chat_mapped_jid_id,
+        sender_mapped_jid.raw_string                                        AS sender_mapped_jid_raw,
+        sender_mapped_jid._id                                               AS sender_mapped_jid_id,
+        COALESCE(chat_contact.display_name, chat_contact.wa_name,
+                 chat_contact.given_name)                                   AS chat_contact_name,
+        chat_contact._id                                                    AS chat_contact_id,
+        COALESCE(chat_jidmap_contact.display_name, chat_jidmap_contact.wa_name,
+                 chat_jidmap_contact.given_name)                            AS chat_mapped_contact_name,
+        chat_jidmap_contact._id                                             AS chat_mapped_contact_id,
+        COALESCE(sender_contact.display_name, sender_contact.wa_name,
+                 sender_contact.given_name)                                 AS sender_contact_name,
+        sender_contact._id                                                  AS sender_contact_id,
+        COALESCE(sender_jidmap_contact.display_name, sender_jidmap_contact.wa_name,
+                 sender_jidmap_contact.given_name)                          AS sender_mapped_contact_name,
+        sender_jidmap_contact._id                                           AS sender_mapped_contact_id,
+        m.chat_row_id                                                       AS _chat_row_id,
+        m.timestamp                                                         AS sent_time,
+        m.text_data                                                         AS text,
+        {media_caption}                                                     AS media_caption,
+        message_media.file_path                                             AS media_path,
+        message_location.latitude,
+        message_location.longitude,
+        message_location.place_name,
+        message_location.place_address,
+        message_location.url                                                AS location_url,
+        message_location.live_location_share_duration                       AS _live_duration
+    FROM message m
+    LEFT JOIN chat c                        ON c._id = m.chat_row_id
+    LEFT JOIN jid chat_jid                  ON chat_jid._id = c.jid_row_id
+    LEFT JOIN jid sender_jid                ON sender_jid._id = m.sender_jid_row_id
+    LEFT JOIN jid_map chat_jidmap           ON chat_jidmap.lid_row_id = c.jid_row_id
+    LEFT JOIN jid chat_mapped_jid           ON chat_mapped_jid._id = chat_jidmap.jid_row_id
+    LEFT JOIN jid_map sender_jidmap         ON sender_jidmap.lid_row_id = m.sender_jid_row_id
+    LEFT JOIN jid sender_mapped_jid         ON sender_mapped_jid._id = sender_jidmap.jid_row_id
+    LEFT JOIN contacts_db.wa_contacts chat_contact
+                                            ON chat_contact.jid = chat_jid.raw_string
+    LEFT JOIN contacts_db.wa_contacts chat_jidmap_contact
+                                            ON chat_jidmap_contact.jid = chat_mapped_jid.raw_string
+    LEFT JOIN contacts_db.wa_contacts sender_contact
+                                            ON sender_contact.jid = sender_jid.raw_string
+    LEFT JOIN contacts_db.wa_contacts sender_jidmap_contact
+                                            ON sender_jidmap_contact.jid = sender_mapped_jid.raw_string
+    LEFT JOIN message_media                 ON message_media.message_row_id = m._id
+    LEFT JOIN message_location              ON message_location.message_row_id = m._id
+    ORDER BY m.timestamp
+"""
+sql_query = [_MESSAGE_QUERY.format(media_caption="message_media.media_caption"),
+             _MESSAGE_QUERY.format(media_caption="NULL")]
+# older msgstore.db schemas have no message_thumbnail table
+_THUMBNAILS = _lookup("SELECT message_row_id, thumbnail FROM message_thumbnail")
+_POLL_OPTIONS = _lookup("""
+    SELECT message_row_id, option_name
+    FROM message_poll_option
+    WHERE option_name IS NOT NULL AND option_name != ''
+    ORDER BY message_row_id, _id
+""")
+_SYSTEM_ACTIONS = _lookup("SELECT message_row_id, action_type AS v FROM message_system")
+
+
 def run(paths):
-    from artifact_runner import missing_ref_label, open_db_readonly
+    from artifact_runner import missing_ref_label
+    from sql_recipe import sql_report_rows
 
-    # sent_time is the raw m.timestamp value (ms), not converted in SQL at
-    # all — deliberately not `datetime(m.timestamp/1000, 'unixepoch')`
-    # (still correct, but a needless SQL-side format now that the Report
-    # table itself formats per the case's timestamp-display setting; see
-    # timestamp_fields above). This also sidesteps the historical trap
-    # documented at length in this project's git history: SQLite's
-    # 'localtime' modifier converts using the ANALYSIS MACHINE's timezone,
-    # not the device's — a bug once shipped here, verified wrong on this
-    # project's own UK-based dev machine, silently 5 hours off a January
-    # EST timestamp by pure winter-GMT coincidence.
-    conn = open_db_readonly(paths["msgstore"])
-    # A read-only main connection does NOT make an ATTACHed database
-    # read-only on its own -- confirmed by direct testing, not assumed --
-    # so the attached path must be its own file: URI too, or wa.db's
-    # own WAL/SHM would be exposed to the exact same checkpoint-on-close
-    # risk open_db_readonly exists to close for msgstore.db.
-    conn.execute("ATTACH DATABASE ? AS contacts_db", (f'file:{paths["wa"]}?mode=ro',))
-    cur = conn.cursor()
-
-    media_columns = {row[1] for row in conn.execute("PRAGMA table_info(message_media)")}
-    media_caption = "message_media.media_caption" if "media_caption" in media_columns else "NULL"
-    cur.execute(f"""
-        SELECT
-            m._id                                                               AS message_id,
-            m.from_me,
-            m.message_type                                                      AS message_type,
-            c._id                                                               AS chat_id,
-            c.subject                                                           AS chat_subject,
-            chat_jid.raw_string                                                 AS chat_jid_raw,
-            chat_jid._id                                                        AS chat_jid_id,
-            sender_jid.raw_string                                               AS sender_jid_raw,
-            sender_jid._id                                                      AS sender_jid_id,
-            chat_mapped_jid.raw_string                                          AS chat_mapped_jid_raw,
-            chat_mapped_jid._id                                                 AS chat_mapped_jid_id,
-            sender_mapped_jid.raw_string                                        AS sender_mapped_jid_raw,
-            sender_mapped_jid._id                                               AS sender_mapped_jid_id,
-            COALESCE(chat_contact.display_name, chat_contact.wa_name,
-                     chat_contact.given_name)                                   AS chat_contact_name,
-            chat_contact._id                                                    AS chat_contact_id,
-            COALESCE(chat_jidmap_contact.display_name, chat_jidmap_contact.wa_name,
-                     chat_jidmap_contact.given_name)                            AS chat_mapped_contact_name,
-            chat_jidmap_contact._id                                             AS chat_mapped_contact_id,
-            COALESCE(sender_contact.display_name, sender_contact.wa_name,
-                     sender_contact.given_name)                                 AS sender_contact_name,
-            sender_contact._id                                                  AS sender_contact_id,
-            COALESCE(sender_jidmap_contact.display_name, sender_jidmap_contact.wa_name,
-                     sender_jidmap_contact.given_name)                          AS sender_mapped_contact_name,
-            sender_jidmap_contact._id                                           AS sender_mapped_contact_id,
-            m.chat_row_id                                                       AS raw_chat_row_id,
-            m.timestamp                                                         AS sent_time,
-            m.text_data                                                         AS text,
-            {media_caption}                                                     AS media_caption,
-            message_media.file_path                                             AS media_path,
-            message_location.latitude,
-            message_location.longitude,
-            message_location.place_name,
-            message_location.place_address,
-            message_location.url                                                AS location_url,
-            message_location.live_location_share_duration                       AS live_duration
-        FROM message m
-        LEFT JOIN chat c                        ON c._id = m.chat_row_id
-        LEFT JOIN jid chat_jid                  ON chat_jid._id = c.jid_row_id
-        LEFT JOIN jid sender_jid                ON sender_jid._id = m.sender_jid_row_id
-        LEFT JOIN jid_map chat_jidmap           ON chat_jidmap.lid_row_id = c.jid_row_id
-        LEFT JOIN jid chat_mapped_jid           ON chat_mapped_jid._id = chat_jidmap.jid_row_id
-        LEFT JOIN jid_map sender_jidmap         ON sender_jidmap.lid_row_id = m.sender_jid_row_id
-        LEFT JOIN jid sender_mapped_jid         ON sender_mapped_jid._id = sender_jidmap.jid_row_id
-        LEFT JOIN contacts_db.wa_contacts chat_contact
-                                                ON chat_contact.jid = chat_jid.raw_string
-        LEFT JOIN contacts_db.wa_contacts chat_jidmap_contact
-                                                ON chat_jidmap_contact.jid = chat_mapped_jid.raw_string
-        LEFT JOIN contacts_db.wa_contacts sender_contact
-                                                ON sender_contact.jid = sender_jid.raw_string
-        LEFT JOIN contacts_db.wa_contacts sender_jidmap_contact
-                                                ON sender_jidmap_contact.jid = sender_mapped_jid.raw_string
-        LEFT JOIN message_media                 ON message_media.message_row_id = m._id
-        LEFT JOIN message_location              ON message_location.message_row_id = m._id
-        ORDER BY m.timestamp
-    """)
-
-    cols = [d[0] for d in cur.description]
-    rows = [dict(zip(cols, r)) for r in cur.fetchall()]
-    try:   # older msgstore.db schemas have no message_thumbnail table
-        thumbs = dict(conn.execute("SELECT message_row_id, thumbnail FROM message_thumbnail"))
-    except Exception:
-        thumbs = {}
+    rows = sql_report_rows(paths, globals())
+    thumbs = {r["message_row_id"]: r["thumbnail"] for r in sql_report_rows(paths, _THUMBNAILS)}
     owner_jids, reg, username, self_lid = _owner(paths)
     # self_user_name is what the You screen shows. Older extractions can
     # lack that key and still store the same name on this phone's own LID.
     if not username:
-        username = _username_for_lid(conn, self_lid)
+        username = _username_for_lid(paths, self_lid)
     owner_label = _owner_label(reg, username)
     polls = {}
-    try:
-        for mid, name in conn.execute("""
-            SELECT message_row_id, option_name
-            FROM message_poll_option
-            WHERE option_name IS NOT NULL AND option_name != ''
-            ORDER BY message_row_id, _id
-        """):
-            polls.setdefault(mid, []).append(name)
-    except Exception:
-        polls = {}
-    members = _group_members(conn)
-    call_phrases = _load_call_phrases(conn)
-    system_phrases = _load_system_phrases(conn)
-    participants = _load_system_participants(conn)
-    templates = _load_template_text(conn)
-    try:
-        timer_durations = dict(conn.execute(
-            "SELECT message_row_id, setting_duration FROM message_ephemeral_setting"))
-    except Exception:
-        timer_durations = {}
-    try:
-        system_actions = dict(conn.execute(
-            "SELECT message_row_id, action_type FROM message_system"))
-    except Exception:
-        system_actions = {}
+    for r in sql_report_rows(paths, _POLL_OPTIONS):
+        polls.setdefault(r["message_row_id"], []).append(r["option_name"])
+    members = _group_members(paths)
+    call_phrases = _load_call_phrases(paths)
+    system_phrases = _load_system_phrases(paths)
+    participants = _load_system_participants(paths)
+    templates = _load_template_text(paths)
+    timer_durations = _by_message(paths, _TIMERS)
+    system_actions = _by_message(paths, _SYSTEM_ACTIONS)
     vote_counts = {}
-    for vote in poll_vote_records(conn, owner_label):
+    for vote in poll_vote_records(paths, owner_label):
         vote_counts[vote["message_id"]] = vote_counts.get(vote["message_id"], 0) + 1
-    reactions = reaction_summaries(conn, owner_label)
-    conn.close()
+    reactions = reaction_summaries(paths, owner_label)
 
     records = []
     for r in rows:
@@ -1100,7 +1066,7 @@ def run(paths):
         if r["chat_id"] is None:
             # message.chat_row_id points at no row in chat (dangling FK) — surface
             # it instead of silently dropping the row or leaving a blank subject.
-            chat_subject = missing_ref_label("chat record", "chat_row_id", r["raw_chat_row_id"])
+            chat_subject = missing_ref_label("chat record", "chat_row_id", r["_chat_row_id"])
 
         chat_members = _chat_members(r, is_group, members, owner_jids, owner_label)
         # text is what the database stores for the message, unchanged.
@@ -1114,7 +1080,7 @@ def run(paths):
             system = _who_suffix(system, participants.get(r["message_id"]), owner_jids, owner_label)
         location_kind = _location_kind(
             r["latitude"], r["longitude"], r["place_name"], r["place_address"],
-            r["location_url"], r["live_duration"])
+            r["location_url"], r["_live_duration"])
         event = _event_label(
             r["message_type"], text,
             call=call_phrases.get(r["message_id"]),
@@ -1225,7 +1191,7 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                  'is; a record found by pattern has no row id. Values are as stored: no code '
                  'is turned into a word here unless it was checked against a test image.\n'
                  '\n'
-                 'timestamp and received_timestamp are Unix milliseconds, as in the WhatsApp '
+                 'sent_time (timestamp) and received_timestamp are Unix milliseconds, as in the WhatsApp '
                  'Messages report.\n'
                  '\n'
                  'linked_media: where the media record for this message was found. A '
@@ -1257,8 +1223,8 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                  'one 2-byte freeblock link) on a database with one confirmed-deleted message '
                  '(a message._id gap); the same for message_ftsv2_content and the live WAL. A '
                  'real negative for recovery there, not evidence nothing was deleted.',
-  'timestamp_fields': {'timestamp': 'ms', 'received_timestamp': 'ms'},
-  'timeline_fields': {'timestamp': {'meaning': 'timestamp of a deleted or older message record '
+  'timestamp_fields': {'sent_time': 'ms', 'received_timestamp': 'ms'},
+  'timeline_fields': {'sent_time': {'meaning': 'timestamp of a deleted or older message record '
                                                '(Message)',
                                     'event': 'status',
                                     'app_name': 'WhatsApp',
@@ -1272,8 +1238,8 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                                                         'How Found. What the column records is as '
                                                         'in the main report.'}},
   'core_fields': ['status',
-                  'timestamp',
-                  'message',
+                  'sent_time',
+                  'text',
                   'linked_media',
                   'linked_location',
                   'linked_chat',
@@ -1290,10 +1256,10 @@ deleted_tables = [{'script': 'whatsapp_deleted',
              'key_id': 'key_id',
              'sender_jid_row_id': 'sender_jid_id',
              'status': 'message_status',
-             'timestamp': 'timestamp',
+             'timestamp': 'sent_time',
              'received_timestamp': 'received_timestamp',
              'message_type': 'message_type',
-             'text_data': 'message',
+             'text_data': 'text',
              'starred': 'starred'},
   'version_fields': ['text_data',
                      'message_type',
@@ -1606,7 +1572,7 @@ deleted_tables = [{'script': 'whatsapp_deleted',
              'longitude': 'longitude',
              'place_name': 'place_name',
              'place_address': 'place_address',
-             'url': 'url',
+             'url': 'location_url',
              'live_location_share_duration': 'live_location_share_duration',
              'live_location_final_latitude': 'live_location_final_latitude',
              'live_location_final_longitude': 'live_location_final_longitude',
@@ -1678,7 +1644,7 @@ deleted_tables = [{'script': 'whatsapp_deleted',
                                                     'main report.'}},
   'core_fields': ['status',
                   'created_timestamp',
-                  'subject',
+                  'chat_subject',
                   'linked_contact',
                   'archived',
                   'hidden',
@@ -1691,7 +1657,7 @@ deleted_tables = [{'script': 'whatsapp_deleted',
   'label': 'Chat',
   'fields': {'_id': 'chat_id',
              'jid_row_id': 'jid_id',
-             'subject': 'subject',
+             'subject': 'chat_subject',
              'created_timestamp': 'created_timestamp',
              'sort_timestamp': 'sort_timestamp',
              'archived': 'archived',

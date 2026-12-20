@@ -669,17 +669,19 @@
         "3": "record_source expanded from 2 entries (Message, Chat) to 12: every other joined table's rowid status was checked against real WhatsApp casework (jid/message_media/message_location/wa_contacts all confirmed genuine INTEGER PRIMARY KEY rowid aliases -- wa_contacts specifically was previously flagged unconfirmed, now resolved). New SELECT columns added for the four wa_contacts joins' own _id (jid/media/location needed none -- media/location's rowid is provably identical to the already-captured message_id). New entries: Chat/Sender JID + their Mapped (LID) variants, Media, Location, Chat/Sender Contact + Mapped variants -- all newly-added id fields kept out of the Report table via hidden_fields (plumbing only, already resolved into visible columns).",
         "30": "Deleted & Changed Media: a deleted record's attachment links to its file when still in the extraction (B-102).",
         "31": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "32": "SQLite recipe: every query is declared in the script (wa.db attached with sql_attach; one query per schema for media_caption; each lookup marked sql_lookup and sql_optional, so a table an older msgstore lacks is a run-log note, and each system subtype table is its own lookup); run() keeps the row assembly. Report rows unchanged on the test images. The unused timestamp time setting is gone.",
         "4": "Media/Location record_source entries gained presence_fields (media_path / latitude) -- their reused rowid (message_id) is always populated regardless of whether that LEFT JOIN matched, so it alone couldn't tell the Hex panel's per-row combo whether to list them; now correctly hidden for a row whose join found nothing."
       },
-      "hash": "367529e6a3357190",
-      "version": 31
+      "hash": "46574a710b8005d9",
+      "version": 32
     },
     "android:whatsapp_deleted": {
       "changelog": {
-        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "5": "Columns named as in WhatsApp Messages: sent_time, text (were timestamp, message); a saved column layout for them needs redoing."
       },
-      "hash": "8606845ba6b63e0e",
-      "version": 4
+      "hash": "c3ea7eef183bd735",
+      "version": 5
     },
     "android:whatsapp_deleted_calls": {
       "changelog": {
@@ -690,17 +692,19 @@
     },
     "android:whatsapp_deleted_chats": {
       "changelog": {
-        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "3": "Column named as in WhatsApp Messages: chat_subject (was subject); a saved column layout for them needs redoing."
       },
-      "hash": "4c025646cdd97080",
-      "version": 2
+      "hash": "5f619a94526fd27f",
+      "version": 3
     },
     "android:whatsapp_deleted_locations": {
       "changelog": {
-        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "3": "Column named as in WhatsApp Messages: location_url (was url); a saved column layout for them needs redoing."
       },
-      "hash": "ddf1d21412ea6f97",
-      "version": 2
+      "hash": "4d7de1dd2bed9308",
+      "version": 3
     },
     "android:whatsapp_deleted_media": {
       "changelog": {
@@ -716,10 +720,11 @@
     },
     "android:whatsapp_poll_votes": {
       "changelog": {
-        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged."
+        "2": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
+        "3": "Reads through WhatsApp Messages' declared queries; rows unchanged."
       },
-      "hash": "cd724af8d40618ef",
-      "version": 2
+      "hash": "2e602ff25808b549",
+      "version": 3
     },
     "android:x_deleted": {
       "changelog": {},

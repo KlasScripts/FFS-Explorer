@@ -198,10 +198,13 @@ def test_android_whatsapp_poll_vote_rows(tmp_path):
     """)
     wa_db.commit()
     wa_db.close()
-    msg.execute("ATTACH DATABASE ? AS contacts_db", (str(tmp_path / 'wa.db'),))
-    me = 'Me (+447700900123 @k.example)'
-    rows = wa.poll_vote_records(msg, me)
+    msg.commit()
     msg.close()
+    paths = {'msgstore': str(tmp_path / 'msgstore.db'), 'wa': str(tmp_path / 'wa.db')}
+    empty = {'msgstore': str(tmp_path / 'empty.db'), 'wa': str(tmp_path / 'wa.db')}
+    sqlite3.connect(empty['msgstore']).close()
+    me = 'Me (+447700900123 @k.example)'
+    rows = wa.poll_vote_records(paths, me)
     assert [(r['sent_time'], r['chat'], r['voter'], r['option'], r['direction']) for r in rows] == [
         (1000, 'Sam', me, 'Alpha', 'Sent'),
         (2000, 'Sam', 'Sam', 'Bravo', 'Received'),
@@ -221,7 +224,7 @@ def test_android_whatsapp_poll_vote_rows(tmp_path):
     for r in rows:
         counts[r['message_id']] = counts.get(r['message_id'], 0) + 1
     assert counts == {10: 2, 11: 1, 12: 3}
-    assert wa.poll_vote_records(sqlite3.connect(':memory:'), 'Me') == []
+    assert wa.poll_vote_records(empty, 'Me') == []
 
     votes = _parser('android', 'whatsapp_poll_votes')
     prefs = tmp_path / 'prefs.xml'
@@ -281,16 +284,19 @@ def test_android_whatsapp_reactions_name_each_person(tmp_path):
     """)
     wa_db.commit()
     wa_db.close()
-    msg.execute("ATTACH DATABASE ? AS contacts_db", (str(tmp_path / 'wa.db'),))
+    msg.commit()
+    msg.close()
+    paths = {'msgstore': str(tmp_path / 'msgstore.db'), 'wa': str(tmp_path / 'wa.db')}
+    empty = {'msgstore': str(tmp_path / 'empty.db'), 'wa': str(tmp_path / 'wa.db')}
+    sqlite3.connect(empty['msgstore']).close()
     # 1:1 reaction with no sender is the chat partner. A blank emoji and
     # the poll vote (type 67) are not reactions.
     at = ' 00:00:{:02d} 01 Jan 1970 UTC'.format
-    assert wa.reaction_summaries(msg, 'Me') == {
+    assert wa.reaction_summaries(paths, 'Me') == {
         10: ('👍 Sam' + at(2), 2000),
         12: ('❤️ Ada' + at(3) + ', 😂 Me' + at(4), 4000),
     }
-    assert wa.reaction_summaries(sqlite3.connect(':memory:'), 'Me') == {}
-    msg.close()
+    assert wa.reaction_summaries(empty, 'Me') == {}
 
 
 def test_ios_whatsapp_disappearing_metadata():
@@ -380,9 +386,9 @@ def test_phone_and_lid_are_shared_by_group_and_one_to_one():
     ) == ('447700900123@s.whatsapp.net (10)', '')
 
 
-def test_template_wording_is_read_from_its_own_table():
+def test_template_wording_is_read_from_its_own_table(tmp_path):
     wa = _parser('android', 'whatsapp')
-    conn = sqlite3.connect(':memory:')
+    conn = sqlite3.connect(tmp_path / 'msgstore.db')
     conn.executescript("""
         CREATE TABLE message_template (
             message_row_id INTEGER, content_text_data TEXT, footer_text_data TEXT);
@@ -391,14 +397,17 @@ def test_template_wording_is_read_from_its_own_table():
         INSERT INTO message_template VALUES (5, 'Your code is 000000', 'Do not share this code');
         INSERT INTO message_template_button VALUES (1, 5, 'Copy code');
     """)
-    assert wa._load_template_text(conn) == {
+    conn.commit()
+    conn.close()
+    sqlite3.connect(tmp_path / 'empty.db').close()
+    assert wa._load_template_text({'msgstore': str(tmp_path / 'msgstore.db')}) == {
         5: 'Your code is 000000\nDo not share this code\nCopy code'}
-    assert wa._load_template_text(sqlite3.connect(':memory:')) == {}
+    assert wa._load_template_text({'msgstore': str(tmp_path / 'empty.db')}) == {}
 
 
-def test_a_missing_subtype_table_still_names_the_encryption_notice():
+def test_a_missing_subtype_table_still_names_the_encryption_notice(tmp_path):
     wa = _parser('android', 'whatsapp')
-    conn = sqlite3.connect(':memory:')
+    conn = sqlite3.connect(tmp_path / 'msgstore.db')
     conn.executescript("""
         CREATE TABLE message (_id INTEGER PRIMARY KEY, text_data TEXT);
         CREATE TABLE message_system (message_row_id INTEGER, action_type INTEGER);
@@ -408,7 +417,9 @@ def test_a_missing_subtype_table_still_names_the_encryption_notice():
         INSERT INTO message_system VALUES (1, 67);
         INSERT INTO message_system_initial_privacy_provider VALUES (1, 0);
     """)
-    assert wa._load_system_phrases(conn) == {1: 'Encryption notice'}
+    conn.commit()
+    conn.close()
+    assert wa._load_system_phrases({'msgstore': str(tmp_path / 'msgstore.db')}) == {1: 'Encryption notice'}
 
 
 def test_a_column_blank_in_the_open_chat_is_hidden():

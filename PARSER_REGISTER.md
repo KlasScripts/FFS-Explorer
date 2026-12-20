@@ -132,7 +132,7 @@ None: no function body appears in more than one parser.
 | `line_deleted` (in `line.py`) | LINE — Deleted & Changed Messages | Chats & Messaging | `data/data/jp.naver.line.android` | SQLite | — | 0 |
 | `line_fts` (in `line.py`) | LINE — Recovered message text (full-text search index) | Chats & Messaging | `data/data/jp.naver.line.android` | SQLite | — | 0 |
 | `line_fts_chat_relation` (in `line.py`) | LINE — Recovered message conversations (full-text search index) | Chats & Messaging | `data/data/jp.naver.line.android` | SQLite | — | 0 |
-| `media_trash` | Media Trash | Media & Files | `data/data/com.google.android.providers.media.module` | LevelDB | `artifact_runner.archive_has`, `artifact_runner.device_path_to_ui_path`, `artifact_runner.is_capture_alias`, `artifact_runner.log_note`, `artifact_runner.sibling_parser`, `ccl_leveldb`, `protobuf_fields`, `sql_recipe` | 28 |
+| `media_trash` | Media Trash | Media & Files | `data/data/com.google.android.providers.media.module` | LevelDB | `artifact_runner.archive_files`, `artifact_runner.archive_has`, `artifact_runner.device_path_to_ui_path`, `artifact_runner.is_capture_alias`, `artifact_runner.log_note`, `artifact_runner.open_leveldb`, `artifact_runner.sibling_parser`, `protobuf_fields`, `sql_recipe` | 27 |
 | `media_trash_deleted_files` (in `media_trash.py`) | Media Store — Deleted & Changed File Records | Media & Files | `data/data/com.google.android.providers.media.module` | SQLite | — | 0 |
 | `notification_history` | Notification History | Notifications | `device-wide` | — | `artifact_runner.archive_files`, `artifact_runner.log_note`, `protobuf_fields` | 4 |
 | `notification_history_setting` | Notification History Setting | Device & App Info | `data/system/users/0` | — | `xml_recipe` | 0 |

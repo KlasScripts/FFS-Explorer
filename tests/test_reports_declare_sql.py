@@ -46,8 +46,6 @@ _SQL_ALLOWED = {
     'unified_log_case': "the case's own store of decoded Unified Log entries",
     'app_intelligence': "counts rows in every table of an app's databases (no query of its own to declare)",
     'timeline': "the case's Timeline store (AirDrop imports only its time conversion)",
-    'files_by_google_glide': 'to do: its MediaStore and Files by Google queries are steps of its Glide '
-                             'linking engine, shared by three reports',
 }
 
 

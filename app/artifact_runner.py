@@ -729,6 +729,7 @@ def copy_archive_db(paths: dict, ui_path: str) -> str | None:
     raw = read_ui_bytes(paths, ui_path)
     if not raw:
         return None
+    os.makedirs(paths["_parser_files_dir"], exist_ok=True)
     db_path = os.path.join(paths["_parser_files_dir"], os.path.basename(ui_path))
     with open(db_path, "wb") as f:
         f.write(raw)
@@ -912,7 +913,9 @@ def open_leveldb(paths: dict, relative_dir: str, extract_subdir: str | None = No
 
     *relative_dir* — the LevelDB directory's own path relative to the
     app's own container base (paths['_app_base_ui_path']), no leading or
-    trailing slash — e.g. "app_chrome/Default/Local Storage/leveldb".
+    trailing slash — e.g. "app_chrome/Default/Local Storage/leveldb"; or,
+    with a leading '/', its archive path from the root (a folder outside
+    the app, e.g. MediaProvider's recovery log under data/media/0).
     *extract_subdir* — name of the local scratch subfolder under this
     parser's own artifact_parser_files/ directory the directory's files
     are copied into; defaults to *relative_dir* with '/' replaced by '_'
@@ -956,10 +959,12 @@ def open_leveldb(paths: dict, relative_dir: str, extract_subdir: str | None = No
     app_base = paths.get("_app_base_ui_path", "")
     parser_dir = paths.get("_parser_files_dir")
     adapter = paths.get("_adapter")
-    if not zip_names or read_bytes is None or not app_base or adapter is None or not parser_dir:
+    from_root = relative_dir.startswith("/")
+    if not zip_names or read_bytes is None or (not app_base and not from_root) or adapter is None \
+            or not parser_dir:
         return None
 
-    ui_prefix = f"{app_base}/{relative_dir}/"
+    ui_prefix = f"{relative_dir.strip('/')}/" if from_root else f"{app_base}/{relative_dir}/"
     try:
         physical_prefix = adapter.resolve(ui_prefix.rstrip("/")) + "/"
     except Exception:
@@ -971,7 +976,7 @@ def open_leveldb(paths: dict, relative_dir: str, extract_subdir: str | None = No
     if not entry_names:
         return None
 
-    subdir = extract_subdir or relative_dir.replace("/", "_")
+    subdir = extract_subdir or relative_dir.strip("/").replace("/", "_")
     extract_dir = os.path.join(parser_dir, subdir)
     os.makedirs(extract_dir, exist_ok=True)
     for physical_path in entry_names:

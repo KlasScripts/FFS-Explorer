@@ -499,7 +499,7 @@
       "changelog": {
         "1": "Adds Likely Full-screen Views: inferred leftovers via content match to a Glide-proven scan, with case screen-size gate, aspect gate, and ambiguity skip. Not Glide-proven; no open time. Separate from Full-screen Views.",
         "2": "Review fixes from a blind test on the Pixel and Poco viewer thumbnails, which paired 5 of 15 Poco leftovers to the wrong file. Pairs only to the scan of a file whose id is not in the current media store (a still-present file would normally have a proven viewer key). Screen gate uses the requested viewer box (fill width or height, never larger) instead of output sizes of other pictures. Picture match is the largest difference over a 16x16 grey grid (at most 0.05), with no other file's scan within 0.10; a file's 640 and 256 scans count as one file; flat pictures are not matched. Adds Runner Up Distance and Same File Rows; both leftovers are listed when two match one file. Blind test: Pixel 3/4 and Poco 9/15 correct, 0 wrong; realistic negative 0 false rows; identical copies both gone from the media store remain a stated limit.",
-        "3": "Pictures shown in Core and placed next to the path: Thumbnail and Paired Scan Thumb were hidden in the default Core view. The full-size viewer opens the two side by side (media_compare), with buttons to switch and the picture's name and pixel size in each caption."
+        "3": "Same rows: the Google Photos / MediaStore / Files by Google databases are now read through declared queries (SQLite recipe), not copied out by the report's own code."
       },
       "hash": "46e1c87849d16a88",
       "version": 3
@@ -547,7 +547,7 @@
         "3": "Drops the long What It Means column; meaning stays in Report Notes. Adds a short User Looked flag: No for scan/Recents/grid/list, Full screen at least once \u2014 not when for viewer thumbs.",
         "6": "Tiles only (scan/Recents/grid/list). Unlinked leftovers are Unknown (W\u00d7H); kind is never guessed from pixels. Full-screen viewer thumbs move to Full-screen Views. Link source Id not in the current media store replaces Removed media store id. Temp copies of external.db cleaned after linking.",
         "7": "Omits cache images claimed by Likely Full-screen Views from Unknown.",
-        "8": "Thumbnail and File Link shown in the default Core view (they were hidden)."
+        "8": "Same rows: the Google Photos / MediaStore / Files by Google databases are now read through declared queries (SQLite recipe), not copied out by the report's own code."
       },
       "hash": "ddb770faaf37c3ba",
       "version": 8
@@ -556,7 +556,7 @@
       "changelog": {
         "1": "Adds Files by Google - Full-screen Views: Glide-proven full-screen viewer thumbnails only (FitCenter recipe). Open times stay in Opened Files; tiles in Thumbnail Cache.",
         "2": "No size-only guesses. Links via index, media store, Safe folder, or carved size/mtime from external.db WAL/free pages when residue remains. Report notes spell out carve limits.",
-        "3": "Thumbnail and File Link shown in the default Core view (they were hidden)."
+        "3": "Same rows: the Google Photos / MediaStore / Files by Google databases are now read through declared queries (SQLite recipe), not copied out by the report's own code."
       },
       "hash": "5d59a55ddba57fec",
       "version": 3
@@ -709,10 +709,11 @@
         "5": "Code tidy: protobuf reading now uses the shared reader (protobuf_fields). Usage Stats is loaded with the shared sibling_parser helper. Rows unchanged on the Android 15 image (9 rows; the other test images have none).",
         "6": "No change to this report's rows: its file changed for its deleted-records report (is_pending no longer makes a record Changed).",
         "7": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
-        "8": "SQLite recipe: the MediaStore and Google Photos queries are declared in the script (OPTIONAL for columns a version may lack); a Google Photos database without local_media or action_queue is a run-log note. Report rows unchanged on the test images."
+        "8": "SQLite recipe: the MediaStore and Google Photos queries are declared in the script (OPTIONAL for columns a version may lack); a Google Photos database without local_media or action_queue is a run-log note. Report rows unchanged on the test images.",
+        "9": "Google Photos databases read through declared queries and the recovery log through the shared LevelDB reader; Extended's evidence text names the recovery log by its File Browser path (data/media/0/...) rather than the archive name."
       },
-      "hash": "ea02a9ceeae256fa",
-      "version": 8
+      "hash": "a3cb36ee9515a6b3",
+      "version": 9
     },
     "android:media_trash_deleted_files": {
       "changelog": {

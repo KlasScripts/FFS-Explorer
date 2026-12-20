@@ -25,9 +25,7 @@ import parent_watch
 import hashlib
 import io
 import os
-import shutil
 import struct
-import tempfile
 
 CACHE_DIR = "cache/image_manager_disk_cache"
 
@@ -73,16 +71,6 @@ _MIN_DETAIL = 10.0     # std-dev of the 16×16 grey cells; flatter → not match
 _ASPECT_TOL = 0.08     # |a1-a2|/max(a1,a2)
 
 _PACK = struct.Struct(">ii").pack
-
-
-def _track_temp(paths, directory: str) -> None:
-    paths.setdefault("_glide_temp_dirs", []).append(directory)
-
-
-def cleanup_temps(paths) -> None:
-    """Remove temp dirs created while linking (external.db / app DB copies)."""
-    for directory in paths.pop("_glide_temp_dirs", []):
-        shutil.rmtree(directory, ignore_errors=True)
 
 
 def read_cache(paths, app_base_ui: str) -> dict:
@@ -346,52 +334,57 @@ def link(entries: dict, files: list, viewer: bool = True, scan: bool = True) -> 
     return found
 
 
-def _extract_external_db(paths) -> str | None:
-    """Copy external.db (+ WAL) into a tracked temp dir; return main db path."""
-    zip_names = paths.get("_zip_names") or []
-    read = paths.get("_read_zip_bytes")
-    names = [n for n in zip_names
-             if n.endswith("com.google.android.providers.media.module/databases/external.db")]
-    names.sort(key=lambda n: (0 if "/data/data/" in n else 1, len(n)))
-    if not names or read is None:
-        return None
-    tmp = tempfile.mkdtemp(prefix="ffs_glide_ms_")
-    _track_temp(paths, tmp)
-    main = os.path.join(tmp, "external.db")
-    for sfx in ("", "-wal"):
-        data = read(names[0] + sfx)
-        if data:
-            with open(main + sfx, "wb") as fh:
-                fh.write(data)
-    return main if os.path.isfile(main) else None
+# MediaStore's external.db (Android's media database), and Files by
+# Google's own databases. Copied out of the archive with their -wal/-shm
+# by the SQLite recipe (sql_archive_file), so their queries are declared
+# here, not run by hand.
+_EXTERNAL_DB = ["data/data/com.google.android.providers.media.module/databases/external.db",
+                "data/user/0/com.google.android.providers.media.module/databases/external.db"]
+_MEDIA_FILES = {"sql_archive_file": _EXTERNAL_DB, "sql_lookup": True, "sql_query": """
+    SELECT _id, _data, _size, date_modified FROM files
+    WHERE _size IS NOT NULL AND date_modified IS NOT NULL
+"""}
+_MEDIA_IDS = {"sql_archive_file": _EXTERNAL_DB, "sql_lookup": True, "sql_query": "SELECT _id FROM files"}
+# Rows MediaStore records as deleted (not in every version).
+_MEDIA_DELETED = {"sql_archive_file": _EXTERNAL_DB, "sql_lookup": True, "sql_optional": True,
+                  "sql_query": "SELECT old_id FROM deleted_media"}
+
+
+def _app_lookup(app_base_ui: str, rel: str, query: str, optional: bool = False) -> dict:
+    """A lookup of one of Files by Google's own databases (databases/<rel>)."""
+    decl = {"sql_archive_file": f"{app_base_ui}/databases/{rel}", "sql_lookup": True, "sql_query": query}
+    if optional:
+        decl["sql_optional"] = True
+    return decl
+
+
+_FILES_MASTER = """
+    SELECT id, uri, size, file_date_modified_ms, root_path, root_relative_file_path, media_store_id
+    FROM files_master_table
+"""
+_OPENED = "SELECT DISTINCT file_id FROM file_open_info_table"
+_SAFE_FOLDER = """
+    SELECT original_file_root_relative_path, original_file_storage_location, file_safe_folder_path,
+           file_last_modified_timestamp
+    FROM safe_folder_metadata_table
+"""
 
 
 def mediastore_files(paths) -> list:
     """Files from the media store database (external.db), as link() inputs:
     content://media/external/file/<_id>, _size, date_modified in ms."""
-    from artifact_runner import open_db_readonly
+    from sql_recipe import archive_db_path, sql_report_rows
 
-    main = _extract_external_db(paths)
-    if not main:
+    if not archive_db_path(paths, _MEDIA_FILES):
         return []
-    out = []
-    conn = open_db_readonly(main)
-    try:
-        for r in conn.execute("SELECT _id, _data, _size, date_modified FROM files "
-                              "WHERE _size IS NOT NULL AND date_modified IS NOT NULL"):
-            out.append({"uri": f"content://media/external/file/{r[0]}", "size": r[2],
-                        "modified_ms": r[3] * 1000, "path": r[1] or "", "media_store_id": r[0],
-                        "source": SOURCE_MEDIA_STORE})
-        ids = {r[0] for r in conn.execute("SELECT _id FROM files")}
-        deleted = []
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "deleted_media" in tables:
-            deleted = [r[0] for r in conn.execute("SELECT old_id FROM deleted_media")]
-    finally:
-        conn.close()
+    out = [{"uri": f"content://media/external/file/{r['_id']}", "size": r["_size"],
+            "modified_ms": r["date_modified"] * 1000, "path": r["_data"] or "",
+            "media_store_id": r["_id"], "source": SOURCE_MEDIA_STORE}
+           for r in sql_report_rows(paths, _MEDIA_FILES)]
+    ids = {r["_id"] for r in sql_report_rows(paths, _MEDIA_IDS)}
+    deleted = [r["old_id"] for r in sql_report_rows(paths, _MEDIA_DELETED)]
     paths["_glide_free_media_ids"] = free_media_ids(ids)
     paths["_glide_deleted_media_ids"] = deleted
-    paths["_glide_external_db"] = main
     return out
 
 
@@ -437,24 +430,6 @@ def search_media_ids(entries: dict, files: list, free_ids: list, linked: dict) -
     return found
 
 
-def _app_db(paths, app_base_ui: str, rel: str):
-    from artifact_runner import open_db_readonly
-    read, adapter = paths.get("_read_zip_bytes"), paths.get("_adapter")
-    if read is None or adapter is None:
-        return None
-    tmp = tempfile.mkdtemp(prefix="ffs_glide_db_")
-    _track_temp(paths, tmp)
-    main = None
-    for sfx in ("", "-wal"):
-        data = read(adapter.resolve(f"{app_base_ui}/databases/{rel}{sfx}"))
-        if data:
-            with open(os.path.join(tmp, "db" + sfx), "wb") as fh:
-                fh.write(data)
-            if not sfx:
-                main = os.path.join(tmp, "db")
-    return open_db_readonly(main) if main else None
-
-
 def carve_absent_id_viewers(entries: dict, linked: dict, paths) -> dict:
     """If media-store WAL/free pages still hold size+mtime for an id that is
     no longer live, rebuild the Glide viewer key. Lab: Safe-delete id 130
@@ -468,7 +443,8 @@ def carve_absent_id_viewers(entries: dict, linked: dict, paths) -> dict:
             want.add(f["media_store_id"])
     if not want:
         return {}
-    main = paths.get("_glide_external_db") or _extract_external_db(paths)
+    from sql_recipe import archive_db_path
+    main = archive_db_path(paths, _MEDIA_FILES)
     if not main:
         return {}
     try:
@@ -516,63 +492,43 @@ def link_all(paths, app_base_ui: str) -> tuple[dict, dict]:
     if shared is not None and key in shared:
         paths["_glide_links"] = shared[key]
         return shared[key]
+    from sql_recipe import sql_report_rows
     entries = read_cache(paths, app_base_ui)
     linked = {}
-    try:
-        if entries:
-            index = []
-            conn = _app_db(paths, app_base_ui, "files_master_database")
-            if conn is not None:
-                try:
-                    tables = {r[0] for r in conn.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table'")}
-                    opened = set()
-                    if "file_open_info_table" in tables:
-                        opened = {r[0] for r in conn.execute(
-                            "SELECT DISTINCT file_id FROM file_open_info_table")}
-                    for r in conn.execute(
-                            "SELECT id, uri, size, file_date_modified_ms, root_path, "
-                            "root_relative_file_path, media_store_id FROM files_master_table"):
-                        root = (r[4] or "").rstrip("/")
-                        index.append({
-                            "uri": r[1], "size": r[2], "modified_ms": r[3],
-                            "path": f"{root}/{r[5]}" if root else (r[5] or ""),
-                            "media_store_id": r[6], "index_id": r[0],
-                            "opened": r[0] in opened, "source": SOURCE_INDEX,
-                        })
-                finally:
-                    conn.close()
-            linked.update(link(entries, index))
-            rest = {k: v for k, v in entries.items() if k not in linked}
-            linked.update(link(rest, mediastore_files(paths)))
-            free_ids = paths.get("_glide_free_media_ids", [])
-            safe = []
-            conn = _app_db(paths, app_base_ui, "safe_folder_db")
-            if conn is not None:
-                try:
-                    for r in conn.execute(
-                            "SELECT original_file_root_relative_path, "
-                            "original_file_storage_location, file_safe_folder_path, "
-                            "file_last_modified_timestamp FROM safe_folder_metadata_table"):
-                        leaf = (r[2] or "").rsplit("/", 1)[-1]
-                        data = paths["_read_zip_bytes"](paths["_adapter"].resolve(
-                            f"{app_base_ui}/files/.FilesByGoogle/{leaf}"))
-                        if data is None or r[3] is None:
-                            continue
-                        mt = r[3] * 1000 if r[3] < 10**11 else r[3]
-                        root = "/storage/emulated/0/" if r[1] == 1 else ""
-                        safe.append({
-                            "size": len(data), "modified_ms": mt,
-                            "path": root + (r[0] or ""),
-                            "safe_folder_path": r[2], "source": SOURCE_SAFE,
-                        })
-                finally:
-                    conn.close()
-            linked.update(search_media_ids(entries, safe, free_ids, linked))
-            linked.update(scan_free_ids(entries, free_ids, linked))
-            linked.update(carve_absent_id_viewers(entries, linked, paths))
-    finally:
-        cleanup_temps(paths)
+    if entries:
+        index = []
+        opened = {r["file_id"] for r in sql_report_rows(
+            paths, _app_lookup(app_base_ui, "files_master_database", _OPENED, optional=True))}
+        for r in sql_report_rows(paths, _app_lookup(app_base_ui, "files_master_database", _FILES_MASTER)):
+            root = (r["root_path"] or "").rstrip("/")
+            index.append({
+                "uri": r["uri"], "size": r["size"], "modified_ms": r["file_date_modified_ms"],
+                "path": f"{root}/{r['root_relative_file_path']}" if root else (r["root_relative_file_path"] or ""),
+                "media_store_id": r["media_store_id"], "index_id": r["id"],
+                "opened": r["id"] in opened, "source": SOURCE_INDEX,
+            })
+        linked.update(link(entries, index))
+        rest = {k: v for k, v in entries.items() if k not in linked}
+        linked.update(link(rest, mediastore_files(paths)))
+        free_ids = paths.get("_glide_free_media_ids", [])
+        safe = []
+        for r in sql_report_rows(paths, _app_lookup(app_base_ui, "safe_folder_db", _SAFE_FOLDER)):
+            leaf = (r["file_safe_folder_path"] or "").rsplit("/", 1)[-1]
+            data = paths["_read_zip_bytes"](paths["_adapter"].resolve(
+                f"{app_base_ui}/files/.FilesByGoogle/{leaf}"))
+            stamp = r["file_last_modified_timestamp"]
+            if data is None or stamp is None:
+                continue
+            mt = stamp * 1000 if stamp < 10**11 else stamp
+            root = "/storage/emulated/0/" if r["original_file_storage_location"] == 1 else ""
+            safe.append({
+                "size": len(data), "modified_ms": mt,
+                "path": root + (r["original_file_root_relative_path"] or ""),
+                "safe_folder_path": r["file_safe_folder_path"], "source": SOURCE_SAFE,
+            })
+        linked.update(search_media_ids(entries, safe, free_ids, linked))
+        linked.update(scan_free_ids(entries, free_ids, linked))
+        linked.update(carve_absent_id_viewers(entries, linked, paths))
     paths["_glide_links"] = (entries, linked)
     if shared is not None:      # the run's other Files reports reuse it
         shared[key] = (entries, linked)

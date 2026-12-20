@@ -169,75 +169,33 @@ def _pick(names: list[str], suffix: str) -> str:
     return found[0] if found else ""
 
 
-def _copy_out(paths: dict, entry: str, subdir: str, sidecars=("",)) -> str:
-    read = paths.get("_read_zip_bytes")
-    base = paths.get("_parser_files_dir")
-    if not entry or read is None:
-        return ""
-    if not base:
-        import tempfile
-        base = tempfile.mkdtemp(prefix="ffs_media_trash_")
-    dest_dir = os.path.join(base, subdir)
-    os.makedirs(dest_dir, exist_ok=True)
-    first = ""
-    for sfx in sidecars:
-        data = read(entry + sfx)
-        if data is None:
-            continue
-        dest = os.path.join(dest_dir, entry.rsplit("/", 1)[-1] + sfx)
-        if not os.path.exists(dest):
-            with open(dest, "wb") as f:
-                f.write(data)
-        if sfx == "":
-            first = dest
-    return first
-
-
 # ── Recovery log ──────────────────────────────────────────────────────────────
 
 def _recovery_records(paths: dict) -> list[tuple[int, str, int, str]] | None:
     """(seq, device path, media store _id, log folder) for every live
     recovery-log record whose value names an _id. None when the archive has
     no recovery log."""
-    from artifact_runner import is_capture_alias, log_note
-    names = paths.get("_zip_names") or []
-    read = paths.get("_read_zip_bytes")
-    dirs: dict[str, list[str]] = {}
-    for n in names:
-        if _RECOVERY not in n or n.endswith("/") or is_capture_alias(n):
-            continue
-        folder = n.rsplit("/", 1)[0]
-        label = folder.rsplit("/", 1)[-1]
+    from artifact_runner import archive_files, is_capture_alias, log_note, open_leveldb
+    dirs: set = set()
+    for ui, name in archive_files(paths, re.escape(_RECOVERY) + r"[^/]+/[^/]+$"):
+        folder = ui.rsplit("/", 1)[0]
         # internal is the internal volume's log; ownership maps packages.
-        if label in ("leveldb-internal", "leveldb-ownership"):
+        if is_capture_alias(name) or folder.rsplit("/", 1)[-1] in ("leveldb-internal", "leveldb-ownership"):
             continue
-        dirs.setdefault(folder, []).append(n)
-    if not dirs or read is None:
+        dirs.add(folder)
+    if not dirs:
         return None
     chosen: dict[str, str] = {}
     for folder in sorted(dirs, key=lambda f: (0 if "data/media/0/" in f else 1, len(f))):
         chosen.setdefault(folder.rsplit("/", 1)[-1], folder)
-    base = paths.get("_parser_files_dir")
-    if not base:
-        import tempfile
-        base = tempfile.mkdtemp(prefix="ffs_media_trash_")
-    import ccl_leveldb
     out: list[tuple[int, str, int, str]] = []
     for label, folder in chosen.items():
-        dest = os.path.join(base, "recovery", label)
-        os.makedirs(dest, exist_ok=True)
-        for n in dirs[folder]:
-            target = os.path.join(dest, n.rsplit("/", 1)[-1])
-            if os.path.exists(target):
-                continue
-            data = read(n)
-            if data is not None:
-                with open(target, "wb") as f:
-                    f.write(data)
         try:
-            db = ccl_leveldb.RawLevelDb(dest)
+            db = open_leveldb(paths, "/" + folder, f"recovery/{label}")
         except Exception as exc:
             log_note(f"{folder}: recovery log not opened ({exc}); Extended is not known for its files")
+            continue
+        if db is None:
             continue
         try:
             for rec in db.iterate_records_raw():
@@ -356,28 +314,27 @@ def _mark_extended(row: dict, expiry: int, idle: tuple[int, str]) -> None:
 
 # ── Google Photos ─────────────────────────────────────────────────────────────
 
-def _photos_dbs(names: list[str]) -> list[str]:
-    """Each Photos database once (gphotos-1.db and one per account), the
-    data/data copy where the archive has several."""
-    from artifact_runner import is_capture_alias
+def _photos_dbs(paths: dict) -> list[str]:
+    """Each Photos database's archive path once (gphotos-1.db and one per
+    account), the data/data copy where the archive has several."""
+    from artifact_runner import archive_files, is_capture_alias
     by_name: dict[str, list[str]] = {}
-    for n in names:
-        m = _PHOTOS_DB_RE.search(n)
-        if m and not is_capture_alias(n):
-            by_name.setdefault(m.group(1), []).append(n)
+    for ui, name in archive_files(paths, _PHOTOS_DB_RE.pattern):
+        if not is_capture_alias(name):
+            by_name.setdefault(_PHOTOS_DB_RE.search(ui).group(1), []).append(ui)
     return [min(found, key=_prefer_data_data) for _, found in sorted(by_name.items())]
 
 
-# Google Photos' own databases (each copied out as "photos"): local_media
+# Google Photos' own databases (each by its archive path, sql_archive_file): local_media
 # (a version without media_store_id / dedup_key is not used; the other
 # columns may be missing) and the trash actions it queued.
-_LOCAL_MEDIA = {"sql_file": "photos", "sql_lookup": True, "sql_optional": True, "sql_query": """
+_LOCAL_MEDIA = {"sql_lookup": True, "sql_optional": True, "sql_query": """
     SELECT lm.media_store_id, lm.dedup_key, OPTIONAL(lm.trash_timestamp) AS trash_timestamp,
            OPTIONAL(lm.purge_timestamp) AS purge_timestamp, OPTIONAL(lm.filepath) AS filepath,
            OPTIONAL(lm.filename) AS filename
     FROM local_media lm WHERE lm.media_store_id IS NOT NULL
 """}
-_TRASH_ACTIONS = {"sql_file": "photos", "sql_lookup": True, "sql_optional": True, "sql_query": """
+_TRASH_ACTIONS = {"sql_lookup": True, "sql_optional": True, "sql_query": """
     SELECT rowid, entity_type, entity_blob, creation_timestamp FROM action_queue
     WHERE entity_type LIKE '%trash%'
 """}
@@ -392,15 +349,11 @@ def _photos(paths: dict) -> tuple[dict, dict, list]:
     actions: dict[str, list[dict]] = {}
     trashed: dict[int, dict] = {}
     seen_actions: set = set()
-    for entry in _photos_dbs(paths.get("_zip_names") or []):
+    for entry in _photos_dbs(paths):
         db_name = entry.rsplit("/", 1)[-1]
-        db_path = _copy_out(paths, entry, "photos", ("", "-wal", "-shm"))
-        if not db_path:
-            continue
-        db_paths = {"photos": db_path}
         try:
-            local_media = sql_report_rows(db_paths, _LOCAL_MEDIA)
-            queued = sql_report_rows(db_paths, _TRASH_ACTIONS)
+            local_media = sql_report_rows(paths, dict(_LOCAL_MEDIA, sql_archive_file=entry))
+            queued = sql_report_rows(paths, dict(_TRASH_ACTIONS, sql_archive_file=entry))
         except Exception as exc:
             log_note(f"{entry}: not opened ({exc}); its Photos rows are not used")
             continue

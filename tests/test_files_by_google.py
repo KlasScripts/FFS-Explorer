@@ -245,6 +245,7 @@ def _glide_archive(tmp_path, *, with_viewer=True, with_orphan=True):
         "_zip_names": list(archive),
         "_read_zip_bytes": archive.get,
         "_adapter": _IdAdapter(),
+        "_parser_files_dir": str(tmp_path / "parser_files"),     # where the runner copies databases
         "_app_base_ui_path": APP_BASE,
         "_ui_paths": {},
     }
@@ -335,6 +336,7 @@ def test_source_id_absent_label(tmp_path):
         "_zip_names": list(archive),
         "_read_zip_bytes": archive.get,
         "_adapter": _IdAdapter(),
+        "_parser_files_dir": str(tmp_path / "parser_files"),     # where the runner copies databases
         "_app_base_ui_path": APP_BASE,
         "_ui_paths": {},
     }
@@ -407,6 +409,7 @@ def test_likely_viewer_content_match_absent_id(tmp_path):
         "_zip_names": list(archive),
         "_read_zip_bytes": archive.get,
         "_adapter": _IdAdapter(),
+        "_parser_files_dir": str(tmp_path / "parser_files"),     # where the runner copies databases
         "_app_base_ui_path": APP_BASE,
         "_ui_paths": {},
     }
@@ -468,6 +471,7 @@ def test_likely_viewer_empty_without_proven_viewer(tmp_path):
         "_zip_names": list(archive),
         "_read_zip_bytes": archive.get,
         "_adapter": _IdAdapter(),
+        "_parser_files_dir": str(tmp_path / "parser_files"),     # where the runner copies databases
         "_app_base_ui_path": APP_BASE,
         "_ui_paths": {},
     }
@@ -549,6 +553,7 @@ def _likely_case(tmp_path, *, absent=(), present_scan_seed=None, leftovers=()):
         "_zip_names": list(archive),
         "_read_zip_bytes": archive.get,
         "_adapter": _IdAdapter(),
+        "_parser_files_dir": str(tmp_path / "parser_files"),     # where the runner copies databases
         "_app_base_ui_path": APP_BASE,
         "_ui_paths": {},
     }

@@ -85,6 +85,15 @@ def _photos_db(local_media: bool, action_time: int | None, name: str = "gphotos-
         return f.read()
 
 
+class _SameAdapter:
+    """Archive names are the File Browser paths (the runner always sets an adapter)."""
+    def resolve(self, ui_path: str) -> str:
+        return ui_path.lstrip("/")
+
+    def ui_path_from_physical(self, name: str) -> str:
+        return name
+
+
 def _run(tmp_path, archive: dict):
     tmp_path.mkdir(parents=True, exist_ok=True)
     mod = _parser()
@@ -93,6 +102,7 @@ def _run(tmp_path, archive: dict):
         "_zip_names": list(archive),
         "_read_zip_bytes": archive.get,
         "_parser_files_dir": str(tmp_path / "parser"),
+        "_adapter": _SameAdapter(),
     })
 
 

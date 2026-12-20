@@ -9,8 +9,8 @@ record_source. The declarations (app/report_api.py):
                 caseresults.db, for a report on what the case recorded)
     sql_archive_file  instead of sql_file: a database's path in the archive
                 (artifact_runner.copy_archive_db copies it out with its
-                -wal/-shm); a file the archive lacks is a run-log line and
-                no rows
+                -wal/-shm), or a list of paths, the first one there; a file
+                the archive lacks is a run-log line and no rows
     sql_query   the SELECT (its column names are the report's columns), or a
                 list of them tried in order, newest schema first: the first
                 that runs is used and the run log says which
@@ -103,11 +103,12 @@ def _db_path(paths, decl):
     archive_file = _decl(decl, 'sql_archive_file')
     if archive_file:
         from artifact_runner import copy_archive_db
+        candidates = [archive_file] if isinstance(archive_file, str) else list(archive_file)
         session = _SESSION.get()
-        key = ('archive', archive_file)
+        key = ('archive', tuple(candidates))
         if session is not None and key in session:
             return session[key]
-        path = copy_archive_db(paths, archive_file)
+        path = next((p for p in (copy_archive_db(paths, c) for c in candidates) if p), None)
         if session is not None:
             session[key] = path
         return path
@@ -116,6 +117,13 @@ def _db_path(paths, decl):
         import os
         return os.path.join(paths['_case_context'].case_dir, 'caseresults.db')
     return paths[key]
+
+
+def archive_db_path(paths, decl) -> str | None:
+    """The copied-out file of a declaration's sql_archive_file (for a reader
+    that needs the file itself, e.g. carving), or None when the archive has
+    none."""
+    return _db_path(paths, decl)
 
 
 def _connection(paths, decl):
@@ -376,6 +384,8 @@ def sql_report_rows(paths, decl, missing=()) -> list:
     missing = [] if missing == () else missing
     from artifact_runner import log_note
     key = _decl(decl, 'sql_file') or _decl(decl, 'sql_archive_file')
+    if isinstance(key, (list, tuple)):
+        key = key[0]
     queries = _decl(decl, 'sql_query')
     queries = [queries] if isinstance(queries, str) else list(queries)
     labels = _decl(decl, 'sql_labels', {})

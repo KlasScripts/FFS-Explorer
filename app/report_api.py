@@ -65,7 +65,7 @@ DECLARATIONS = {
     'sql_paths': "{column: (source column, how)} the archive file a stored path names (archive_path_of).",
     'sql_blob_files': "{column: (BLOB column, file name with {column}s)} the BLOB saved in the report's folder; its path.",
     'sql_media_links': "{column: (BLOB column, table, database column, rowid column)} the embedded-media sweep's file for it.",
-    'sql_archive_file': "Instead of sql_file: a database's path in the archive (copied out with its -wal/-shm).",
+    'sql_archive_file': "Instead of sql_file: a database's path in the archive, or a list tried in order (copied out with its -wal/-shm).",
     'sql_optional': "True: an error of the query is a run-log line and no rows (the report can do without it).",
     # the XML recipe (xml_recipe.xml_report_rows: no run() needed)
     'xml_file': "The files key of the XML file (text or ABX).",

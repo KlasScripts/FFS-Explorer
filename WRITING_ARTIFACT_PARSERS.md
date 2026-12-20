@@ -105,6 +105,14 @@ a database read by its archive path is `sql_archive_file`, and the case's
 own `caseresults.db` is `sql_file: "_case_db"` ([Device Info](artifacts/ios/device_info.py)).
 No report opens a database or runs SQL itself
 (`tests/test_reports_declare_sql.py`).
+
+**Files no row names.** An app folder whose files the report's rows point
+to (WhatsApp's `Message/Media`) can declare `unreferenced_files`: one
+report per entry, made by the runner and listed under the main report,
+of the files in that folder no row names in its `path_columns` (a file
+still there whose record is gone). `path_fields` reads a value out of the
+folder path, e.g. the chat ([iOS WhatsApp](artifacts/ios/whatsapp.py);
+`tests/test_unreferenced_files.py`).
 A column named with a leading `_`
 is a working value (a label's source) and is left out of the rows. Where a
 deleted-records table shows the same database column as the query, it uses

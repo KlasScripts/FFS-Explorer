@@ -1311,6 +1311,23 @@ def _load_artifacts(platform: str) -> tuple[list[tuple[str, object]], list[tuple
             modules.insert(at, (made.__name__, made))
             taken.add(made.__name__)
             at += 1
+    # A main report's unreferenced_files (B-14, 2026-12-20): one report per
+    # entry of the files under a folder that no row of the main report names.
+    for script_name, mod in list(modules):
+        if not getattr(mod, 'unreferenced_files', None):
+            continue
+        at = modules.index((script_name, mod)) + 1
+        while at < len(modules) and getattr(modules[at][1], 'deleted_of', None) == script_name:
+            at += 1
+        taken = {sn for sn, _m in modules}
+        for entry in mod.unreferenced_files:
+            made, problem = _unreferenced_files_module(platform, script_name, mod, entry, taken)
+            if problem:
+                errors.append((f"{script_name}.py", problem))
+                continue
+            modules.insert(at, (made.__name__, made))
+            taken.add(made.__name__)
+            at += 1
     by_name = dict(modules)
     for script_name, mod in list(modules):
         if getattr(mod, 'deleted_of', None):
@@ -1408,6 +1425,89 @@ def _deleted_table_module(platform: str, main_script: str, main, entry: dict, ta
     return m, None
 
 
+_UNREFERENCED_KEYS = ('name', 'description', 'core_fields', 'hidden_fields', 'category',
+                      'app_group_label')
+
+
+def _unreferenced_files_module(platform: str, main_script: str, main, entry: dict, taken: set):
+    """(module, None) for one entry of a main report's unreferenced_files,
+    or (None, what is wrong). The entry names a folder of the app ('folder',
+    relative to the app's own folder) and the main report's columns that
+    name its files ('path_columns'); the report lists every file in that
+    folder no row names (unreferenced_files_report). It sits under the main
+    report (deleted_of) and runs on the files the main report extracted."""
+    import types
+    script = entry.get('script')
+    if not script or not isinstance(script, str):
+        return None, "an unreferenced_files entry has no 'script' name"
+    if script in taken:
+        return None, f"unreferenced_files names '{script}', which is already a report"
+    missing = [k for k in ('name', 'description', 'folder', 'path_columns') if k not in entry]
+    if missing:
+        return None, f"unreferenced_files entry '{script}' has no {', '.join(missing)}"
+    m = types.ModuleType(script)
+    m.__file__ = getattr(main, '__file__', None)
+    for key in _UNREFERENCED_KEYS:
+        if key in entry:
+            setattr(m, key, entry[key])
+    m.files = dict(getattr(main, 'files', None) or {})
+    m.optional_files = dict(getattr(main, 'optional_files', None) or {})
+    m.deleted_of = main_script
+    m.unreferenced_of = main_script
+    m.link_fields = ['file_path']
+    m.media_fields = ['file_path']
+    if not hasattr(m, 'core_fields'):
+        m.core_fields = ['file_path'] + list(entry.get('path_fields') or {}) + ['file_name']
+    m.run = lambda paths, _main=main, _entry=entry: unreferenced_files_report(_main, _entry, paths)
+    try:
+        import parser_versions
+        parser_versions.check_version(platform, script, m.__file__ or '',
+                                      data=repr(sorted(entry.items(), key=lambda kv: kv[0])).encode())
+    except Exception:
+        pass
+    return m, None
+
+
+def unreferenced_files_report(main, entry: dict, paths: dict) -> list[dict]:
+    """The files under entry['folder'] (of the app's own folder) that no row
+    of the main report names in entry['path_columns']: a file still in the
+    app's folder with no record saying what it was (its row deleted, or
+    never written). One row per file: its archive path (a link, so the File
+    Browser shows its times and the file), its name, the folder below
+    entry['folder'], and each entry['path_fields'] value, a regex group read
+    from that folder (e.g. the chat a WhatsApp media folder is named after)."""
+    import re
+    base = paths.get('_app_base_ui_path')
+    adapter = paths.get('_adapter')
+    if not base or adapter is None:
+        return []
+    named = set()
+    for row in main.run(dict(paths)) or ():
+        for col in entry['path_columns']:
+            if row.get(col):
+                named.add(row[col])
+    folder = f"{base}/{entry['folder'].strip('/')}"
+    prefixes = [p.rstrip('/') + '/' for p in adapter.user_candidates(folder)]
+    fields = {col: re.compile(rx) for col, rx in (entry.get('path_fields') or {}).items()}
+    out, seen = [], set()
+    for name in sorted(paths.get('_zip_names') or ()):
+        if name.endswith('/') or is_capture_alias(name) or not any(name.startswith(p) for p in prefixes):
+            continue
+        ui = adapter.ui_path_from_physical(name) or name
+        if ui in named or ui in seen:
+            continue
+        seen.add(ui)
+        rel = ui[len(folder) + 1:] if ui.startswith(folder + '/') else ui.rsplit('/', 1)[-1]
+        row = {'file_path': ui}
+        for col, rx in fields.items():
+            m = rx.search(rel)
+            row[col] = m.group(1) if m else ''
+        row['file_name'] = rel.rsplit('/', 1)[-1]
+        row['folder'] = rel.rsplit('/', 1)[0] if '/' in rel else ''
+        out.append(row)
+    return out
+
+
 def _take_from_main_report(mod, main) -> str | None:
     """A deleted-records report names its main report (`deleted_of`,
     ASSUMPTIONS.md A-95) and takes from it the app location (app_path /
@@ -1444,7 +1544,7 @@ def _take_from_main_report(mod, main) -> str | None:
     # the main report's extracted files are used, not a copy of their own
     mod.files_folder = getattr(main, 'name', None)
     core = list(getattr(mod, 'core_fields', None) or [])
-    if core and 'damaged' not in core:
+    if core and 'damaged' not in core and not getattr(mod, 'unreferenced_of', None):
         at = core.index('how_found') if 'how_found' in core else len(core)
         core.insert(at, 'damaged')
         mod.core_fields = core

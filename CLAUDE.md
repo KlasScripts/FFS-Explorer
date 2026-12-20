@@ -166,6 +166,9 @@ with `_`):
   runs them whenever the main report runs, on its extracted files
   (`files_folder`); the run dialog doesn't offer them separately. In the
   Artifact Viewer tree each sits under its main report (`deleted_tree_item`).
+  `unreferenced_files` (B-14) is made and listed the same way
+  (`_unreferenced_files_module`, `deleted_of`): the files under a folder of
+  the app that no row of the main report names (`unreferenced_files_report`).
   Optional `stable_id` (columns that never change, e.g. a message's text id)
   stops a row id SQLite gave to a new row making a deleted record look
   Changed; needed when the table's id is not AUTOINCREMENT or Core Data.

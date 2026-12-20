@@ -382,6 +382,27 @@ def run(paths):
     return out
 
 
+# Media still in WhatsApp's folder that no message names (B-14, 2026-12-20):
+# made by artifact_runner from this declaration, listed under this report.
+unreferenced_files = [{
+    'script': 'whatsapp_unreferenced_media',
+    'name': 'WhatsApp — Media With No Message (iOS)',
+    'description': (
+        "Files in WhatsApp's Message/Media folder (the shared app group) that no message in "
+        "WhatsApp Messages names, as its attachment or thumbnail: media still on the phone with "
+        "no ZWAMEDIAITEM row pointing at it. Chat is the folder WhatsApp filed the file under "
+        "(the chat's JID: @s.whatsapp.net a person, @g.us a group). Why the message is gone is "
+        "not established here: deleted for me, disappearing messages, or a row never written "
+        "all leave a file like this. Its times and contents are in the File Browser (the path "
+        "is a link). Checked 2026-12-20: 3 such files on the CTF23 iOS 16.5 image (none of them "
+        "in ChatStorage, live or recovered), none on the Josh Hickman iOS 17 image."),
+    'folder': 'Message/Media',
+    'path_columns': ['attachment_path', 'thumbnail_link'],
+    'path_fields': {'chat': r'^([^/]+)/'},
+    'core_fields': ['file_path', 'chat', 'file_name'],
+}]
+
+
 # Deleted and changed records, one report per table (ASSUMPTIONS.md A-95:
 # declared here, 2026-11-27). Each entry is its own report, named by
 # "script", made by artifact_runner._deleted_table_module and run

@@ -1069,10 +1069,11 @@
         "15": "Direction of a type 6 row (group event, per Belkasoft) is now System, not Sent or Received (IOS17 image: 6 rows, all ZISFROMME 0). A new is_from_me column shows the stored ZISFROMME. Chat Groups no longer counts them as incoming. Type 59 and type 10 keep the stored direction; the notes say it has not been checked whether that shows who acted.",
         "19": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
         "20": "SQLite recipe: the queries are declared in the script (lookups marked sql_lookup); run() keeps the row assembly. Report rows unchanged on the test images. The unused ZMESSAGEDATE time setting is gone.",
+        "21": "Declares WhatsApp \u2014 Media With No Message (iOS): the files in Message/Media no message names (B-14). This report's rows unchanged.",
         "3": "Use shared missing_ref_label() instead of inline f-string for the no-chat-record fallback (no output change)."
       },
-      "hash": "133c9f37811b6b52",
-      "version": 20
+      "hash": "53b1758da8203496",
+      "version": 21
     },
     "ios:whatsapp_deleted": {
       "changelog": {
@@ -1097,6 +1098,13 @@
       },
       "hash": "337f49c469f6fabd",
       "version": 4
+    },
+    "ios:whatsapp_unreferenced_media": {
+      "changelog": {
+        "1": "New report (B-14): media in WhatsApp's Message/Media folder that no message names, with the chat it is filed under; 3 files on the CTF23 iOS 16.5 image, none on iOS 17."
+      },
+      "hash": "17777d5924c83244",
+      "version": 1
     },
     "ios:wifi_known_networks": {
       "changelog": {

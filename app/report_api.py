@@ -70,6 +70,7 @@ DECLARATIONS = {
     # messaging
     'chat_groups': "How rows group into chats (see CHAT_GROUPS_KEYS).",
     # deleted and changed records
+    'unreferenced_files': "Reports of the files under a folder that no row of this report names (see artifact_runner._unreferenced_files_module).",
     'deleted_tables': "Deleted-records reports made from this one, one per table (see DELETED_TABLE_KEYS).",
     'report_type': "'recovered_records' for a deleted-records report with no run().",
     'recovered_records': "The table spec of a deleted-records report (see RECOVERED_RECORDS_KEYS).",
@@ -82,6 +83,7 @@ DECLARATIONS = {
 
 # Set by the app on the reports it makes; a report script does not set them.
 APP_SET = {
+    'unreferenced_of': "Set by artifact_runner on an unreferenced_files report: its main report.",
     'deleted_of': "The main report a deleted-records report belongs to.",
     'deleted_table_of': "The main report whose deleted_tables entry made this report.",
     'deleted_reports': "The deleted-records reports made from this main report.",

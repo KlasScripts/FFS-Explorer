@@ -1823,16 +1823,19 @@ class ArtifactRunnerDialog(QDialog):
         def _leaf(owner, script_name, mod):
             last = run_history.get(script_name)
             label = getattr(mod, 'name', None) or script_name
-            n_deleted = len(getattr(mod, 'deleted_reports', None) or ())
-            if n_deleted:
-                label += (f"  (+ {n_deleted} deleted-records "
-                          f"report{'s' if n_deleted > 1 else ''})")
+            companions = list(getattr(mod, 'deleted_reports', None) or ())
+            n_unref = sum(1 for d in companions if getattr(d, 'unreferenced_of', None))
+            n_deleted = len(companions) - n_unref
+            extra = [f"{n} {kind} report{'s' if n > 1 else ''}"
+                     for n, kind in ((n_deleted, 'deleted-records'), (n_unref, 'unreferenced-files')) if n]
+            if extra:
+                label += f"  (+ {' and '.join(extra)})"
             it = QTreeWidgetItem(owner, [label, ""])
             it.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
                         | Qt.ItemFlag.ItemIsSelectable)
             deleted = list(getattr(mod, 'deleted_reports', None) or ())
             if deleted:
-                it.setToolTip(0, "Runs with its deleted-records reports, one per table: "
+                it.setToolTip(0, "Runs with its deleted-records reports (one per table) and files no row names: "
                               + "; ".join(getattr(d, 'name', d.__name__) for d in deleted))
             # Default to unchecked for parsers already run to completion in
             # this case — they don't need re-running. Never-run and
@@ -4369,14 +4372,18 @@ class ArtifactViewerMixin:
                     last = None
                 if last and last['complete']:
                     when = html.escape(_local_date(last.get('completed_at') or last.get('run_at') or ''))
-                    state = f'ran {when}: no deleted or changed records found'
+                    state = (f'ran {when}: no files found that no row names'
+                             if getattr(deleted, 'unreferenced_of', None)
+                             else f'ran {when}: no deleted or changed records found')
                 elif last:
                     state = 'its last run did not finish (Tools ▸ Run Artifact Parsers)'
                 else:
                     state = 'not run yet (Tools ▸ Run Artifact Parsers)'
                 parts.append(f'"{name}": {state}')
-        self._art_deleted_link.setText(
-            'Live rows only. Deleted and changed records: ' + '; '.join(parts) + '.')
+        heading = ('Deleted and changed records, and files no row names: '
+                   if any(getattr(d, 'unreferenced_of', None) for d in reports)
+                   else 'Deleted and changed records: ')
+        self._art_deleted_link.setText('Live rows only. ' + heading + '; '.join(parts) + '.')
         self._art_deleted_link.setVisible(True)
 
     def _art_open_deleted_report(self, script_name: str) -> None:

@@ -122,7 +122,9 @@ def test_callee_read_from_bytecode():
     json.dumps([1], default=None, sort_keys=bool(grab(1)))
     assert seen[0] == 'grab'                      # the call running when grab looked
     f = sys._getframe()
-    assert 'freeze_log._line_calls' in (freeze_log._line_calls(f) or '')
+    # outside the assert: pytest's own calls are on an assert's line too
+    line_calls = freeze_log._line_calls(f)
+    assert 'freeze_log._line_calls' in (line_calls or '')
 
 
 def test_every_missed_freeze_counted(fl):
@@ -162,10 +164,13 @@ def test_lock_holder_named(fl):
         time.sleep(0.4)
         json.dumps(big)
 
+    ident = []
+
     def attempt():
         fl.recent.clear()
-        h = threading.Thread(target=lock_holder, name='lock-holder')
+        h = threading.Thread(target=lock_holder)
         h.start()
+        ident.append(f'Thread {h.ident}')         # the log gives numbers, not names
         try:
             _run_as_gui(fl, lambda: _beat_for(fl, 2.5))
         finally:
@@ -179,7 +184,7 @@ def test_lock_holder_named(fl):
         # a 0.5 s floor failed 1 run in 3 (2026-11-21).
         return (rec is not None and rec['seconds'] > 0.6
                 and rec['starved'] > 0.5 * rec['seconds'] and rec['held']
-                and max(rec['held'], key=lambda h: h[3])[0] == 'lock-holder')
+                and max(rec['held'], key=lambda h: h[3])[0] == ident[-1])
     rec = attempt()
     if not named(rec):
         rec = attempt()                           # once more if the machine was busy
@@ -280,7 +285,11 @@ def test_sampled_locals_freed_on_the_gui_thread(fl, monkeypatch):
     real_cpu = fl._thread_cpu
 
     def cpu_after_return(threads):   # runs mid-sample, after the frames are taken
-        if not sampled.is_set() and in_sample(sys._getframe(1).f_locals.get('frames') or {}):
+        seen = sys._getframe(1).f_locals
+        frames = seen.get('frames') or {}
+        if type(seen) is dict:
+            seen.clear()         # Python 3.12: a copy the watcher's frame would keep
+        if not sampled.is_set() and in_sample(frames):
             sampled.set()
             returned.wait(5)
         return real_cpu(threads)

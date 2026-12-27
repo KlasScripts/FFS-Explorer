@@ -213,7 +213,7 @@ def _callee(frame) -> str | None:
     'dlg.exec'), or None if it isn't in a call or that can't be told.
 
     Read from the bytecode, not the source (a frozen build has none): the
-    instruction at f_lasti is the CALL, and the loads that name the called
+    instruction at f_lasti is the CALL (or its cache), and the loads that name the called
     thing start where the CALL's own source span starts (Python 3.11+
     instruction positions)."""
     try:
@@ -233,13 +233,15 @@ def _callee_at(code, lasti: int) -> str | None:
         import dis
         ins = list(dis.get_instructions(code))
         name = None
-        call = next((i for i in ins if i.offset == lasti), None)
+        # The last instruction at or before lasti: Python 3.12 leaves f_lasti
+        # on the call's inline cache, a few bytes past the CALL itself.
+        call = next((i for i in reversed(ins) if i.offset <= lasti), None)
         if (call is not None and call.opname.startswith('CALL')
                 and not call.opname.startswith('CALL_INTRINSIC') and call.positions):
             start = (call.positions.lineno, call.positions.col_offset)
             parts = []
             for i in ins:
-                if i.offset >= lasti:
+                if i.offset >= call.offset:
                     break
                 if not i.positions or (i.positions.lineno, i.positions.col_offset) != start:
                     continue

@@ -132,7 +132,7 @@ def _sweep(case, monkeypatch, closed=None):
     def run(jobs, cancel_check):
         try:
             for _kind, path in jobs:
-                yield path, [_hit(path)], []
+                yield path, [_hit(path)], [], []
         finally:
             if closed is not None:
                 closed.append(True)

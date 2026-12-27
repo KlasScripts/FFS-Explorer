@@ -1,6 +1,7 @@
 """Embedded-media scan of one file from the File Browser's menu (SingleFileEmbeddedMediaWorker, SingleFileEmbeddedMediaDialog). Moved from ffs-explorer.py."""
 import header_scan
 import os
+import sqlite3
 from contextlib import closing
 from db_utils import ResultsNotSaved, _open_cache_db, _open_results_db, must_save, processing_registry_entry, replace_embedded_media_hits, save_cache_record_sources, save_processing_registry_entries
 from keyword_search import format_byte_size
@@ -86,36 +87,39 @@ class SingleFileEmbeddedMediaWorker(QThread):
 
         self.started_scan.emit(len(raw))
 
-        wal_bytes = journal_bytes = None
-        if kind == 'sqlite':
-            try:
-                wal_bytes = z.open(self._adapter.resolve(self._ui_path + '-wal')).read()
-            except Exception:
-                wal_bytes = None
-            try:
-                journal_bytes = z.open(self._adapter.resolve(self._ui_path + '-journal')).read()
-            except Exception:
-                journal_bytes = None
+        problems: list[str] = []
 
-        partner = None
-        if kind == 'cache' and self._ui_path.endswith('_s'):
-            # a sparse cache file's Content-Type is in its '_0' record
+        def beside(ui_path):
+            """The bytes of a file kept beside this one, None if there is none."""
             try:
-                partner = z.open(self._adapter.resolve(self._ui_path[:-2] + '_0')).read()
-            except Exception:
-                partner = None
+                return z.open(self._adapter.resolve(ui_path)).read()
+            except KeyError:
+                return None
+            except Exception as exc:
+                problems.append(f"{ui_path.rsplit('/', 1)[-1]} could not be read ({exc})")
+                return None
+
+        wal_bytes = journal_bytes = partner = None
+        if kind == 'sqlite':
+            wal_bytes = beside(self._ui_path + '-wal')
+            journal_bytes = beside(self._ui_path + '-journal')
+        elif kind == 'cache' and self._ui_path.endswith('_s'):
+            # a sparse cache file's Content-Type is in its '_0' record
+            partner = beside(self._ui_path[:-2] + '_0')
         elif kind == 'cache' and ems.cache_record_format(self._ui_path) == 'webkit':
             # a WebKit record's body, when not inline
-            try:
-                partner = z.open(self._adapter.resolve(self._ui_path + '-blob')).read()
-            except Exception:
-                partner = None
+            partner = beside(self._ui_path + '-blob')
 
         scan_dir = os.path.join(self._case_dir, 'embedded_media')
         os.makedirs(scan_dir, exist_ok=True)
-        rows = ems.scan_container(kind, self._ui_path, raw, scan_dir,
-                                  'manual_single_file', wal_bytes=wal_bytes,
-                                  partner_bytes=partner, journal_bytes=journal_bytes)
+        try:
+            rows = ems.scan_container(kind, self._ui_path, raw, scan_dir,
+                                      'manual_single_file', wal_bytes=wal_bytes,
+                                      partner_bytes=partner, journal_bytes=journal_bytes,
+                                      problems=problems)
+        except (OSError, MemoryError, sqlite3.Error) as exc:
+            self.finished_scan.emit({'error': f'scanning stopped ({exc or type(exc).__name__})'})
+            return
 
         counts = {'live_pictures': 0, 'live_videos': 0,
                  'recovered_pictures': 0, 'recovered_videos': 0}
@@ -139,14 +143,21 @@ class SingleFileEmbeddedMediaWorker(QThread):
                       closing(_open_cache_db(self._case_dir)) as db):
                     save_processing_registry_entries(
                         db, 'embedded_media_scan',
-                        [(self._ui_path, current_version, len(rows))])
+                        [(self._ui_path, current_version, len(rows), problems)])
             except ResultsNotSaved as exc:
                 self.finished_scan.emit({'error': str(exc)})
                 return
 
         self.finished_scan.emit({
-            'container_type': kind, 'total_hits': len(rows), **counts,
+            'container_type': kind, 'total_hits': len(rows), 'problems': problems, **counts,
         })
+
+
+def _not_fully(problems) -> str:
+    """The paragraph saying what of a file was not scanned, '' if all was."""
+    if not problems:
+        return ''
+    return "NOT FULLY SCANNED:\n" + '\n'.join(f'• {p}' for p in problems) + '\n\n'
 
 
 class SingleFileEmbeddedMediaDialog(QDialog):
@@ -230,6 +241,7 @@ class SingleFileEmbeddedMediaDialog(QDialog):
             f"{entry.get('processed_at', 'an earlier date')} "
             f"({found_msg}), using the current recovery logic — "
             f"nothing has changed since, so it was not scanned again.\n\n"
+            f"{_not_fully(entry.get('problems'))}"
             f"Choose \"Scan Anyway\" to run it again regardless.")
         self._scan_anyway_btn.setVisible(True)
         self._close_btn.setEnabled(True)
@@ -262,5 +274,7 @@ class SingleFileEmbeddedMediaDialog(QDialog):
                 msg += f"\n{recovered:,} recovered from deleted content."
             msg += ("\n\nThis file now appears as a folder in the File "
                    "Browser, with the found media as its contents.")
+        if summary.get('problems'):
+            msg += "\n\n" + _not_fully(summary['problems']).rstrip()
         self._label.setText(msg)
         self._close_btn.setEnabled(True)

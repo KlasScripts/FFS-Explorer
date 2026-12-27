@@ -15,7 +15,7 @@ from dialog_helpers import ERROR_COLOR
 from file_types import _get_file_type
 from header_scan_helpers import HEADER_SCAN_STOPPED_KEY, _HEADER_SCAN_TIER_LABELS, _classify_header_scan_results, _confirm_tier3, _header_scan_staleness, _save_header_scan_count, _save_ignore_list_used, _show_scan_folders_dialog
 from keyword_search import format_byte_size
-from media_list_dialogs import EmbeddedMediaSkipListDialog
+from media_list_dialogs import EmbeddedMediaSkipListDialog, NotFullyScannedDialog
 from path_change_check import _do_path_change_check
 from process_stage_workers import DuplicateDetectionWorker, EmbeddedMediaScanWorker, HeaderScanWorker, IntegrityCheckWorker, MediaMetadataScanWorker, NestedArchiveWorker, _extract_sidecar_hashes, _integrity_sidecar_path, _run_stage
 from process_stages import _collect_nested_archive_candidates, _copy_metadata
@@ -289,6 +289,13 @@ class ProcessDialog(QDialog):
         self._embedded_skip_list_btn = QPushButton("View/Edit List…")
         self._embedded_skip_list_btn.clicked.connect(self._show_embedded_media_skip_list_dialog)
         embedded_skip_row.addWidget(self._embedded_skip_list_btn)
+        self._not_scanned_btn = QPushButton("Not Fully Scanned…")
+        self._not_scanned_btn.setToolTip(
+            "The files the embedded-media sweep could not read, or read only in part, "
+            "and why. Media in them may have been missed.")
+        self._not_scanned_btn.clicked.connect(
+            lambda: NotFullyScannedDialog(self._case_dir, self).exec())
+        embedded_skip_row.addWidget(self._not_scanned_btn)
         embedded_skip_row.addStretch()
         layout.addLayout(embedded_skip_row)
 
@@ -1972,6 +1979,10 @@ class ProcessDialog(QDialog):
             if skip_notes:
                 msg += f" ({', '.join(skip_notes)}, skipped)"
             msg += "."
+            not_full = summary.get('not_fully_scanned', 0)
+            if not_full:
+                msg += (f" {not_full:,} file(s) could not be fully scanned, so media in them "
+                        "may be missing: see Not Fully Scanned….")
             if not complete:
                 msg += (" It is not recorded as finished: the views that need it "
                         "will ask for it again, and the next run reads only the "

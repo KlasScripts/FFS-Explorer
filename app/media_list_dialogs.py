@@ -1,10 +1,12 @@
-"""View/Edit windows for the embedded-media skip list (EmbeddedMediaSkipListDialog, with _ask_skip_reason) and the shared ignore list (UserMediaIgnoreListDialog). Moved from ffs-explorer.py."""
+"""View/Edit windows for the embedded-media skip list (EmbeddedMediaSkipListDialog, with _ask_skip_reason), the files the sweep could not fully scan (NotFullyScannedDialog) and the shared ignore list (UserMediaIgnoreListDialog). Moved from ffs-explorer.py."""
 import embedded_media_skip_list
 import user_media_ignore_list
+from contextlib import closing
+from db_utils import _open_cache_db, not_fully_processed
 from dialog_helpers import ERROR_COLOR, note_label
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QAbstractItemView, QComboBox, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QComboBox, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout
 
 
 def _ask_skip_reason(parent, entry: str):
@@ -210,6 +212,54 @@ class EmbeddedMediaSkipListDialog(QDialog):
 
     def _refresh_list(self):
         self._fill()
+
+
+class NotFullyScannedDialog(QDialog):
+    """The files the embedded-media sweep could not, or not fully, scan and
+    why (processing_registry.problems), from Process Case."""
+
+    def __init__(self, case_dir: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Not Fully Scanned for Embedded Media")
+        self.setMinimumSize(980, 420)
+        files, error = [], ''
+        if case_dir:
+            try:
+                with closing(_open_cache_db(case_dir)) as db:
+                    files = not_fully_processed(db, 'embedded_media_scan')
+            except Exception as exc:
+                error = f"The list could not be read: {exc}"
+        layout = QVBoxLayout(self)
+        layout.addWidget(note_label(error or (
+            f"{len(files):,} file(s). Everything else in them was scanned; what was "
+            "found is in the File Browser. Media in the parts named here may be missing."
+            if files else "Every file scanned so far was scanned fully.")))
+        self.table = QTableWidget(len(files), 2)
+        self.table.setHorizontalHeaderLabels(["File", "Not scanned, and why"])
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        for row, (path, reasons) in enumerate(files):
+            for col, text in enumerate((path, '; '.join(reasons))):
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                self.table.setItem(row, col, item)
+        self.table.setTextElideMode(Qt.ElideMiddle)      # a path's end says which file
+        self.table.setWordWrap(False)
+        self.table.setSortingEnabled(True)
+        self.table.sortItems(0)
+        self.table.setColumnWidth(0, 560)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.table)
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        copy = QPushButton("Copy List")
+        copy.setEnabled(bool(files))
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(
+            '\n'.join(f"{p}\t{'; '.join(why)}" for p, why in files)))
+        buttons.addWidget(copy)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
 
 
 class UserMediaIgnoreListDialog(QDialog):

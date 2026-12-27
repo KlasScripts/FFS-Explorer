@@ -48,6 +48,7 @@ from db_utils import (_open_cache_db, _open_results_db, must_save,
                       load_embedded_media_hits, load_cache_record_sources,
                       replace_embedded_media_hits, save_cache_record_sources,
                       save_processing_registry_entries, processed_ui_paths,
+                      NOT_PROCESSED, not_fully_processed,
                       indexed_leveldb_folders, save_case_setting, load_case_setting)
 from file_table import fields_of as _ft_fields_of
 from file_types import _get_file_type
@@ -967,7 +968,8 @@ def _build_sweep_jobs(zip_path, ui_metadata, ffs_adapter, delta, unpacked, z,
                       candidates: list, scan_dir: str, scan_scope: str) -> list:
     """embedded_media_scan.scan_job tuples, largest file first (so the
     big databases don't end up running alone at the end). Each names
-    where its bytes are; the worker process reads them itself."""
+    where its bytes are; the worker process reads them itself. A folder
+    named like a database (Edge's coupons_data.db) is left out."""
     needed = []
     for kind, ui_path in candidates:
         needed.append(ui_path)
@@ -994,6 +996,9 @@ def _build_sweep_jobs(zip_path, ui_metadata, ffs_adapter, delta, unpacked, z,
 
     jobs = []
     for kind, ui_path in candidates:
+        main = source(ui_path)
+        if main is None and ffs_adapter.resolve(ui_path) + '/' in z:
+            continue
         wal = source(ui_path + '-wal') if kind == 'sqlite' else None
         journal = source(ui_path + '-journal') if kind == 'sqlite' else None
         partner = None
@@ -1001,7 +1006,7 @@ def _build_sweep_jobs(zip_path, ui_metadata, ffs_adapter, delta, unpacked, z,
             partner = source(ui_path[:-2] + '_0')
         elif kind == 'cache' and webkit_cache.is_record_path(ui_path):
             partner = source(ui_path + '-blob')
-        jobs.append((kind, ui_path, scan_dir, scan_scope, source(ui_path), wal, partner, journal))
+        jobs.append((kind, ui_path, scan_dir, scan_scope, main, wal, partner, journal))
     jobs.sort(key=lambda j: -(ui_metadata.get(j[1], {}).get('size') or 0))
     return jobs
 
@@ -1020,7 +1025,7 @@ def _note_pool_capped(what: str, used: int, asked: int) -> None:
 
 
 def run_sweep_jobs(jobs: list, cancel_check=None):
-    """Yield (ui_path, rows | None, kept) as jobs finish, from a pool of
+    """Yield (ui_path, rows | None, kept, problems) as jobs finish, from a pool of
     CPU_PROCESSES worker processes, or that stage's share of the stage-host
     budget while duplicate hashing may still start a pool (see
     embedded_media_scan.scan_job for why processes, not threads). On cancel,
@@ -1059,7 +1064,7 @@ def run_sweep_jobs(jobs: list, cancel_check=None):
                 # e.g. a worker process died: not recorded, retried next run
                 startup_log.message('WARNING', f'embedded media: {futures[fut][1]} '
                                     f'not scanned ({exc})')
-                yield futures[fut][1], None, None
+                yield futures[fut][1], None, None, [f'scanning stopped ({exc or type(exc).__name__})']
     finally:
         # the list is taken first: shutdown sets pool._processes to None
         procs = list((getattr(pool, '_processes', None) or {}).values())
@@ -1089,7 +1094,9 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
     processing_registry (2026-09-23): every candidate already scanned under
     the current embedded_media_scan logic version is skipped, and every
     file scanned now is recorded, hit or not, so a clean file is never
-    taken for "never checked". The skip list (2026-09-24) is applied
+    taken for "never checked", with the reasons when it was not fully
+    scanned (the summary's 'not_fully_scanned' counts them, earlier runs'
+    included). The skip list (2026-09-24) is applied
     before that, so the two counts never overlap. Skip-list entries may be
     bundle-id scoped, so each candidate's GUID is mapped to its bundle id
     first (FfsAdapter.canonical_app_path)."""
@@ -1168,9 +1175,9 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
     all_candidates = [('plist', p) for p in plist_paths if p not in already_scanned] + \
                      [('sqlite', p) for p in sqlite_paths if p not in already_scanned] + \
                      [('cache', p) for p in cache_paths if p not in already_scanned]
-    total = len(all_candidates)
     jobs = _build_sweep_jobs(zip_path, ui_metadata, ffs_adapter, delta, unpacked, z,
                              all_candidates, scan_dir, scan_scope)
+    total = len(jobs)
     if progress:
         progress(0, total, '', 0, dict(counts))
 
@@ -1179,7 +1186,8 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
     # each database's carved tables, kept for the Database tab (and
     # anything else asking sqlite_recovery for them): carved once here
     pending_carved: list = []
-    pending_registry: list[tuple[str, str, int]] = []
+    pending_registry: list[tuple[str, str, int, list]] = []
+    pending_failed: list[tuple[str, str, int, list]] = []
     last_save = time.monotonic()
 
     def _save():
@@ -1194,7 +1202,7 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
                   closing(_open_results_db(case_dir)) as db):
                 # every file scanned now: its old hits are replaced
                 replace_embedded_media_hits(
-                    db, [p for p, _v, _n in pending_registry], pending_rows)
+                    db, [entry[0] for entry in pending_registry], pending_rows)
                 sources = [(r['source_ui_path'], r.get('source_url'),
                             r.get('content_type_hint'))
                            for r in pending_rows if r.get('source_kind') == 'cache']
@@ -1207,32 +1215,36 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
                 sqlite_recovery.cache_put_encoded(case_dir, pending_carved)
             except Exception as exc:
                 startup_log.message('WARNING', f'embedded media: carved records not kept ({exc})')
-        if pending_registry:
+        if pending_registry or pending_failed:
             with (must_save('the list of files swept'),
                   closing(_open_cache_db(case_dir)) as db):
-                save_processing_registry_entries(db, 'embedded_media_scan', pending_registry)
+                save_processing_registry_entries(
+                    db, 'embedded_media_scan', pending_registry + pending_failed)
         pending_rows.clear()
         pending_registry.clear()
+        pending_failed.clear()
         pending_carved.clear()
 
     done = 0
     pace = off_window.Pace()
     # closed on a failed save too, so its worker processes end
     with closing(run_sweep_jobs(jobs, cancel_check)) as swept:
-        for ui_path, new_rows, kept in swept:
+        for ui_path, new_rows, kept, problems in swept:
             done += 1
             if kept:
                 pending_carved.extend(kept)
             if new_rows is not None:
-                # None = the file couldn't be read: not recorded, so the
-                # next run retries it rather than skipping it for good.
                 pending_rows.extend(new_rows)
-                pending_registry.append((ui_path, current_version, len(new_rows)))
+                pending_registry.append((ui_path, current_version, len(new_rows), problems))
                 n_hits += len(new_rows)
                 for hit_row in new_rows:
                     bucket = ('recovered' if hit_row['recovered'] else 'live') + '_' + \
                              ('pictures' if hit_row['media_kind'] == 'image' else 'videos')
                     counts[bucket] += 1
+            else:
+                # not scanned at all: recorded under no scan's version, so
+                # it is listed and the next run retries it
+                pending_failed.append((ui_path, NOT_PROCESSED, 0, problems))
             # The size tells the examiner "this one's just big" (direct
             # request, 2026-09-23). With several processes this names the
             # file just finished, not one still running.
@@ -1240,11 +1252,15 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
                 progress(done, total, ui_path,
                          ui_metadata.get(ui_path, {}).get('size', 0), dict(counts))
             # Saved as it goes, so a crash or kill keeps what is done.
-            if len(pending_registry) >= 200 or time.monotonic() - last_save > 15:
+            if len(pending_registry) + len(pending_failed) >= 200 or time.monotonic() - last_save > 15:
                 _save()
                 last_save = time.monotonic()
     _save()
 
+    n_not_full = 0
+    if case_dir:
+        with closing(_open_cache_db(case_dir)) as db:
+            n_not_full = len(not_fully_processed(db, 'embedded_media_scan'))
     complete = not cancel_check()
     if complete:
         _set_embedded_media_complete(case_dir, True)
@@ -1252,7 +1268,8 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
         progress(total, total, '', 0, dict(counts))
     return {'total_files': total, 'total_hits': n_hits,
             'already_scanned': len(already_scanned),
-            'skip_listed': n_skip_listed, 'complete': complete, **counts}
+            'skip_listed': n_skip_listed, 'complete': complete,
+            'not_fully_scanned': n_not_full, **counts}
 
 
 # ── EXIF / video metadata ───────────────────────────────────────────────────

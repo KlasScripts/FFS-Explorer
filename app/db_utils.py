@@ -367,6 +367,8 @@ _CACHE_SCHEMA = (
         CREATE INDEX IF NOT EXISTS idx_processing_registry_capability
         ON processing_registry (capability)
     ''',
+    # Why a file is not, or not fully, scanned, one reason a line.
+    ('alter', "ALTER TABLE processing_registry ADD COLUMN problems TEXT NOT NULL DEFAULT ''"),
 
     # Deleted/older SQLite records found by sqlite_recovery.py, per database
     # (path + size + CRC of it and its sidecars) and table, so the Database
@@ -1745,11 +1747,17 @@ def clear_leveldb_search_index(conn: 'sqlite3.Connection') -> None:
 # for the full design reasoning. First real caller: the embedded-media
 # scan (app/embedded_media_scan.py), capability='embedded_media_scan'.
 
+NOT_PROCESSED = 'not processed'       # a logic version no scan has
+
+
 def save_processing_registry_entries(conn: 'sqlite3.Connection',
                                      capability: str, entries: list) -> None:
     """Record processing completion for one capability.
 
-    *entries* is a list of (ui_path, logic_version, result_count) tuples.
+    *entries* is a list of (ui_path, logic_version, result_count[,
+    problems]) tuples; *problems* is the list of reasons the file was not
+    fully processed. One not processed at all is kept under the logic
+    version NOT_PROCESSED, so it is listed and still tried again.
     INSERT OR REPLACE, keyed (ui_path, capability) — a re-scan under a
     NEW logic_version simply overwrites the stale entry; no history is
     kept, matching every other staleness-tracking mechanism in this
@@ -1757,12 +1765,20 @@ def save_processing_registry_entries(conn: 'sqlite3.Connection',
     old result")."""
     conn.executemany(
         'INSERT OR REPLACE INTO processing_registry '
-        '(ui_path, capability, logic_version, result_count) '
-        'VALUES (?, ?, ?, ?)',
-        [(ui_path, capability, version, count)
-         for ui_path, version, count in entries],
+        '(ui_path, capability, logic_version, result_count, problems) '
+        'VALUES (?, ?, ?, ?, ?)',
+        [(ui_path, capability, version, count, '\n'.join(more[0]) if more else '')
+         for ui_path, version, count, *more in entries],
     )
     conn.commit()
+
+
+def not_fully_processed(conn: 'sqlite3.Connection', capability: str) -> list:
+    """(ui_path, [reasons]) of every file *capability* could not, or not
+    fully, process, by path."""
+    return [(p, why.split('\n')) for p, why in conn.execute(
+        "SELECT ui_path, problems FROM processing_registry "
+        "WHERE capability=? AND problems<>'' ORDER BY ui_path", (capability,))]
 
 
 def processed_ui_paths(conn: 'sqlite3.Connection', capability: str,
@@ -1790,13 +1806,14 @@ def processing_registry_entry(conn: 'sqlite3.Connection', capability: str,
     the examiner what a STALE prior result was, not just that one
     exists. None if never processed at all."""
     row = conn.execute(
-        'SELECT logic_version, processed_at, result_count '
+        'SELECT logic_version, processed_at, result_count, problems '
         'FROM processing_registry WHERE capability=? AND ui_path=?',
         (capability, ui_path),
     ).fetchone()
     if row is None:
         return None
-    return {'logic_version': row[0], 'processed_at': row[1], 'result_count': row[2]}
+    return {'logic_version': row[0], 'processed_at': row[1], 'result_count': row[2],
+            'problems': row[3].split('\n') if row[3] else []}
 
 
 def save_evidence_page_map(conn: 'sqlite3.Connection', ui_path: str,

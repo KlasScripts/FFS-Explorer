@@ -91,6 +91,10 @@ _PLIST_EXTENSION = '.plist'
 # db_utils moves it to notes when a case is opened.
 WAL_NOT_APPLIED_NOTE = 'main file without its WAL: the WAL could not be applied'
 
+# Reasons a file is not, or not fully, scanned (note_problem).
+NOT_READ = 'the file could not be read'
+_CACHE_LAYOUT = "the web cache record's layout does not add up"
+
 # The note on a PARTIAL carve (scan_sqlite_overflow); db_utils builds the
 # same note from an older row's location.
 from db_utils import embedded_media_partial_note as partial_note   # noqa: E402
@@ -486,84 +490,138 @@ def live_sqlite_display_name(ui_path: str, location: str, ext: str) -> str | Non
 # ── SQLite: live content (real SQL query — overflow handled by SQLite
 #    itself, so a full-size photo/video is always recovered intact) ────
 
-def scan_sqlite_live(db_path: str, min_size: int = MIN_MEDIA_BYTES):
+# SQLite's own names for a failure of this computer (disk full, no memory),
+# not of the evidence: the file is scanned again next time.
+_PASSING_SQLITE = ('SQLITE_FULL', 'SQLITE_NOMEM')
+
+
+def note_problem(problems: list | None, what: str, exc: Exception | None = None) -> None:
+    """Add "*what* (the error)" to *problems*, the reasons a file was not
+    fully scanned (scan_container). A failure of this computer, not of the
+    file, is raised again instead: the file must not count as scanned."""
+    if isinstance(exc, (OSError, MemoryError)) or str(
+            getattr(exc, 'sqlite_errorname', None)) in _PASSING_SQLITE:
+        raise exc
+    # without the name of the scan's own copy of the database
+    said = re.sub(r'^db\.sqlite( \[[^]]*\])?: ', '', str(exc)) or type(exc).__name__
+    text = f'{what} ({said})' if exc is not None else what
+    if problems is not None and text not in problems:
+        problems.append(text)
+
+
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _table_rows(conn, table: str, virtual: bool):
+    """(column names, cursor of (row label, *values)) for one table, or None
+    for a virtual table SQLite has no module for (its content is in tables
+    of its own, which are read). The label is the rowid, or the primary key
+    of a WITHOUT ROWID table."""
+    try:
+        info = conn.execute(f'PRAGMA table_info({_quoted(table)})').fetchall()
+    except sqlite3.OperationalError:
+        if virtual:
+            return None
+        raise
+    cols = [r[1] for r in info]
+    if not cols:
+        return None
+    col_list = ', '.join(map(_quoted, cols))
+    try:
+        return cols, conn.execute(f'SELECT rowid, {col_list} FROM {_quoted(table)}')
+    except sqlite3.OperationalError as exc:
+        if virtual:
+            return None
+        if 'no such column: rowid' not in str(exc):
+            raise
+    key = [cols.index(r[1]) for r in sorted(info, key=lambda r: r[5]) if r[5]]
+    rows = conn.execute(f'SELECT {col_list} FROM {_quoted(table)}')
+    return cols, ((_key_label([row[k] for k in key]), *row) for row in rows)
+
+
+def _key_label(values: list) -> str:
+    """A WITHOUT ROWID row's primary key, short enough to name it."""
+    parts = [v.hex() if isinstance(v, bytes) else str(v) for v in values]
+    return 'key ' + ', '.join(p if len(p) <= 40 else p[:40] + '…' for p in parts)
+
+
+def scan_sqlite_live(db_path: str, min_size: int = MIN_MEDIA_BYTES,
+                     failed: dict | None = None):
     """Yields dicts for every LIVE blob-shaped column value across every
     real table in db_path that classifies as genuine media. One
     `SELECT rowid, *` per table (not one query per column) — pulls every
     column's value into Python and filters by isinstance(bytes) there,
     trading a bit of extra TEXT-column materialization for a single
-    full-table pass per table instead of one per column."""
+    full-table pass per table instead of one per column.
+
+    A table that can't be read, or only up to some row, ends there and the
+    next is read: *failed* gets {table: the error}. Raises only when the
+    list of tables itself can't be read."""
     conn = open_db_readonly(db_path)
     conn.row_factory = None
+    # text is not looked at: one badly encoded value must not end the table
+    conn.text_factory = lambda b: b.decode('utf-8', errors='replace')
     try:
-        tables = [r[0] for r in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' "
-            "AND name NOT LIKE 'sqlite_%'")]
-        for table in tables:
+        tables = conn.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%'").fetchall()
+        for table, sql in tables:
+            virtual = (sql or '').lstrip().upper().startswith('CREATE VIRTUAL')
             try:
-                cols = [r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')]
-            except sqlite3.Error:
-                continue
-            if not cols:
-                continue
-            col_list = ', '.join(f'"{c}"' for c in cols)
-            try:
-                cur = conn.execute(f'SELECT rowid, {col_list} FROM "{table}"')
-            except sqlite3.Error:
-                continue
-            for row in cur:
-                rowid = row[0]
-                for col, value in zip(cols, row[1:]):
-                    if not isinstance(value, (bytes, bytearray)) or len(value) < min_size:
-                        continue
-                    result = classify_media_blob(bytes(value))
-                    if result is None:
-                        continue
-                    kind, ext, http_headers = result
-                    yield {
-                        'table': table, 'column': col, 'rowid': rowid,
-                        'blob': bytes(value), 'kind': kind, 'ext': ext,
-                        'http_headers': http_headers,
-                        'recovered': False, 'recovery_source': 'live',
-                    }
+                got = _table_rows(conn, table, virtual)
+                if got is not None:
+                    yield from _live_hits(table, *got, min_size)
+            except sqlite3.Error as exc:
+                if failed is not None:
+                    failed[table] = exc
     finally:
         conn.close()
+
+
+def _live_hits(table: str, cols: list, rows, min_size: int):
+    for row in rows:
+        for col, value in zip(cols, row[1:]):
+            if not isinstance(value, (bytes, bytearray)) or len(value) < min_size:
+                continue
+            result = classify_media_blob(bytes(value))
+            if result is None:
+                continue
+            kind, ext, http_headers = result
+            yield {
+                'table': table, 'column': col, 'rowid': row[0],
+                'blob': bytes(value), 'kind': kind, 'ext': ext,
+                'http_headers': http_headers,
+                'recovered': False, 'recovery_source': 'live',
+            }
 
 
 # ── SQLite: deleted content (freed pages, in-page freeblocks/gaps, and
 #    WAL frame history — see the module docstring for the real,
 #    disclosed overflow-page limitation this path has) ─────────────────
 
-def _live_leaf_pages(raw: bytes, page_size: int) -> set[int]:
+def _live_leaf_pages(raw: bytes, page_size: int, problems: list | None = None) -> set[int]:
     """Every page number currently part of SOME table's live b-tree —
     needed so carve_unallocated_region knows which pages to check for
     in-page freeblocks/gaps (a partial single-row delete on a page still
     otherwise in active use, as opposed to a WHOLE freed page, which
-    carve_freed_pages covers separately). A throwaway read-only temp copy
-    is opened only to read sqlite_master's own rootpage column — the
-    same reasoning locate_live_row already uses for the identical need."""
+    carve_freed_pages covers separately). The main file as stored (its own
+    page topology) is read in memory, only for sqlite_master's rootpage."""
     leaves: set[int] = set()
-    tmp_path = None
     try:
-        # The main file as stored (its own page topology), read in memory by
-        # the carver's read-only connection: no temp file.
         with sc._readonly_connection(raw) as conn:
-            roots = [r[0] for r in conn.execute(
-                "SELECT rootpage FROM sqlite_master WHERE type='table' "
-                "AND rootpage > 0")]
-        for root in roots:
-            try:
-                leaves.update(sc.walk_table_leaf_pages(raw, page_size, root))
-            except Exception:
-                continue
-    except Exception:
-        pass
-    finally:
-        if tmp_path is not None:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
+            roots = conn.execute(
+                "SELECT name, rootpage FROM sqlite_master WHERE type='table' "
+                "AND rootpage > 0").fetchall()
+    except Exception as exc:
+        note_problem(problems, 'deleted records inside live pages not looked for', exc)
+        return leaves
+    for name, root in roots:
+        try:
+            leaves.update(sc.walk_table_leaf_pages(raw, page_size, root))
+        except Exception as exc:
+            note_problem(problems, f'deleted records inside the pages of table {name} '
+                                   'not looked for', exc)
     return leaves
 
 
@@ -606,7 +664,7 @@ def _scan_wal_frames_for_media(wal_bytes: bytes, page_size: int, min_size: int):
 
 
 def scan_sqlite_deleted(raw: bytes, wal_bytes: bytes | None = None,
-                        min_size: int = MIN_MEDIA_BYTES):
+                        min_size: int = MIN_MEDIA_BYTES, problems: list | None = None):
     """Yields dicts for every deleted/historical blob-shaped record value
     found in freed pages, in-page freeblocks/gaps, or (if *wal_bytes* is
     given) WAL frame history, that classifies as genuine media. See the
@@ -620,15 +678,15 @@ def scan_sqlite_deleted(raw: bytes, wal_bytes: bytes | None = None,
     candidates = []
     try:
         candidates.extend(sc.carve_freed_pages(raw, page_size, header))
-    except Exception:
-        pass
-    live_leaves = _live_leaf_pages(raw, page_size)
+    except Exception as exc:
+        note_problem(problems, 'freed pages not looked through', exc)
+    live_leaves = _live_leaf_pages(raw, page_size, problems)
     if live_leaves:
         try:
             candidates.extend(sc.carve_unallocated_region(
                 raw, page_size, list(live_leaves)))
-        except Exception:
-            pass
+        except Exception as exc:
+            note_problem(problems, 'free space inside live pages not looked through', exc)
 
     for cell in candidates:
         for value in cell.get('values', []):
@@ -890,9 +948,10 @@ def _nska_values(top: dict, prefix: tuple, nest: int):
 def scan_plist_bytes(raw: bytes, min_size: int = MIN_MEDIA_BYTES, label: str = ''):
     """Yields dicts for every NSData-shaped value in *raw* (a whole
     plist FILE's bytes, binary or XML) that classifies as genuine media."""
-    values = _plist_values(raw)
-    if values is None:
-        return
+    yield from _plist_hits(_plist_values(raw) or (), min_size)
+
+
+def _plist_hits(values, min_size: int = MIN_MEDIA_BYTES):
     for path, value, notes in values:
         if len(value) < min_size:
             continue
@@ -918,7 +977,7 @@ _METHOD_RANK = {m: i for i, m in enumerate((
 def scan_sqlite_recovered(raw: bytes, wal_bytes: bytes | None = None,
                           journal_bytes: bytes | None = None, known: list | None = None,
                           min_size: int = MIN_MEDIA_BYTES, copies_of_known: dict | None = None,
-                          keep_tables: list | None = None):
+                          keep_tables: list | None = None, problems: list | None = None):
     """Deleted and older media of a database through sqlite_recovery, the
     way reports call it (committed view, checkpoint view, -wal, -journal),
     every table: a list of hit dicts, or None when SQLite cannot open the
@@ -936,7 +995,8 @@ def scan_sqlite_recovered(raw: bytes, wal_bytes: bytes | None = None,
     the Database tab carves them (sqlite_recovery.recovery_files +
     records_for_files) and, if *keep_tables* is a list, appended to it as
     (table, records, notes, ncols) for casecache.db, so the tab shows them
-    without carving again."""
+    without carving again. A table that can't be carved is named in
+    *problems* and the others go on."""
     import sqlite_reader
     import sqlite_recovery as rv
     try:
@@ -948,7 +1008,8 @@ def scan_sqlite_recovered(raw: bytes, wal_bytes: bytes | None = None,
     try:
         try:
             prepared = rv.recovery_files(raw, wal_bytes, journal_bytes, tmp)
-        except (sqlite3.Error, OSError, ValueError):
+        except (sqlite3.Error, ValueError) as exc:
+            note_problem(problems, 'deleted records looked for byte by byte only', exc)
             prepared = None
         if prepared is None:
             return None
@@ -959,7 +1020,8 @@ def scan_sqlite_recovered(raw: bytes, wal_bytes: bytes | None = None,
             for table in tables:
                 try:
                     recs, rnotes, ncols = rv.records_for_files(files, table)
-                except Exception:
+                except Exception as exc:
+                    note_problem(problems, f'deleted records of table {table} not recovered', exc)
                     continue
                 if keep_tables is not None:
                     keep_tables.append((table, recs, rnotes, ncols))
@@ -1115,140 +1177,175 @@ def read_source(source) -> bytes | None:
     return None
 
 
-def scan_job(job: tuple) -> tuple[str, list | None]:
+def scan_job(job: tuple) -> tuple[str, list | None, list | None, list]:
     """Scan one candidate; the entry point for a worker process.
 
     *job*: (kind, ui_path, scan_dir, scan_scope, main, wal, partner[,
     journal]), each source a read_source() source or None. Returns (ui_path,
-    rows, kept); rows is None when the file itself couldn't be read, so the
-    caller doesn't record it as done and the next run retries it; kept is a
-    database's carved tables for casecache.db, already encoded here
-    (sqlite_recovery.encode_many: cache_put_encoded items), or None.
+    rows, kept, problems); rows is None when the file couldn't be read or
+    this computer failed (disk full, no memory), so the caller doesn't
+    record it as done and the next run retries it; kept is a database's
+    carved tables for casecache.db, already encoded here
+    (sqlite_recovery.encode_many: cache_put_encoded items), or None;
+    problems says why the file is not, or not fully, scanned.
     Encoded in the worker so the window's process never runs the JSON
     encoding (one long C call holding Python's lock)."""
     kind, ui_path, scan_dir, scan_scope, main, wal, partner = job[:7]
     journal = job[7] if len(job) > 7 else None
+    problems: list[str] = []
     raw = read_source(main)
     if raw is None:
-        return ui_path, None, None
-    wal_b, journal_b = read_source(wal), read_source(journal)
+        return ui_path, None, None, [NOT_READ]
+    beside = {}
+    for what, source in (('-wal', wal), ('-journal', journal), ('partner', partner)):
+        beside[what] = read_source(source)
+        if source is not None and beside[what] is None:
+            note_problem(problems, f'its {what} file could not be read')
     keep: list = []
-    rows = scan_container(kind, ui_path, raw, scan_dir, scan_scope, wal_bytes=wal_b,
-                          partner_bytes=read_source(partner), journal_bytes=journal_b,
-                          keep_tables=keep if kind == 'sqlite' else None)
     kept = None
-    if keep:
-        import sqlite_recovery
-        db_key = sqlite_recovery.db_cache_key(ui_path, raw, wal_b, journal_b)
-        kept = sqlite_recovery.encode_many(
-            [(db_key, t, recs, notes, ncols) for t, recs, notes, ncols in keep]) or None
-    return ui_path, rows, kept
+    try:
+        rows = scan_container(kind, ui_path, raw, scan_dir, scan_scope, wal_bytes=beside['-wal'],
+                              partner_bytes=beside['partner'], journal_bytes=beside['-journal'],
+                              keep_tables=keep if kind == 'sqlite' else None, problems=problems)
+        if keep:
+            import sqlite_recovery
+            db_key = sqlite_recovery.db_cache_key(ui_path, raw, beside['-wal'], beside['-journal'])
+            kept = sqlite_recovery.encode_many(
+                [(db_key, t, recs, notes, ncols) for t, recs, notes, ncols in keep]) or None
+    except (sqlite3.Error, OSError, MemoryError) as exc:      # note_problem raised it
+        return ui_path, None, None, [f'scanning stopped ({str(exc) or type(exc).__name__})']
+    return ui_path, rows, kept, problems
 
 
 def scan_container(kind: str, ui_path: str, raw: bytes, scan_dir: str,
                    scan_scope: str, wal_bytes: bytes | None = None,
                    partner_bytes: bytes | None = None,
                    journal_bytes: bytes | None = None,
-                   keep_tables: list | None = None) -> list[dict]:
+                   keep_tables: list | None = None,
+                   problems: list | None = None) -> list[dict]:
     """Scan one already-classified container's raw bytes for embedded
-    media and return ready-to-save embedded_media_hits row dicts. Moved
-    here 2026-09-23 out of EmbeddedMediaScanWorker's own per-candidate
-    loop (ffs-explorer.py) so a second real caller — the manual single-
-    file "Search for Embedded Media" action — doesn't duplicate it;
-    that worker now calls this too.
+    media and return ready-to-save embedded_media_hits row dicts, for the
+    sweep and the single-file "Search for Embedded Media".
 
-    *kind* is 'sqlite' or 'plist' (from either classify_scan_candidate's
+    *kind* is 'sqlite', 'plist' or 'cache' (from classify_scan_candidate's
     bulk, extension/override-based check, or classify_container_type's
     real-header check above — this function only cares which one was
-    decided, not how). For 'sqlite', *raw* is written to a real temp
-    file for the LIVE scan (SQLite's own engine needs a real path to
-    follow a BLOB's overflow chain — see scan_sqlite_live's own
-    docstring), then scanned again directly off *raw* (+ *wal_bytes*, if
-    given) for deleted content via scan_sqlite_deleted."""
+    decided, not how). *problems*, a list, gets the reason for everything
+    that could not be looked at; what was found before and after it is
+    still returned. OSError, MemoryError and SQLite's own out-of-space
+    errors are raised (note_problem): the scan is to be repeated."""
+    if not raw:
+        problems = None               # an empty file: nothing in it to miss
+    scan = {'sqlite': _scan_sqlite, 'plist': _scan_plist}.get(kind, _scan_cache)
     rows: list[dict] = []
-    if kind == 'cache' and cache_record_format(ui_path) in ('webkit', 'firefox'):
-        return _scan_webkit_or_firefox(ui_path, raw, scan_dir, scan_scope, partner_bytes)
-    if kind == 'cache':
-        # A Chromium Simple Cache record (any app): its body is the cached
-        # HTTP response. One record holds one response, so at most one hit,
-        # carrying the URL for the child's "Source URL" column.
-        import chrome_cache
-        if chrome_cache.is_sparse(raw):
-            # '<hash>_s': media fetched in byte ranges, rebuilt at its real
-            # offsets. *partner_bytes* is the matching '<hash>_0' record,
-            # whose headers carry the Content-Type.
-            sp = chrome_cache.parse_sparse_entry(raw)
-            data = sp.get('data') if sp else None
-            if not data:
-                return rows
-            partner = chrome_cache.parse_simple_cache_entry(partner_bytes) if partner_bytes else None
-            ext = _sparse_video_kind(data, (partner or {}).get('content_type', ''))
-            if ext is None:
-                return rows
-            hit = {'blob': data, 'kind': 'video', 'ext': ext,
-                   'http_headers': {'content-type': (partner or {}).get('content_type') or ''},
-                   'url': sp.get('url')}
-            row = _build_hit_row(ui_path, 'cache', 'sparse ranges', scan_dir, hit, scan_scope)
-            row['source_url'] = sp.get('url')
-            rows.append(row)
-            return rows
+    try:
+        scan(rows, problems, ui_path, raw, scan_dir, scan_scope, wal_bytes=wal_bytes,
+             partner_bytes=partner_bytes, journal_bytes=journal_bytes, keep_tables=keep_tables)
+    except Exception as exc:
+        note_problem(problems, 'the scan ended early', exc)
+    return _unique_rows(rows)
+
+
+def _scan_plist(rows: list, problems, ui_path: str, raw: bytes, scan_dir: str,
+                scan_scope: str, **_beside) -> None:
+    values = _plist_values(raw)
+    if values is None:
+        note_problem(problems, 'not readable as a property list')
+        return
+    for hit in _plist_hits(values):
+        rows.append(_build_hit_row(ui_path, 'plist', hit['plist_path'], scan_dir, hit, scan_scope))
+
+
+def _scan_cache(rows: list, problems, ui_path: str, raw: bytes, scan_dir: str,
+                scan_scope: str, partner_bytes=None, **_beside) -> None:
+    """A web cache record: its body is the cached HTTP response, so at most
+    one hit, carrying the URL for the child's "Source URL" column."""
+    if cache_record_format(ui_path) in ('webkit', 'firefox'):
+        rows += _scan_webkit_or_firefox(ui_path, raw, scan_dir, scan_scope, partner_bytes, problems)
+        return
+    # a Chromium Simple Cache record (any app)
+    import chrome_cache
+    if chrome_cache.is_sparse(raw):
+        # '<hash>_s': media fetched in byte ranges, rebuilt at its real
+        # offsets. *partner_bytes* is the matching '<hash>_0' record,
+        # whose headers carry the Content-Type.
+        rec = chrome_cache.parse_sparse_entry(raw)
+        data = rec.get('data') if rec else None
+        partner = chrome_cache.parse_simple_cache_entry(partner_bytes) if partner_bytes else None
+        content_type = (partner or {}).get('content_type') or ''
+        ext = _sparse_video_kind(data, content_type) if data else None
+        got = ('video', ext) if ext else None
+        body, headers, where = data, {'content-type': content_type}, 'sparse ranges'
+    else:
         rec = chrome_cache.parse_simple_cache_entry(raw)
         body = rec.get('body') if rec else None
-        if not body:
-            return rows
-        got = classify_media_blob(body)
-        if got is None:
-            return rows
-        media_kind, ext, _wrapped = got
-        headers = dict(rec.get('headers') or {})
-        if rec.get('content_type'):
+        got = classify_media_blob(body) if body else None
+        headers, where = dict((rec or {}).get('headers') or {}), 'body'
+        if rec and rec.get('content_type'):
             headers.setdefault('content-type', rec['content_type'])
-        hit = {'blob': body, 'kind': media_kind, 'ext': ext,
-               'http_headers': headers, 'url': rec.get('url')}
-        row = _build_hit_row(ui_path, 'cache', 'body', scan_dir, hit, scan_scope)
-        row['source_url'] = rec.get('url')
-        rows.append(row)
-        return rows
-    if kind == 'plist':
-        for hit in scan_plist_bytes(raw, label=ui_path):
-            rows.append(_build_hit_row(ui_path, 'plist', hit['plist_path'],
-                                       scan_dir, hit, scan_scope))
-        return _unique_rows(rows)
+    if rec is None:
+        note_problem(problems, 'not readable as a web cache record')
+    if got is None:
+        return
+    hit = {'blob': body, 'kind': got[0], 'ext': got[1], 'http_headers': headers, 'url': rec.get('url')}
+    row = _build_hit_row(ui_path, 'cache', where, scan_dir, hit, scan_scope)
+    row['source_url'] = rec.get('url')
+    rows.append(row)
 
-    # kind == 'sqlite'
-    seen_blobs: list[bytes] = []          # live media, to skip recovered copies of it
+
+def _live_sqlite_hits(raw: bytes, wal_bytes: bytes | None, problems) -> list[dict]:
+    """The live media of a database, as the app reads it: the committed view
+    (sqlite_reader: the -wal applied). SQLite needs a real file for that, to
+    follow a BLOB's overflow chain.
+
+    What can't be read with the WAL applied, the whole database or single
+    tables, is read again from the main file alone, the checkpoint view, and
+    each hit only that gives says so in its notes: its media are real bytes
+    in the file but may since have been changed or deleted by the WAL."""
+    import sqlite_reader
     tmp_dir = tempfile.mkdtemp(prefix='ffs_em_')
     try:
-        # Live = the committed view (sqlite_reader: the -wal applied, as the
-        # app reads it). If the WAL cannot be applied, the main file alone is
-        # read as what it is, the checkpoint view, and each hit's location
-        # says so: its media are real bytes in the file but may since have
-        # been changed or deleted by the WAL (2026-11-17; before, the main
-        # file alone was scanned silently as if current).
-        import sqlite_reader
         st = sqlite_reader.stage('db.sqlite', raw, wal=wal_bytes, parent=tmp_dir)
-        note = None
+        failed: dict = {}
+        whole = None
+        live: list[dict] = []
         try:
-            live = list(scan_sqlite_live(st.path))
-        except Exception:
-            live = []
-            if st.has_wal:
-                os.unlink(st.path + '-wal')
-                for extra in ('-shm',):
-                    if os.path.exists(st.path + extra):
-                        os.unlink(st.path + extra)
-                live = list(scan_sqlite_live(st.path))
-                note = WAL_NOT_APPLIED_NOTE
-        for hit in live:
-            location = f"{hit['table']}.{hit['column']} (rowid={hit['rowid']})"
-            if note:
-                hit['notes'] = note
-            rows.append(_build_hit_row(ui_path, 'sqlite', location, scan_dir, hit, scan_scope))
-            seen_blobs.append(hit['blob'])
-    except Exception:
-        pass
+            live = list(scan_sqlite_live(st.path, failed=failed))
+        except sqlite3.Error as exc:
+            whole = exc
+        if st.has_wal and (whole is not None or failed):
+            for name in (st.path + '-wal', st.path + '-shm'):
+                if os.path.exists(name):
+                    os.unlink(name)
+            seen = {(h['table'], h['column'], h['rowid'], h['blob']) for h in live}
+            try:
+                for hit in scan_sqlite_live(st.path):
+                    if (whole is not None or hit['table'] in failed) and (
+                            hit['table'], hit['column'], hit['rowid'], hit['blob']) not in seen:
+                        hit['notes'] = WAL_NOT_APPLIED_NOTE
+                        live.append(hit)
+            except sqlite3.Error:
+                pass                      # said below, with the first error
+        if whole is not None:
+            note_problem(problems, 'its live rows were read without the WAL, or not at all'
+                         if st.has_wal else 'its live rows could not be read', whole)
+        for table, exc in failed.items():
+            note_problem(problems, f'table {table} not fully read', exc)
+        return live
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _scan_sqlite(rows: list, problems, ui_path: str, raw: bytes, scan_dir: str, scan_scope: str,
+                 wal_bytes=None, journal_bytes=None, keep_tables=None, **_beside) -> None:
+    if raw[:16] != b'SQLite format 3\x00':
+        note_problem(problems, 'not a SQLite database, or an encrypted one')
+    live = _live_sqlite_hits(raw, wal_bytes, problems if raw[:16] == b'SQLite format 3\x00' else None)
+    for hit in live:
+        location = (f"{hit['table']}.{hit['column']} ({hit['rowid']})" if isinstance(hit['rowid'], str)
+                    else f"{hit['table']}.{hit['column']} (rowid={hit['rowid']})")
+        rows.append(_build_hit_row(ui_path, 'sqlite', location, scan_dir, hit, scan_scope))
+    seen_blobs = [hit['blob'] for hit in live]      # to skip recovered copies of it
 
     # Deleted and older media: the carver reports and the Database tab use
     # (sqlite_recovery, every table), so a carved image has the same table,
@@ -1257,10 +1354,11 @@ def scan_container(kind: str, ui_path: str, raw: bytes, scan_dir: str,
     # database SQLite cannot open does the byte-level carving below run.
     copies: dict = {}
     carved = scan_sqlite_recovered(raw, wal_bytes, journal_bytes, seen_blobs,
-                                   copies_of_known=copies, keep_tables=keep_tables)
+                                   copies_of_known=copies, keep_tables=keep_tables,
+                                   problems=problems)
     for row in rows:
         # a live image also in deleted or older records: one hit, noted
-        n = copies.get(row['sha256']) if not row['recovered'] else None
+        n = copies.get(row['sha256'])
         if n:
             note = (f"also in {n} deleted or older record{'s' if n > 1 else ''} "
                     "of this database")
@@ -1268,30 +1366,27 @@ def scan_container(kind: str, ui_path: str, raw: bytes, scan_dir: str,
     if carved is not None:
         for hit in carved:
             rows.append(_build_hit_row(ui_path, 'sqlite', hit['location'], scan_dir, hit, scan_scope))
-        return _unique_rows(rows)
-    try:
-        for hit in scan_sqlite_deleted(raw, wal_bytes=wal_bytes):
-            location = (f"rowid={hit.get('rowid')} (page {hit.get('page')}, "
-                       f"{hit.get('recovery_source')})")
-            rows.append(_build_hit_row(ui_path, 'sqlite', location, scan_dir, hit, scan_scope))
-    except Exception:
-        pass
-    try:
-        for hit in scan_sqlite_overflow(raw, wal_bytes=wal_bytes, known=seen_blobs):
-            location = (f"rowid={hit.get('rowid')} (page {hit.get('page')}, "
-                        f"{hit.get('location_source') or hit.get('recovery_source')})")
-            rows.append(_build_hit_row(ui_path, 'sqlite', location, scan_dir, hit, scan_scope))
-    except Exception:
-        pass
-    return _unique_rows(rows)
+        return
+    for what, scan in (
+            ('deleted records not looked for',
+             lambda: scan_sqlite_deleted(raw, wal_bytes=wal_bytes, problems=problems)),
+            ('deleted media larger than a page not looked for',
+             lambda: scan_sqlite_overflow(raw, wal_bytes=wal_bytes, known=seen_blobs))):
+        try:
+            for hit in scan():
+                location = (f"rowid={hit.get('rowid')} (page {hit.get('page')}, "
+                            f"{hit.get('location_source') or hit.get('recovery_source')})")
+                rows.append(_build_hit_row(ui_path, 'sqlite', location, scan_dir, hit, scan_scope))
+        except Exception as exc:
+            note_problem(problems, what, exc)
 
 
 def _scan_webkit_or_firefox(ui_path: str, raw: bytes, scan_dir: str, scan_scope: str,
-                            partner_bytes: bytes | None) -> list[dict]:
+                            partner_bytes: bytes | None, problems: list | None = None) -> list[dict]:
     """One WebKit record (*partner_bytes*: its -blob file, when the body is
     not inline) or one Firefox cache2 entry: at most one hit, its body, with
     the URL for the child's "Source URL" column. A record whose layout does
-    not add up is left alone (no hit), never decoded on a guess. The
+    not add up is left alone (no hit, a problem), never decoded on a guess. The
     format's own times go in the hit's notes; the child's time columns are
     the record file's (A-75)."""
     fmt = cache_record_format(ui_path)
@@ -1299,9 +1394,14 @@ def _scan_webkit_or_firefox(ui_path: str, raw: bytes, scan_dir: str, scan_scope:
         import webkit_cache
         try:
             rec = webkit_cache.parse_record(raw, partner_bytes)
-        except (webkit_cache.RecordError, struct.error):
+        except (webkit_cache.RecordError, struct.error) as exc:
+            note_problem(problems, 'not readable as a web cache record', exc)
             return []
         if not rec['consistent'] or not rec['body']:
+            if not rec['body_inline'] and partner_bytes is None:
+                note_problem(problems, 'its content is in a -blob file that is not there')
+            elif not rec['consistent']:
+                note_problem(problems, _CACHE_LAYOUT)
             return []
         body, url = rec['body'], rec['url']
         location = ('body' if rec['body_inline']
@@ -1316,9 +1416,11 @@ def _scan_webkit_or_firefox(ui_path: str, raw: bytes, scan_dir: str, scan_scope:
         import firefox_cache
         try:
             rec = firefox_cache.parse_entry(raw)
-        except (firefox_cache.EntryError, struct.error):
+        except (firefox_cache.EntryError, struct.error) as exc:
+            note_problem(problems, 'not readable as a web cache record', exc)
             return []
         if not rec['consistent']:
+            note_problem(problems, _CACHE_LAYOUT)
             return []
         body = firefox_cache.decoded_body(rec)
         if not body:

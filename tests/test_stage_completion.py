@@ -37,7 +37,7 @@ def _fake_sweep(monkeypatch, paths):
             if cancel_check():
                 return
             swept.append(p)
-            yield p, [], []
+            yield p, [], [], []
     monkeypatch.setattr(process_stages, 'run_sweep_jobs', run)
     return swept
 

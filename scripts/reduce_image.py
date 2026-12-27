@@ -3,7 +3,7 @@ everything the app reads stays; app programs, the system and most media go.
 
     venv/bin/python scripts/reduce_image.py IMAGE.zip                (shows the saving only)
     venv/bin/python scripts/reduce_image.py IMAGE.zip --out DIR --test-data "Josh Hickman iOS 17"
-                                                  (writes DIR/IMAGE_REDUCED_TEST_IMAGE.zip)
+                                                  (writes DIR/IMAGE_REDUCED_TEST_IMAGE.zip and ..._DOWNLOAD.zip)
 
 FOR TEST IMAGES (GROUND TRUTH DATA) ONLY, NEVER FOR A CASE: most of the
 phone's files are left out. So:
@@ -56,13 +56,16 @@ The format stays: a GrayKey image gives a GrayKey one, a Cellebrite image a
 Cellebrite one. Everything the zip holds about a kept file stays as it is:
 dates, GrayKey's extra fields (owner, inode, extended attributes, hashes) in
 both places it stores them and its trailer after the data. Cellebrite's
-metadata.msgpack is kept whole; the app ignores what it says of files that
-are not there. Cellebrite stores files uncompressed: they are compressed
-here (--as-stored leaves them), which changes how a file is packed and
-nothing else. Then every file is read back against its CRC, and the app's
+metadata.msgpack is kept whole; the app ignores what it says of files are not there. The bytes of a kept file are the image's own, packed as the
+image packs them: tools (this app's keyword search too) read a file straight
+from the zip and may skip or misread a compressed one. Then every file is read back against its CRC, and the app's
 own reader must give the same metadata for each (--no-check leaves both
 out). Beside the copy, a .json of the
-same name says what the source was, the settings, and every file removed and why."""
+same name says what the source was, the settings, and every file removed and why.
+
+IMAGE_REDUCED_TEST_IMAGE_DOWNLOAD.zip holds all of these and a README,
+compressed: extraction zips are not, so this is the one to share (GitHub
+takes files under 2 GiB). Unpack it and open the image inside."""
 import argparse
 import fnmatch
 import json
@@ -74,8 +77,7 @@ import sys
 import zipfile
 import zlib
 from bisect import bisect_right
-from collections import Counter, defaultdict, deque
-from concurrent.futures import ThreadPoolExecutor
+from collections import Counter, defaultdict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'app'))
@@ -95,6 +97,17 @@ DATABASES = frozenset('db sqlite sqlite3 sqlitedb storedata realm wal shm journa
 EOCD, EOCD64, LOC64 = b'PK\x05\x06', b'PK\x06\x06', b'PK\x06\x07'
 CONFIRM = 'this is test data, not a case'
 AREA = 5
+GITHUB_LIMIT = 2 * 1024 ** 3
+REMOVED = {
+    'system': 'the system and folders that hold no user data',
+    'app': 'apps left out whole (listed in the _APPS.txt file)',
+    'program': 'program code',
+    'maps': 'map pictures and routing data',
+    'media': 'pictures, video and sound beyond a sample from each folder',
+    'logs': 'older Unified Log files',
+    'unknown': 'larger files of unknown or encrypted content, beyond a sample',
+    'large': 'very large files that are not databases',
+}
 EVIDENCE = ('database', 'known')     # never left out, whatever the size
 MAPS = re.compile(r'/maptiles/|/geoservices/|/offlinedata/|/maps/tiles|/offline_?maps?/', re.I)
 SMALL_UNKNOWN = 64 * 1024        # below this a file without a known name is just kept
@@ -407,80 +420,23 @@ def choose(f, entries: list, path: str, args) -> tuple:
     return reasons, owners, app_names
 
 
-def squeeze(head: bytes, body: bytes, e: Entry) -> tuple:
-    """(local header, what follows it, directory record) of one file,
-    compressed if it was stored as it is and gets smaller. Only the
-    fields that say how it is packed change: method and packed size.
-    *body* is everything after the header: data, and what follows it."""
-    data, rest = body[:e.csize], body[e.csize:]
-    same = head, body, bytearray(e.raw)
-    if e.method != 0 or e.csize < 256 or e.csize != e.size:
-        return same
-    c = zlib.compressobj(6, zlib.DEFLATED, -15)
-    packed = c.compress(data) + c.flush()
-    if len(packed) >= e.csize:
-        return same
-    head, raw, rest, n = bytearray(head), bytearray(e.raw), bytearray(rest), len(packed)
-    for block, at, extra in ((head, 18, 30 + struct.unpack('<H', head[26:28])[0]),
-                             (raw, 20, 46 + struct.unpack('<H', raw[28:30])[0])):
-        block[at - 10:at - 8] = struct.pack('<H', 8)
-        said, size = struct.unpack('<II', block[at:at + 8])
-        if said == e.csize:
-            block[at:at + 4] = struct.pack('<I', n)
-        elif said == 0xFFFFFFFF:            # in the zip64 field, after the size if that is there
-            while extra + 4 <= len(block) and block[extra:extra + 2] != b'\x01\x00':
-                extra += 4 + struct.unpack('<H', block[extra + 2:extra + 4])[0]
-            extra += 4 + (8 if size == 0xFFFFFFFF else 0)
-            if block[extra:extra + 8] == struct.pack('<Q', e.csize):
-                block[extra:extra + 8] = struct.pack('<Q', n)
-            elif any(block[extra:extra + 8]) or block is raw or not e.flags & 8:
-                return same                 # zeros: Cellebrite gives it after the data
-        elif said or not e.flags & 8:       # 0: given after the data
-            return same
-    if e.flags & 8:
-        at = (4 if rest[:4] == b'PK\x07\x08' else 0) + 4
-        for form in ('<I', '<Q'):
-            wide = struct.calcsize(form)
-            if rest[at:at + 2 * wide] == struct.pack(form, e.csize) + struct.pack(form, e.size):
-                rest[at:at + wide] = struct.pack(form, n)
-                break
-        else:
-            return same
-    return bytes(head), packed + rest, raw
-
-
-def write_reduced(f, entries: list, keep: list, out: str, compress: bool = True) -> None:
-    """The kept files one after another, then their directory records with
-    the position, and for a file compressed here its packing, changed."""
+def write_reduced(f, entries: list, keep: list, out: str) -> None:
+    """The kept files one after another, their bytes unchanged, then their
+    directory records with only the position changed."""
     ends = sorted({e.offset for e in entries} | {entries[0].start})
 
-    def stored(e: Entry) -> tuple:
-        # Everything up to the next file's header: GrayKey repeats its
-        # hashes after the data, past what the zip format puts there.
-        head = data_start(f, e) - e.offset
-        f.seek(e.offset)
-        block = f.read(ends[bisect_right(ends, e.offset)] - e.offset)
-        if len(block) < head + e.csize:
-            raise SystemExit(f'the zip ends inside {e.name!r}')
-        return block[:head], block[head:], e
-
     records = {}
-    with open(out + '.part', 'wb') as w, ThreadPoolExecutor(os.cpu_count() or 1) as pool:
-        todo, waiting, held = iter(sorted(keep, key=lambda e: e.offset)), deque(), 0
-        while True:
-            while held < 256_000_000 and (e := next(todo, None)) is not None:
-                part = stored(e)            # read in order, packed side by side
-                held += len(part[1])
-                waiting.append((e, len(part[1]), pool.submit(squeeze, *part) if compress else
-                                (part[0], part[1], bytearray(e.raw))))
-            if not waiting:
-                break
-            e, size, job = waiting.popleft()
-            held -= size
-            head, body, raw = job.result() if compress else job
-            at = w.tell()
-            w.write(head)
-            w.write(body)
+    with open(out + '.part', 'wb') as w:
+        for e in sorted(keep, key=lambda e: e.offset):
+            # Everything up to the next file's header: GrayKey repeats its
+            # hashes after the data, past what the zip format puts there.
+            head = data_start(f, e) - e.offset
+            f.seek(e.offset)
+            block = f.read(ends[bisect_right(ends, e.offset)] - e.offset)
+            if len(block) < head + e.csize:
+                raise SystemExit(f'the zip ends inside {e.name!r}')
+            at, raw = w.tell(), bytearray(e.raw)
+            w.write(block)
             if e.offset_at is None:         # it only ever gets smaller
                 raw[42:46] = struct.pack('<I', at)
             else:
@@ -560,6 +516,58 @@ def check_allowed(args) -> None:
         raise SystemExit('NOT WRITTEN: the sentence was not typed.')
 
 
+def readme(args, entries: list, reasons: list) -> str:
+    files, size = Counter(), Counter()
+    for e, why in zip(entries, reasons):
+        files[why] += not e.name.endswith('/')
+        size[why] += e.size
+    removed = '\n'.join(f'  {files[why]:9,} files {gb(size[why])}  {what}'
+                        for why, what in REMOVED.items() if files[why])
+    return f'''REDUCED TEST IMAGE - NOT EVIDENCE
+
+What this is
+  A small copy of the full file system image {os.path.basename(args.image)}
+  ({args.test_data}), a public or own test image, for testing tools that read
+  such images. It was made by scripts/reduce_image.py of FFS Explorer.
+  It is NOT a complete extraction: a file missing here says nothing about the
+  phone. Never use it, or the script, for casework.
+
+Why it is smaller
+  Full images are tens of GB. GitHub takes files under 2 GB.
+
+What was removed
+{removed}
+  Every removed file is named, with the reason, in the .json file.
+
+What is here
+  {files['']:9,} files {gb(size[''])}
+  Databases, settings, logs and small files, and samples of the media.
+  {f"Only the app group '{args.only}' and the phone's own apps." if args.only else 'All apps but those that only play music, books and films.'}
+  The _APPS.txt file lists every app still here and every app removed.
+
+What did not change
+  The bytes, dates, owners, extended attributes and hashes the image holds
+  for each file here, and the way the zip stores them.
+
+How to use it
+  Unpack this download, then open the image .zip inside it as it is.
+'''
+
+
+def write_download(base: str) -> int:
+    """The image and the files that explain it, compressed, in one zip."""
+    out = base + '_DOWNLOAD.zip'
+    with zipfile.ZipFile(out + '.part', 'w', zipfile.ZIP_DEFLATED) as z:
+        z.comment = MARK
+        for end in ('_README.txt', '_APPS.txt', '.json', '.zip'):
+            z.write(base + end, os.path.basename(base) + end)
+    with zipfile.ZipFile(out + '.part') as z:
+        if z.testzip():
+            raise SystemExit('the download does not read back')
+    os.replace(out + '.part', out)
+    return os.path.getsize(out)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument('image')
@@ -585,8 +593,6 @@ def main() -> int:
     ap.add_argument('--drop', action='append', default=[], metavar='FOLDER',
                     help='one more folder to leave out, as the File Browser shows it')
     ap.add_argument('--list', type=int, default=0, metavar='N', help='show the N largest kept files and apps')
-    ap.add_argument('--as-stored', action='store_true',
-                    help='do not compress the files the image holds uncompressed')
     ap.add_argument('--no-check', action='store_true')
     args = ap.parse_args()
     if args.out:
@@ -608,11 +614,11 @@ def main() -> int:
         if not args.out:
             return 0
         os.makedirs(args.out, exist_ok=True)
-        base = os.path.join(args.out, os.path.splitext(os.path.basename(args.image))[0] 
+        base = os.path.join(args.out, os.path.splitext(os.path.basename(args.image))[0]
                             + (f'_{args.only.upper()}' if args.only else '') + '_REDUCED_TEST_IMAGE')
         if os.path.exists(base + '.zip'):
             raise SystemExit(f'{base}.zip exists')
-        write_reduced(f, entries, keep, base + '.zip', not args.as_stored)
+        write_reduced(f, entries, keep, base + '.zip')
     if not args.no_check:
         with zipfile.ZipFile(base + '.zip') as z:
             bad = z.testzip()
@@ -628,12 +634,17 @@ def main() -> int:
         json.dump({'reduced_from': os.path.basename(args.image), 'test_data': args.test_data,
                    'source_bytes': os.path.getsize(args.image),
                    'not_a_complete_extraction': True,
-                   'settings': {k: getattr(args, k) for k in
-                                ('pictures', 'videos', 'sounds', 'logs', 'others', 'large', 'drop', 'remove_app', 'media_apps', 'only', 'apps_whole', 'as_stored')},
+                   'settings': {k: v for k, v in vars(args).items()
+                                if k not in ('image', 'out', 'test_data', 'confirm', 'list', 'no_check')},
                    'removed': [{'path': e.name, 'bytes': e.size, 'crc32': f'{e.crc:08x}',
                                 'why': why} for e, why in zip(entries, reasons) if why]},
                   out, indent=0, ensure_ascii=False)
     print(f'  written: {base}.zip ({gb(os.path.getsize(base + ".zip")).strip()})')
+    with open(base + '_README.txt', 'w', encoding='utf-8') as out:
+        out.write(readme(args, entries, reasons))
+    size = write_download(base)
+    print(f'  to share: {base}_DOWNLOAD.zip ({gb(size).strip()}), '
+          + ('fits GitHub' if size < GITHUB_LIMIT else 'TOO LARGE for GitHub (2 GiB): use --only'))
     return 0
 
 

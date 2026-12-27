@@ -196,8 +196,6 @@ def test_graykey_stays_graykey_with_all_it_stores(tmp_path):
     files, stored = _graykey_image(image)
     small, report = _reduce(image, tmp_path / 'out')
     assert {r['why'] for r in report['removed']} == {'system'} and len(report['removed']) == 2
-    same, _ = _reduce(image, tmp_path / 'stored', '--as-stored')
-    assert all(stored[n] in same.read_bytes() for n in files if n.endswith(('sms.db', 'n.sqlite')))
     kept = [n for n in files if n.endswith(('sms.db', 'n.sqlite'))]
     raw = small.read_bytes()
     with zipfile.ZipFile(image) as a, zipfile.ZipFile(small) as b:
@@ -207,11 +205,7 @@ def test_graykey_stays_graykey_with_all_it_stores(tmp_path):
             assert b.read(n) == files[n]
             assert b.getinfo(n).extra == a.getinfo(n).extra
             assert graykey._parse_entry(b.getinfo(n)) == graykey._parse_entry(a.getinfo(n))
-            data = len(files[n])
-            head, trailer = stored[n].split(files[n])
-            assert head in raw                      # all four times, owner, xattrs
-            assert trailer[-36:] in raw             # the hash after the data
-            assert b.getinfo(n).compress_type == 8 and b.getinfo(n).compress_size < data
+            assert stored[n] in raw      # all four times, owner, xattrs, the hash after the data
         meta = graykey._parse_entry(b.getinfo(kept[1]))
         assert meta['uid'] == 501 and meta['inode'] == 1002 and meta['sha256'] and meta['xattr']
 
@@ -282,18 +276,23 @@ def test_an_app_with_many_folders_keeps_a_few_from_different_ones():
     assert kept == {0, 10, 20, 30, 40, 990}
 
 
-@pytest.mark.parametrize('wide', [False, True])
-def test_compressing_a_file_with_zip64_sizes(tmp_path, wide):
-    path = tmp_path / 'a.zip'
-    with zipfile.ZipFile(path, 'w') as z:
-        with z.open('x.db', 'w', force_zip64=wide) as f:
-            f.write(SQL + b'a' * 5000)
-    with open(path, 'rb') as f:
-        entries = reduce_image.read_directory(f)
-        reduce_image.write_reduced(f, entries, entries, str(tmp_path / 'b.zip'))
-    with zipfile.ZipFile(tmp_path / 'b.zip') as z:
-        assert z.read('x.db') == SQL + b'a' * 5000 and z.getinfo('x.db').compress_size < 200
-    assert subprocess.run([sys.executable, '-m', 'zipfile', '-t', str(tmp_path / 'b.zip')]).returncode == 0
+def test_the_download_holds_the_image_as_it_is_and_says_what_was_removed(tmp_path):
+    small, _report = _reduce(_image(tmp_path), tmp_path / 'out')
+    with zipfile.ZipFile(str(small)[:-4] + '_DOWNLOAD.zip') as z:
+        assert z.read(small.name) == small.read_bytes()
+        ends = {n.replace(small.stem, '') for n in z.namelist()}
+        text = z.read(small.stem + '_README.txt').decode()
+    assert ends == {'.zip', '.json', '_APPS.txt', '_README.txt'}
+    assert 'NOT EVIDENCE' in text and 'pictures, video and sound' in text and 'Never use it' in text
+
+
+def test_files_stay_uncompressed_as_the_image_has_them(tmp_path):
+    image = _image(tmp_path)
+    small, _report = _reduce(image, tmp_path / 'out')
+    with zipfile.ZipFile(image) as a, zipfile.ZipFile(small) as b:
+        for i in b.infolist():
+            was = a.getinfo(i.filename)
+            assert (i.compress_type, i.compress_size, i.extra) == (was.compress_type, was.compress_size, was.extra)
 
 
 # ── an app is whole or not there ────────────────────────────────────────────
@@ -370,21 +369,6 @@ def test_the_group_of_an_app(app, group):
     assert reduce_image.group_of(app) == group
 
 
-def test_cellebrites_blank_sizes_are_compressed(tmp_path):
-    """Its local header has only a placeholder; sizes follow the data."""
-    path, data = tmp_path / 'a.zip', SQL + b'a' * 5000
-    with open(path, 'wb') as raw, zipfile.ZipFile(_Pipe(raw), 'w') as z:
-        with z.open('x.db', 'w', force_zip64=True) as f:
-            f.write(data)
-    with open(path, 'rb') as f:
-        head = f.read(30)
-        assert head[18:26] == b'\xff' * 8
-        entries = reduce_image.read_directory(f)
-        reduce_image.write_reduced(f, entries, entries, str(tmp_path / 'b.zip'))
-    with zipfile.ZipFile(tmp_path / 'b.zip') as z:
-        assert z.read('x.db') == data and z.getinfo('x.db').compress_size < 200
-
-
 @pytest.mark.parametrize('app, plays_only', [
     ('com.spotify.client', True), ('group.com.spotify.music', True), ('com.apple.Music', True),
     ('group.com.apple.Music', True), ('com.netflix.Netflix', True), ('com.netflix.mediaclient', True),
@@ -404,3 +388,19 @@ def test_an_unsupported_app_stays_and_a_media_app_goes(tmp_path, monkeypatch):
     assert set(game) <= names and not set(music) & names
     small, _report = _reduce(image, tmp_path / 'all', '--apps-whole', '--media-apps')
     assert set(music) <= set(zipfile.ZipFile(small).namelist())
+
+
+@pytest.mark.parametrize('method', [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_the_app_names_containers_from_compressed_plists_too(tmp_path, method):
+    """A zip packed again by another tool (found 2026-12-27)."""
+    from adapters.ffs import _build_guid_bundle_map
+    guid = '0' * 8 + '-0000-0000-0000-000000000000'
+    path = tmp_path / 'a.zip'
+    with zipfile.ZipFile(path, 'w', method) as z:
+        for n, d in _app(guid, 'org.example.chat').items():
+            z.writestr(n, d)
+    with zipfile.ZipFile(path) as z:
+        failures = []
+        assert _build_guid_bundle_map(str(path), frozenset(z.namelist()), z=z,
+                                      failures=failures) == {guid: 'org.example.chat'}
+    assert not failures

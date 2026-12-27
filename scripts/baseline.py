@@ -247,7 +247,7 @@ def _gui(zip_path, case_dir, mode, result_path):
                                       "ui_freeze": freeze(g1)}
             return 0
         main.ProcessDialog.exec = run_dialog
-        w._open_process_dialog(preselect_tier1=True, preselect_embedded_media=True)
+        w._open_process_dialog(preselect_header_scan=True, preselect_embedded_media=True)
 
         # Keyword searches, through the main window (scope rules, nested and
         # LevelDB search included).

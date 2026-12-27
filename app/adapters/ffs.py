@@ -1039,16 +1039,6 @@ class FfsAdapter:
             self._ignore_cache = (key, test)
         return test
 
-    def ignore_signature(self, entries: list | None = None) -> str:
-        """What ignore_test() is built from, as one string: saved with a
-        stage's result so a later change to the list is noticed."""
-        import hashlib
-        import user_media_ignore_list
-        if entries is None:
-            entries = user_media_ignore_list.load()
-        guid = self.guid_to_bundle or {}
-        return hashlib.sha1(repr((sorted(entries), sorted(guid.items()))).encode()).hexdigest()
-
     def __getstate__(self):
         state = dict(self.__dict__)
         state.pop('_ignore_cache', None)    # a closure: rebuilt where it is used

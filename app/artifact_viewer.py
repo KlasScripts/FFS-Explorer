@@ -6,32 +6,28 @@ import pathlib
 import re
 import sqlite3
 from contextlib import closing, nullcontext
-from datetime import datetime, timedelta, timezone
-from functools import partial
+from datetime import datetime, timedelta
 
 from PySide6.QtWidgets import (
     QWidget, QLabel, QLineEdit, QComboBox, QHBoxLayout, QVBoxLayout,
     QTableView, QTreeView, QPlainTextEdit, QStackedWidget, QSplitter,
     QScrollArea, QCheckBox, QPushButton, QDialog, QMessageBox,
-    QProgressDialog, QMenu, QSpinBox, QDoubleSpinBox, QGroupBox,
-    QTextBrowser, QListWidget, QListWidgetItem, QAbstractItemView,
-    QTreeWidget, QTreeWidgetItem, QHeaderView,
+    QProgressDialog, QMenu, QTextBrowser, QListWidget, QListWidgetItem, QAbstractItemView,
 )
 import artifact_categories
-import parallel_reports
-import time
-from artifact_db import write_artifact_results
 from PySide6.QtCore import (
-    QTimer, Qt, QThread, Signal, Slot, QAbstractTableModel, QModelIndex,
-    QSettings, QSize, QSignalBlocker,
+    QTimer, Qt, QThread, Signal, QSettings, QSize,
 )
-from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont, QPainter, QColor, QIcon, QPixmap
+from PySide6.QtGui import QStandardItemModel, QStandardItem, QFont, QPainter, QIcon, QPixmap
 from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QToolButton
 
 from timeline import UNIFIED_LOG_WINDOW_MINUTES, to_unix_seconds
-from db_utils import _open_results_db, start_run_log, complete_run_log, load_last_run
+from db_utils import _open_results_db, load_last_run
 from zip_cd_cache import CachedZipView, load as _zcd_load
 from highlight_delegate import HighlightDelegate
+# Not used in this file: tests reach these through this module.
+from highlight_delegate import BOOKMARK_COLORS_ROLE, LANDED_ROLE  # noqa: F401
+from parallel_reports import earlier_capture_warnings as _earlier_capture_warnings  # noqa: F401
 from artifact_media import (
     MediaThumbnailDelegate, WebpageThumbnailRenderer, THUMB_CELL_SIZE,
 )
@@ -40,8 +36,8 @@ from artifact_media import (
 # artifact_media.py, where it originally lived as this file's own single
 # caller.
 from media_viewer import MediaFullViewDialog
-from dialog_helpers import (move_current_item, note_label, error_label, show_item_checkboxes,
-                            ERROR_STYLE, WARNING_COLOR, ACTIVE_BUTTON_STYLE)
+from dialog_helpers import (move_current_item, note_label, show_item_checkboxes,
+                            WARNING_COLOR, ACTIVE_BUTTON_STYLE)
 import validation_store
 import parser_validation
 import parser_versions
@@ -119,7 +115,6 @@ class _ReportExtrasWorker(QThread):
         self.done.emit(self._case_dir, self._script_name, entries)
 
 
-from highlight_delegate import BOOKMARK_COLORS_ROLE, LANDED_ROLE, MEDIA_PATH_ROLE  # noqa: E402  (painted there)
 
 
 def load_report_bookmarks(conn: sqlite3.Connection, script: str) -> dict:
@@ -502,8 +497,6 @@ _ART_CHAT  = "__art_chat__:"       # one chat: <script>\x1f<key> — the report 
 
 
 # moved to parallel_reports (its worker processes use them); same names here
-from parallel_reports import (RecordingZipView as _RecordingZipView,  # noqa: E402
-                              earlier_capture_warnings as _earlier_capture_warnings)
 
 
 class RedFlagsWorker(QThread):
@@ -2400,14 +2393,6 @@ class ArtifactViewerMixin:
                 lines += ["", f"Note: {note}."]
             parts.append("\n".join(lines))
         self._load_text_preview(sep.join(parts), "Red flags")
-
-    def _art_refresh_chat_summary_text(self) -> None:
-        """Re-show the summary for whatever chat/folder is open (after a run)."""
-        target = getattr(self, '_art_summary_text_target', None)
-        showing_chat = (getattr(self, '_art_scope', None) is not None
-                        or getattr(self, '_art_chat_summary', None) is not None)
-        if target and showing_chat and self._art_stack.currentIndex() == 1:
-            self._art_show_chat_summary_text(*target)
 
     def _art_show_chat(self, script_name: str, key: str, label: str) -> None:
         """The report limited to one conversation (exact match on the

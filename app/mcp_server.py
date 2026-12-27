@@ -38,7 +38,6 @@ import re
 import shutil
 import sqlite3
 import tempfile
-import time
 from contextlib import closing
 from dataclasses import dataclass, field
 from typing import Callable
@@ -46,6 +45,7 @@ from typing import Callable
 import app_intelligence
 from db_utils import (_open_cache_db, save_app_intelligence, load_app_intelligence,
                       load_blob, save_blob, load_app_registry)
+from sqlite_carve import blob_safe
 
 MAX_ROWS = 500          # hard cap for any row-returning tool
 DEFAULT_ROWS = 100
@@ -106,15 +106,6 @@ _IDENT_RE = re.compile(r'^[A-Za-z0-9_]+$')
 
 def _clamp(limit: int) -> int:
     return max(1, min(int(limit or DEFAULT_ROWS), MAX_ROWS))
-
-
-def _blob_safe(v, _max=64):
-    """BLOB columns come back from sqlite3 as raw bytes, which the MCP
-    transport cannot JSON-serialize (breaks the whole response, not just
-    that cell) — surface size + a hex preview instead of dropping the value."""
-    if isinstance(v, (bytes, bytearray)):
-        return f'<blob {len(v)} bytes, hex: {v[:_max].hex()}{"…" if len(v) > _max else ""}>'
-    return v
 
 
 # ── Tier 3: raw SQLite access (opt-in) ──────────────────────────────────────
@@ -825,7 +816,7 @@ def build_server(ctx: CaseContext):
                                 (limit, max(0, int(offset)))).fetchall()
             return {'path': path, 'table': table, 'columns': cols,
                     'total_rows': total,
-                    'rows': [[_blob_safe(v) for v in row] for row in rows]}
+                    'rows': [[blob_safe(v) for v in row] for row in rows]}
         finally:
             conn.close()
             shutil.rmtree(tmpdir, ignore_errors=True)

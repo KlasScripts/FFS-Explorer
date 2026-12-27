@@ -1019,22 +1019,6 @@ def load_app_registry(conn: 'sqlite3.Connection') -> list:
     ]
 
 
-def load_app_registry_entry(conn: 'sqlite3.Connection', bundle_id: str) -> dict | None:
-    """Return one app_registry row (exact bundle_id match only — callers
-    wanting an app's own PluginKit extensions too should also query with
-    bundle_id LIKE '<id>.%' via load_app_registry() and filter), or None."""
-    row = conn.execute(
-        'SELECT bundle_id, display_name, team_id, bundle_container_path, '
-        'data_container_path, app_group_paths_json, has_parser '
-        'FROM app_registry WHERE bundle_id = ?', (bundle_id,)
-    ).fetchone()
-    if row is None:
-        return None
-    return {'bundle_id': row[0], 'display_name': row[1], 'team_id': row[2],
-            'bundle_container_path': row[3], 'data_container_path': row[4],
-            'app_group_paths': json.loads(row[5]), 'has_parser': bool(row[6])}
-
-
 # ── SEGB protobuf schemas (user-defined, per case) ────────────────────────────
 
 def save_segb_schema(conn: 'sqlite3.Connection', stream_key: str, schema: dict) -> None:
@@ -1165,12 +1149,6 @@ def load_media_metadata(conn: 'sqlite3.Connection') -> dict:
         if fields:
             results[ui_path] = fields
     return results
-
-
-def clear_media_metadata(conn: 'sqlite3.Connection') -> None:
-    """Delete all media_metadata rows (used before a full rescan)."""
-    conn.execute('DELETE FROM media_metadata')
-    conn.commit()
 
 
 def save_duplicate_files(conn: 'sqlite3.Connection', results: dict) -> None:
@@ -1308,12 +1286,6 @@ def load_run_history(conn: 'sqlite3.Connection', run_type: str) -> list:
          'coverage_fingerprint': r[8]}
         for r in rows
     ]
-
-
-def clear_run_log(conn: 'sqlite3.Connection', run_type: str) -> None:
-    """Delete all run_log rows for *run_type*."""
-    conn.execute('DELETE FROM run_log WHERE run_type=?', (run_type,))
-    conn.commit()
 
 
 # ── Generic blob store ────────────────────────────────────────────────────────
@@ -1931,15 +1903,6 @@ def replace_embedded_media_hits(conn: 'sqlite3.Connection', containers, hits: li
     save_embedded_media_hits(conn, hits)
 
 
-def clear_embedded_media_hits(conn: 'sqlite3.Connection') -> None:
-    """Delete every recorded embedded-media hit — used only when the
-    examiner explicitly asks to redo the scan from scratch, never
-    automatically (this table holds precious, examiner-facing findings,
-    per its own module docstring in _open_results_db)."""
-    conn.execute('DELETE FROM embedded_media_hits')
-    conn.commit()
-
-
 # ── File Browser <-> Artifact Report cross-reference ────────────────────────
 
 def clear_attachment_links_for_script(conn: 'sqlite3.Connection', script_name: str) -> None:
@@ -2036,13 +1999,6 @@ def load_nested_archive_entries(conn: 'sqlite3.Connection',
     ).fetchall()
     return [{'entry_path': r[0], 'mdate': r[1], 'size': r[2], 'file_type': r[3]}
             for r in rows]
-
-
-def clear_nested_archives(conn: 'sqlite3.Connection') -> None:
-    """Delete all nested archive records (entries first, then index)."""
-    conn.execute('DELETE FROM nested_archive_entries')
-    conn.execute('DELETE FROM nested_archives')
-    conn.commit()
 
 
 # ── Bookmarks ─────────────────────────────────────────────────────────────────
@@ -2209,16 +2165,6 @@ def load_bookmark_entries(conn: 'sqlite3.Connection', group_id: int) -> list:
 def delete_bookmark_group(conn: 'sqlite3.Connection', group_id: int) -> None:
     """Delete a bookmark group and all its entries (CASCADE handles entries)."""
     conn.execute('DELETE FROM bookmark_groups WHERE id=?', (group_id,))
-    conn.commit()
-
-
-def delete_bookmark_entry(conn: 'sqlite3.Connection',
-                          group_id: int, ui_path: str) -> None:
-    """Remove a single entry from a bookmark group."""
-    conn.execute(
-        'DELETE FROM bookmark_entries WHERE group_id=? AND ui_path=?',
-        (group_id, ui_path),
-    )
     conn.commit()
 
 

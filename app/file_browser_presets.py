@@ -66,7 +66,6 @@ import sys
 
 _cache = {"stat": None, "data": None}
 
-BUILTIN_PRESET_NAMES = ('Pictures', 'Videos', 'Graphics')
 
 
 def _builtin_media_preset(name: str, type_label: str, sort_column: str) -> dict:

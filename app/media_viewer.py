@@ -1,7 +1,6 @@
 """media_viewer.py — thumbnail worker, media grid widget, and FastZipBrowser mixin."""
 
 import hashlib
-import io
 import json
 import os
 import shutil
@@ -35,10 +34,9 @@ import off_window
 # logic for an accurate media-file count without pulling in this
 # module's own PySide6 imports — app_intelligence.py must stay Qt-free
 # (used by the MCP server too). See header_scan.py's own comment.
-from header_scan import (classify_magic, is_text, TEXT_SIZE_LIMIT,
-                         MEDIA_EXTENSIONS, VIDEO_THUMB_EXTENSIONS,
+from header_scan import (MEDIA_EXTENSIONS, VIDEO_THUMB_EXTENSIONS,
                          GRAPHIC_EXTENSIONS,
-                         TEXT_ATTACHMENT_EXTENSIONS, sniff_media_kind)
+                         sniff_media_kind)
 from PySide6.QtWidgets import (
     QWidget, QLabel, QVBoxLayout,
     QDialog, QHBoxLayout, QPushButton, QSlider, QTextEdit,
@@ -355,9 +353,6 @@ class MediaGridDelegate(QStyledItemDelegate):
     def has_result(self, ui_path: str) -> bool:
         """A thumbnail, or a known reason there is none: nothing to fetch."""
         return ui_path in self._pixmaps or ui_path in self._failed
-
-    def cached_count(self) -> int:
-        return len(self._pixmaps)
 
     def evict_except(self, keep: set) -> None:
         """Drop every cached pixmap NOT in *keep* (the current page plus

@@ -6,7 +6,7 @@ import threading
 import zipfile
 from collections import OrderedDict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from typing import Callable, Iterator
+from typing import Callable
 
 THREAD_WORKERS: int = min(8, os.cpu_count() or 4)
 
@@ -145,50 +145,6 @@ class ZipReader:
         with open(self.zip_path, 'rb') as fh:
             fh.seek(offset)
             return fh.read(read_len)
-
-    def read_chunked_at(
-        self,
-        offset: int,
-        size: int,
-        chunk_size: int = 1 * 1024 * 1024,
-        stop_fn: Callable[[], bool] | None = None,
-    ) -> Iterator[bytes]:
-        """Yield successive chunks of an entry.
-
-        stop_fn() is checked before each chunk — return True to abort.
-        A worker thread reuses its own handle (thread_handle) and seeks
-        before EVERY chunk, since this generator pauses between chunks and
-        the caller may read something else on the same thread meanwhile;
-        the main thread opens its own.
-        """
-        if size <= 0:
-            return
-        shared = thread_handle(self.zip_path)
-        if shared is not None:
-            pos = 0
-            while pos < size:
-                if stop_fn and stop_fn():
-                    return
-                read_len = min(chunk_size, size - pos)
-                shared.seek(offset + pos)
-                chunk = shared.read(read_len)
-                if not chunk:
-                    return
-                yield chunk
-                pos += read_len
-            return
-        with open(self.zip_path, 'rb') as fh:
-            fh.seek(offset)
-            pos = 0
-            while pos < size:
-                if stop_fn and stop_fn():
-                    return
-                read_len = min(chunk_size, size - pos)
-                chunk = fh.read(read_len)
-                if not chunk:
-                    return
-                yield chunk
-                pos += read_len
 
     def run_parallel(
         self,

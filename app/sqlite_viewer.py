@@ -28,7 +28,7 @@ import csv
 import os
 import shutil
 import sqlite3
-import tempfile
+from collections import OrderedDict
 
 from PySide6.QtWidgets import (
     QWidget, QLabel, QLineEdit, QComboBox, QHBoxLayout, QVBoxLayout,
@@ -93,37 +93,9 @@ _DIFF_TIP = {
     'UNFINISHED DELETE': "Live row the unfinished write was removing or moving.",
 }
 
-_JOURNAL_MAGIC = b'\xd9\xd5\x05\xf9\x20\xa1\x63\xd7'
-
 # A column a pattern-carved record was cut off before. Not NULL: the value
 # was not recovered, so the cell must not look like a stored empty value.
 _CUT_OFF = '[cut off]'
-
-
-def _journal_pages(data: bytes) -> list[tuple[int, bytes]]:
-    """(page number, page image) for each record in a rollback journal.
-
-    The header is 28 bytes: magic, record count, nonce, original page
-    count, sector size, page size. Records start at the sector size and
-    are page number (4), the page as it was before the change, and a
-    checksum (4). Records are read to the end of the file, so the count
-    in the header (often 0 in a journal left behind) is not relied on.
-    """
-    import struct
-    if len(data) < 28 or data[:8] != _JOURNAL_MAGIC:
-        return []
-    _n, _nonce, _orig, sector, page_size = struct.unpack('>IIIII', data[8:28])
-    if not page_size or not sector or page_size & (page_size - 1):
-        return []
-    out = []
-    off = sector
-    step = page_size + 8
-    while off + step <= len(data):
-        page_no = struct.unpack('>I', data[off:off + 4])[0]
-        if page_no:
-            out.append((page_no, data[off + 4:off + 4 + page_size]))
-        off += step
-    return out
 
 
 class CellChange:
@@ -1188,12 +1160,6 @@ class SqliteViewerMixin:
             for r in cur:
                 m[('row', tuple(r))] = tuple(r)
         return columns, m
-
-    def _sql_file_bytes(self, path: str | None) -> bytes:
-        if not path or not os.path.isfile(path):
-            return b''
-        with open(path, 'rb') as f:
-            return f.read()
 
     def _recovered_rows(self, table: str, columns: list,
                         before_map: dict, after_map: dict) -> list:

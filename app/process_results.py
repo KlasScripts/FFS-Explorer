@@ -18,7 +18,6 @@ from header_scan_helpers import HEADER_SCAN_STOPPED_KEY
 from header_scan_helpers import _HEADER_SCAN_TIER_COVERAGE
 from header_scan_helpers import _header_scan_staleness
 from header_scan_helpers import _save_header_scan_count
-from itertools import islice
 from process_stages import _disambiguated_names
 from process_stages import _read_embedded_media
 from process_stages import _read_nested_archives
@@ -53,10 +52,6 @@ def _read_attachment_links(case_dir: str) -> dict:
 
 
 class ProcessResultsMixin:
-    def _on_header_scan_progress(self, remaining: int):
-        if remaining > 0:
-            self.status_bar.showMessage(f"Scanning headers: {remaining:,} files remaining…")
-
     def _on_header_types_cleared(self):
         """Called before a rescan — clear in-memory overrides and refresh.
 

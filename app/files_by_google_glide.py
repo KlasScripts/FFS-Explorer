@@ -38,15 +38,7 @@ RECENTS = "Recents (home screen)"
 GRID = "Grid tile (category view)"
 LIST = "List row (folder or category list)"
 VIEWER = "Full-screen viewer"
-KINDS = (SCAN, RECENTS, GRID, LIST, VIEWER)
 TILE_KINDS = frozenset({SCAN, RECENTS, GRID, LIST})
-KIND_FIELDS = {
-    SCAN: "thumb_indexing_scan",
-    RECENTS: "thumb_recents_home",
-    GRID: "thumb_grid_scrolled_into_view",
-    LIST: "thumb_list_row",
-    VIEWER: "thumb_viewer_full_size",
-}
 
 # Link-source labels (shown in reports).
 SOURCE_INDEX = "Index"
@@ -533,17 +525,6 @@ def link_all(paths, app_base_ui: str) -> tuple[dict, dict]:
     if shared is not None:      # the run's other Files reports reuse it
         shared[key] = (entries, linked)
     return entries, linked
-
-
-def thumbs_by_file(linked: dict, entries: dict, key: str) -> dict:
-    """{file_dict[key]: {kind: [ui_path, ...]}} for building per-file columns."""
-    out = {}
-    for name, (kind, f, _dims) in linked.items():
-        k = f.get(key)
-        if k is None:
-            continue
-        out.setdefault(k, {}).setdefault(kind, []).append(entries[name]["ui_path"])
-    return out
 
 
 def _size_px(size) -> str:

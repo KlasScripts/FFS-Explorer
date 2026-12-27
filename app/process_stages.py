@@ -1689,12 +1689,3 @@ def leveldb_index(case_dir, jobs: list, version: str, *, failed=None, progress=N
                     progress(i + 1, total)
     return failed, cancelled
 
-
-def save_leveldb_full_pass_marker(case_dir, version: str) -> None:
-    """The "a full pass is on record" marker (leveldb_index_on_record),
-    written only when every folder was indexed and the run not cancelled."""
-    try:
-        with closing(_open_cache_db(case_dir)) as db:
-            save_blob(db, 'leveldb_search_index_version', '1', version.encode())
-    except Exception as exc:
-        startup_log.message('WARNING', f"LevelDB index: marker not saved ({exc})")

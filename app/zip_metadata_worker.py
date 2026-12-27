@@ -9,7 +9,6 @@ import os
 import startup_log
 import threading
 import time
-import traceback
 from adapters import FfsAdapter
 from contextlib import closing
 from db_utils import OldSchemaError, _open_cache_db, _open_results_db, check_cache_schema, check_results_schema, complete_run_log, load_folder_data, load_guid_bundle_map, open_blob, start_run_log
@@ -18,6 +17,7 @@ from file_table import ZipPaths as _ft_ZipPaths
 from file_table_model import _meta_col_keys_for
 from file_types import _get_file_type
 from process_stages import _disambiguated_names, _read_embedded_media, _read_nested_archives
+from stage_host import end_process_tree
 from zip_cd_cache import is_valid as _cd_cache_valid, matches_archive as _cd_matches_archive, save as _cd_cache_save
 from PySide6.QtCore import QThread, Signal
 
@@ -88,44 +88,6 @@ class _OpenCancelled(Exception):
     """The open was cancelled: a newer open replaced it (_retire_worker) or
     the window is closing. ZipMetadataWorker.run ends without a tree and
     without saving."""
-
-
-def _end_process_tree(proc, grace: float = 2.0) -> None:
-    """End a child process and every process it started. Terminating only
-    the child leaves its worker pool running on its own: a spawned
-    ProcessPoolExecutor's workers outlived their terminated owner (checked
-    2026-11-28, review of the first open), and they are then no longer
-    the app's. The child is paused first, so it cannot start another while
-    its processes are listed (psutil); without psutil only the child is
-    ended."""
-    kids = []
-    try:
-        import psutil
-        p = psutil.Process(proc.pid)
-        try:
-            p.suspend()
-        except Exception:
-            pass
-        kids = p.children(recursive=True)
-    except Exception:
-        pass
-    for k in kids:
-        try:
-            k.kill()
-        except Exception:
-            pass
-    try:
-        if proc.is_alive():
-            proc.kill()
-        proc.join(grace)
-    except Exception:
-        pass
-    if kids:
-        try:
-            import psutil
-            psutil.wait_procs(kids, timeout=grace)
-        except Exception:
-            pass
 
 
 def _nested_inject_plan(archives, metadata=None) -> dict | None:
@@ -315,7 +277,7 @@ class ZipMetadataWorker(QThread):
                 if self.isInterruptionRequested():
                     # with the workers it started; the open stops here (the
                     # caller tells an early parse child to stop)
-                    _end_process_tree(proc)
+                    end_process_tree(proc, wait_children=True)
                     raise _OpenCancelled()
             if proc.exitcode != 0:
                 # The index write is atomic, so nothing half-written is
@@ -640,7 +602,7 @@ class ZipMetadataWorker(QThread):
             try:
                 early[0].join(timeout=2)
                 if early[0].is_alive():
-                    _end_process_tree(early[0])
+                    end_process_tree(early[0], wait_children=True)
                 early[1].close()
             except Exception:
                 pass
@@ -694,11 +656,11 @@ class ZipMetadataWorker(QThread):
                 # _parse_child): not waited for here; the tier count waits
                 _PARSE_TAILS[self.case_dir] = proc
             elif cancelled:
-                _end_process_tree(proc)
+                end_process_tree(proc, wait_children=True)
             else:
                 proc.join(timeout=10)
                 if proc.is_alive():
-                    _end_process_tree(proc)
+                    end_process_tree(proc, wait_children=True)
         if cancelled:
             # not False: that would start the parse again in this thread
             raise _OpenCancelled()
@@ -846,7 +808,7 @@ class ZipMetadataWorker(QThread):
             # build were ended with the processes they started
             early, self._early_parse = getattr(self, '_early_parse', None), None
             if early is not None:          # told to go just before the cancel
-                _end_process_tree(early[0])
+                end_process_tree(early[0], wait_children=True)
             self.status_update.emit("Open cancelled.")
         except Exception as e:
             self.status_update.emit(f"Error: {str(e)}")

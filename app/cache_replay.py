@@ -30,7 +30,6 @@ import csv
 import datetime as _dt
 import io
 import os
-import re
 import time
 
 SCHEME = b'ffscache'
@@ -108,7 +107,7 @@ def open_replay(parent, index_path: str, url: str, cached_time, *, on_screen: bo
                                    QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout)
     from PySide6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile, QWebEngineScript,
                                          QWebEngineSettings, QWebEngineUrlRequestInterceptor,
-                                         QWebEngineUrlRequestJob, QWebEngineUrlSchemeHandler)
+                                         QWebEngineUrlSchemeHandler)
     from PySide6.QtWebEngineWidgets import QWebEngineView
     import replay_store
 

@@ -1533,10 +1533,9 @@ def _wal_latest_page_images(wal: bytes, page_size: int) -> dict[int, bytes]:
 def blob_safe(v, _max=64):
     """BLOB-typed record values decode as raw bytes, same as a live BLOB
     column read through sqlite3 — callers writing carved output to JSON,
-    a DB TEXT column, or an MCP response need this same treatment as
-    mcp_server._blob_safe (kept as a separate copy: this module has no
-    dependency on mcp_server, and forensic carving output must not require
-    the MCP server to even be importable)."""
+    a DB TEXT column, or an MCP response (mcp_server imports this) need
+    the size and a hex preview instead. This module must not depend on
+    mcp_server."""
     if isinstance(v, (bytes, bytearray)):
         return f'<blob {len(v)} bytes, hex: {v[:_max].hex()}{"…" if len(v) > _max else ""}>'
     return v

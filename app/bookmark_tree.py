@@ -27,14 +27,15 @@ Report rows and log records are bookmark_records
 """
 
 from contextlib import closing
-from datetime import datetime, timezone
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QMenu,
-    QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QTreeWidget,
+    QPlainTextEdit, QTableWidget, QTableWidgetItem, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
+
+from report_search import utc_text
 
 ROLE = Qt.ItemDataRole.UserRole
 ROW_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -137,12 +138,6 @@ class BookmarkTree(QTreeWidget):
 
     def minimumSizeHint(self):
         return QSize(super().minimumSizeHint().width(), 0)
-
-
-def _utc(seconds):
-    if seconds is None:
-        return ""
-    return datetime.fromtimestamp(seconds, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def _common_folder(paths, folder_map):
@@ -688,7 +683,7 @@ class BookmarkViewMixin:
             if row["part"] == "artifacts":
                 where = ""          # the report is in Name / Report; its script name means nothing here
             cells = (row.get("group") or "", row["type"], row["name"],
-                     _utc(row["time"]), row["detail"], where)
+                     utc_text(row["time"]), row["detail"], where)
             for c, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 if c == 0:
@@ -788,7 +783,7 @@ class BookmarkViewMixin:
         record = row.get("record") or {}
         when = record.get("record_time") if record else row.get("time")
         lines = [record.get("source_label") or record.get("source") or row.get("name") or "",
-                 f"Time: {_utc(when)}", ""]
+                 f"Time: {utc_text(when)}", ""]
         for key, value in (record.get("data") or {}).items():
             if value not in (None, ""):
                 lines.append(f"{key}: {value}")
@@ -943,7 +938,7 @@ class BookmarkViewMixin:
         dialog.resize(760, 480)
         text = QPlainTextEdit(dialog)
         text.setReadOnly(True)
-        lines = [f"{record['source_label'] or record['source']}", f"Time: {_utc(record['record_time'])}",
+        lines = [f"{record['source_label'] or record['source']}", f"Time: {utc_text(record['record_time'])}",
                  f"Bookmarked: {record['bookmarked_at']} UTC", ""]
         lines += [f"{key}: {value}" for key, value in record["data"].items() if value not in (None, "")]
         text.setPlainText("\n".join(lines))

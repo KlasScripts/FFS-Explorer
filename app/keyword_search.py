@@ -1488,7 +1488,6 @@ class SearchProgressDialog(QDialog):
         self.setModal(True)
         self.setMinimumWidth(480)
         self.setMinimumHeight(260)
-        self._interrupted = False
 
         layout = QVBoxLayout(self)
         layout.setSpacing(8)
@@ -1557,7 +1556,6 @@ class SearchProgressDialog(QDialog):
         self._cancel_btn.setText("Close")
 
     def mark_interrupted(self, n_files: int):
-        self._interrupted = True
         if self._bar.maximum() == 0:
             self._bar.setRange(0, 1)
             self._bar.setValue(0)
@@ -1565,10 +1563,6 @@ class SearchProgressDialog(QDialog):
             f"Partial search — interrupted  "
             f"({n_files:,} file{'s' if n_files != 1 else ''} with hits)")
         self._cancel_btn.setText("Close")
-
-    @property
-    def was_interrupted(self) -> bool:
-        return self._interrupted
 
     def _on_cancel(self):
         if self._cancel_btn.text() == "Close":

@@ -8,6 +8,7 @@ from collections import Counter
 from itertools import chain
 
 from ccl_segb.ccl_segb import read_segb_stream
+from sql_recipe import _decl
 
 _LOG = logging.getLogger(__name__)
 
@@ -123,11 +124,6 @@ def biome_segment(path, streams):
             if len(rest) == 2 and rest[0] == "tombstone" and rest[1] and not rest[1].startswith("."):
                 return "tombstone"
     return None
-
-
-def _decl(decl, name, default=None):
-    value = decl.get(name) if isinstance(decl, dict) else getattr(decl, name, None)
-    return default if value is None else value
 
 
 def _streams(decl):

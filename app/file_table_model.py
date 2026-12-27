@@ -4,7 +4,6 @@ import nested_archive
 import off_window
 from bg_pools import _BG_POOL
 from file_table import any_set as _ft_any_set
-from functools import partial
 from operator import itemgetter
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPersistentModelIndex, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont
@@ -607,11 +606,6 @@ class FileTableModel(QAbstractTableModel):
         seen = {r[0][col] for r in self._all_rows
                 if col < len(r[0]) and r[0][col]}
         return sorted(seen)
-
-    def set_type_filter(self, show_files: bool, show_folders: bool, **filter_args):
-        self._show_files   = show_files
-        self._show_folders = show_folders
-        self.set_filter(**filter_args)
 
     # ── sorting ──────────────────────────────────────────────────────────────
 

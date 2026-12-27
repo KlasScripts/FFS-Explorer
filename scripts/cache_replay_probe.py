@@ -22,7 +22,7 @@ ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path[:0]=[
 from app.webkit_cache import iter_records, sniff_type
 from PySide6.QtCore import QUrl, QTimer, Qt, QBuffer, QByteArray, QIODevice
 from PySide6.QtWebEngineCore import (QWebEngineUrlScheme, QWebEngineUrlSchemeHandler, QWebEngineUrlRequestInterceptor,
-    QWebEngineProfile, QWebEnginePage, QWebEngineSettings, QWebEngineUrlRequestJob, QWebEngineScript)
+    QWebEngineProfile, QWebEnginePage, QWebEngineSettings, QWebEngineScript)
 SCHEME=b'ffscache'
 sch=QWebEngineUrlScheme(SCHEME); sch.setSyntax(QWebEngineUrlScheme.Syntax.HostAndPort)
 sch.setDefaultPort(80)

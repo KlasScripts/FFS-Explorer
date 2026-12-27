@@ -59,21 +59,6 @@ def is_valid(zip_path: str, case_dir: str) -> bool:
 
 # ── Internal: find and extract the CD from the source zip ────────────────────
 
-def _read_chunks(fh, total: int, progress_cb=None) -> bytes:
-    chunk = 1 << 23   # 8 MiB per read — larger requests amortise network latency
-    buf = bytearray()
-    done = 0
-    while done < total:
-        data = fh.read(min(chunk, total - done))
-        if not data:
-            break
-        buf.extend(data)
-        done += len(data)
-        if progress_cb:
-            progress_cb(done, total)
-    return bytes(buf)
-
-
 def _cd_location(fh) -> tuple:
     """(is_zip64, version_made, version_needed, entries_this, entries_total,
     cd_size, cd_offset) from the archive's end records, read from the open

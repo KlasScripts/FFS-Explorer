@@ -6,6 +6,7 @@ a temporary diagnostics folder and triggers an abort on a different thread.
 import os
 import subprocess
 import sys
+import textwrap
 import tempfile
 import time
 

@@ -34,7 +34,6 @@ from zip_cd_cache import load as _zcd_load
 import artifact_categories
 import os
 import parallel_reports
-import parser_versions
 import time
 
 

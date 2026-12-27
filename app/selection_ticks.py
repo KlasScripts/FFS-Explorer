@@ -11,7 +11,6 @@ import startup_log
 from PySide6.QtCore import QModelIndex, Qt, QTimer
 from PySide6.QtGui import QStandardItem
 from file_table_model import FileTableModel
-from functools import partial
 from itertools import chain, islice
 from lazy_selection_model import _run_in_slices, _SLICE, _sorted_in_slices
 from selection_state import (

@@ -685,10 +685,6 @@ class ProcessDialog(QDialog):
         """process_stages.media_metadata_on_record for this case."""
         return process_stages.media_metadata_on_record(self._case_dir)
 
-    def _embedded_media_on_record(self) -> bool:
-        """process_stages.embedded_media_on_record for this case."""
-        return process_stages.embedded_media_on_record(self._case_dir)
-
     def _load_last_dedup_run(self) -> dict | None:
         if not self._case_dir:
             return None
@@ -1896,12 +1892,6 @@ class ProcessDialog(QDialog):
         self._embedded_media_worker.progress.connect(self._on_embedded_media_progress)
         self._embedded_media_worker.finished_scan.connect(self._on_embedded_media_finished)
         self._embedded_media_worker.start()
-
-    def _header_type_overrides_snapshot(self) -> dict:
-        """The header types the stages go by, read fresh from the case
-        folder (process_stages.header_type_overrides): a stage earlier in
-        this same run may just have changed them."""
-        return process_stages.header_type_overrides(self._case_dir)
 
     def _show_embedded_media_skip_list_dialog(self):
         EmbeddedMediaSkipListDialog(

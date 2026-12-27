@@ -45,7 +45,7 @@ import io
 import os
 import re
 
-from zip_reader import ZipReader, thread_handle
+from zip_reader import ZipReader
 from archive_slice import _LazyZipSlice  # noqa: E402,F401  (moved, same names)
 
 
@@ -688,7 +688,6 @@ def scan_local_candidates(
         first and pass the bytes).
       - raw bytes (bytes) — still accepted."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
-    from zip_reader import read_nested_entry
     results: dict = {}
     total = len(candidates)
     if total == 0:

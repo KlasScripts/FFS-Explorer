@@ -21,7 +21,6 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate
 
 from db_utils import _open_cache_db
-from media_viewer import sniff_media_kind
 
 THUMB_CELL_SIZE = 64
 _PAD = 6

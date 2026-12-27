@@ -55,7 +55,6 @@ from collections.abc import MutableMapping, Set
 
 import msgpack
 
-from zip_index import _hash_table
 
 
 def _table_of(enc: list) -> array:

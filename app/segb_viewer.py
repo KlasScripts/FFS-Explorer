@@ -32,7 +32,7 @@ from google.protobuf.message import DecodeError
 from PySide6.QtWidgets import (
     QWidget, QLabel, QVBoxLayout, QHBoxLayout, QSplitter, QTableView,
     QTreeView, QPushButton, QFileDialog, QHeaderView, QAbstractItemView,
-    QDialog, QPlainTextEdit, QDialogButtonBox, QMessageBox, QCheckBox,
+    QDialog, QPlainTextEdit, QDialogButtonBox, QCheckBox,
 )
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QStandardItemModel, QStandardItem, QColor, QBrush

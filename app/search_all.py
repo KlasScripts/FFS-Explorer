@@ -28,7 +28,6 @@ PART_MODES = {"names": "names", "content": "keyword", "unified_log": "unified_lo
 NAMES_COLUMNS = ("Name", "Kind", "Path")
 NAMES_LIMIT = 50_000           # rows put in the names table; the tree says when more were found
 PATH_ROLE = Qt.ItemDataRole.UserRole + 1
-PART_ROLE = Qt.ItemDataRole.UserRole
 import itertools as _itertools
 _KEEP_SEQ = _itertools.count(1)
 TREE_PARTS = ("names", "reports")   # a Tree view of their own in Search All

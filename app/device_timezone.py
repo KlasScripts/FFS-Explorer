@@ -483,14 +483,6 @@ def detect_handset_zone_info(zip_path: str, adapter, case_dir: str | None = None
         return None
 
 
-def detect_handset_zone(zip_path: str, adapter, case_dir: str | None = None) -> str | None:
-    """The phone's own configured IANA zone name (e.g. 'America/New_York'),
-    or None: iOS db/timezone/localtime, Android persist.sys.timezone. A
-    snapshot at extraction only. See detect_handset_zone_info."""
-    info = detect_handset_zone_info(zip_path, adapter, case_dir)
-    return (info or {}).get('zone') or None
-
-
 _UFD_DATE_RE = re.compile(
     r'(\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2})\s*\(([+-]?\d+)\)\s*$')
 
@@ -645,13 +637,6 @@ def _offset_text(minutes: int) -> str:
     sign = '+' if minutes >= 0 else '−'
     hh, mm = divmod(abs(int(minutes)), 60)
     return f"UTC{sign}{hh:02d}:{mm:02d}"
-
-
-def _zone_offset_minutes(zone: str, when_utc: datetime):
-    try:
-        return int(when_utc.astimezone(ZoneInfo(zone)).utcoffset().total_seconds() // 60)
-    except Exception:
-        return None
 
 
 def case_archive_detect(settings: dict, zip_path: str, case_dir: str):

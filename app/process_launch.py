@@ -12,7 +12,6 @@ from process_dialog import ProcessDialog
 from process_stage_workers import LevelDbIndexWorker
 from process_stages import _discover_all_archives
 from process_stages import _leveldb_index_rows_version
-import file_table
 import startup_log
 import time
 
@@ -110,13 +109,6 @@ class ProcessLaunchMixin:
             already_indexed = set()
         unindexed = [p for p in all_paths if p not in already_indexed]
         return all_paths, unindexed
-
-    def _undecoded_leveldb_folder_count(self) -> int:
-        """Number of real LevelDB/IndexedDB folders not yet indexed for
-        Keyword Search — used by the Search Coverage reminder exactly the
-        way _unextracted_archive_count already is for nested archives."""
-        _, unindexed = self._leveldb_search_coverage()
-        return len(unindexed)
 
     def _index_leveldb_folders_batched(self, ui_paths: list, on_progress=None, on_done=None,
                                        cancel_check=None):

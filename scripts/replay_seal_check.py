@@ -11,7 +11,7 @@ page's clock (must be the cache time) and the replay log. 2026-12-01: pass.
 Not a pytest test: the seal's Chromium flags must be set before the
 QApplication, which a shared test process cannot guarantee.
 """
-import os, sys, socket, threading, time, json, tempfile
+import os, sys, socket, threading, time, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path[:0] = [ROOT, ROOT + "/app"]
 HITS = []
 def tcp(port):

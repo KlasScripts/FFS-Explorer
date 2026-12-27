@@ -10,7 +10,6 @@ file_size is the uncompressed byte count; it gates the full-text check.
 """
 
 import parent_watch
-import struct
 
 from zip_reader import ZipReader
 

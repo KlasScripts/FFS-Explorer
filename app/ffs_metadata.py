@@ -19,8 +19,6 @@ so a spawned child never has to drag Qt parsing logic along the critical path.
 import os
 import re
 import time
-import zipfile
-from collections import defaultdict
 from contextlib import closing
 from itertools import islice
 

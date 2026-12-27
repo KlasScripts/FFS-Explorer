@@ -28,7 +28,6 @@ _HEX_ASCII_START   = _HEX_OFFSET_COLS + _HEX_GROUPS * _HEX_GROUP_STRIDE - 2 + 2
 INITIAL_HEX_BYTES       = 16384   # bytes shown immediately on open
 HEX_PAGE_BYTES          = 32768   # bytes loaded per scroll page
 MAX_HEX_HIGHLIGHT_BYTES = 512     # cap on simultaneous byte highlights
-HIT_WINDOW_BEFORE       = 8192    # bytes before a search hit to load initially
 HIT_WINDOW_AFTER        = 8192    # bytes after a search hit to load initially
 
 # Precomputed table: maps each byte value to its printable ASCII char or '.'

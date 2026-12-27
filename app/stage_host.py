@@ -593,9 +593,14 @@ def kill_with_this_process(pid: int) -> bool:
         return False
 
 
-def end_process_tree(proc, grace: float = 2.0) -> None:
-    """End *proc* and every process it started (paused first, so it cannot
-    start another while they are listed)."""
+def end_process_tree(proc, grace: float = 2.0, wait_children: bool = False) -> None:
+    """End *proc* and every process it started. Terminating only the child
+    leaves its worker pool running on its own: a spawned
+    ProcessPoolExecutor's workers outlived their terminated owner (checked
+    2026-11-28, review of the first open). The child is paused first, so it
+    cannot start another while its processes are listed (psutil); without
+    psutil only the child is ended. *wait_children*: also wait up to *grace*
+    seconds for the processes it started to be gone."""
     kids = []
     try:
         import psutil
@@ -618,6 +623,12 @@ def end_process_tree(proc, grace: float = 2.0) -> None:
         proc.join(grace)
     except Exception:
         pass
+    if kids and wait_children:
+        try:
+            import psutil
+            psutil.wait_procs(kids, timeout=grace)
+        except Exception:
+            pass
 
 
 # ── The child's side ────────────────────────────────────────────────────────

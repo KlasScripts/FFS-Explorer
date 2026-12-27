@@ -53,7 +53,7 @@ never take down the whole parser run.
 import re
 import struct
 import zlib
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin
 
 from artifact_runner import decompress_http_body as _decompress_body
 

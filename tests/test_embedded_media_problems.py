@@ -2,6 +2,7 @@
 import os
 import sqlite3
 import sys
+import zipfile
 from contextlib import closing
 
 import pytest
@@ -11,6 +12,7 @@ import db_utils  # noqa: E402
 import embedded_media_scan as ems  # noqa: E402
 import process_stages  # noqa: E402
 import sqlite_recovery  # noqa: E402
+from zip_cd_cache import CachedZipView  # noqa: E402
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'\x00\x00\x00\rIHDR' + b'\x01' * 6000
 
@@ -180,11 +182,23 @@ def test_errors_name_the_table_not_the_scans_own_copy(tmp_path):
     assert 'table b not fully read (database disk image is malformed)' in problems
 
 
-def test_a_folder_named_like_a_database_is_not_a_file(monkeypatch):
+def test_a_folder_named_like_a_database_is_not_a_file(tmp_path):
+    """With the app's own archive reader: a stand-in set here hid that the
+    reader has no "in", which stopped the whole stage (2026-12-27)."""
     class Adapter:
         resolve = staticmethod(lambda p: 'fs/' + p)
-    monkeypatch.setattr(process_stages, '_resolve_file_candidates', lambda *a, **k: [('b.db', 10, 20)])
+    path = str(tmp_path / 'x.zip')
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_STORED) as z:
+        z.writestr('fs/a.db/', b'')
+        z.writestr('fs/b.db', b'twenty bytes of data')
+    with zipfile.ZipFile(path) as z:
+        view = CachedZipView(path, z.infolist())
     jobs = process_stages._build_sweep_jobs(
-        'x.zip', {}, Adapter, None, {}, {'fs/a.db/', 'fs/b.db'},
+        path, {}, Adapter, None, {}, view,
         [('sqlite', 'a.db'), ('sqlite', 'b.db'), ('sqlite', 'gone.db')], 'd', 's')
-    assert sorted((j[1], j[4]) for j in jobs) == [('b.db', ('zip', 'x.zip', 10, 20)), ('gone.db', None)]
+    places = {j[1]: j[4] for j in jobs}
+    assert sorted(places) == ['b.db', 'gone.db'] and places['gone.db'] is None
+    kind, zip_path, offset, size = places['b.db']
+    with open(zip_path, 'rb') as f:
+        f.seek(offset)
+        assert (kind, f.read(size)) == ('zip', b'twenty bytes of data')

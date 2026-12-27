@@ -997,8 +997,12 @@ def _build_sweep_jobs(zip_path, ui_metadata, ffs_adapter, delta, unpacked, z,
     jobs = []
     for kind, ui_path in candidates:
         main = source(ui_path)
-        if main is None and ffs_adapter.resolve(ui_path) + '/' in z:
-            continue
+        if main is None:
+            try:
+                z.getinfo(ffs_adapter.resolve(ui_path) + '/')
+                continue                 # a folder
+            except KeyError:
+                pass                     # not in the zip: said to be missing
         wal = source(ui_path + '-wal') if kind == 'sqlite' else None
         journal = source(ui_path + '-journal') if kind == 'sqlite' else None
         partner = None

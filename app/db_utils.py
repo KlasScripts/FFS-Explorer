@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from contextlib import contextmanager
 import time
 
 import msgpack
@@ -1058,6 +1059,25 @@ def delete_segb_schema(conn: 'sqlite3.Connection', stream_key: str) -> None:
 
 # ── Header types ──────────────────────────────────────────────────────────────
 
+class ResultsNotSaved(Exception):
+    """Results could not be written to the case folder, so the work that
+    made them is not finished. The message names what and why, and holds no
+    path or evidence text, so it may go in the shareable log."""
+
+
+@contextmanager
+def must_save(what: str):
+    """Around a write that has to succeed: any error becomes
+    ResultsNotSaved("<what> could not be saved (<reason>)"). A stage whose
+    save failed must never go on to be recorded as complete."""
+    try:
+        yield
+    except Exception as exc:
+        reason = (str(exc) if isinstance(exc, sqlite3.Error)
+                  else getattr(exc, 'strerror', None) or type(exc).__name__)
+        raise ResultsNotSaved(f'{what} could not be saved ({reason})') from exc
+
+
 def save_header_types(conn: 'sqlite3.Connection', types: dict) -> None:
     """Persist {ui_path: detected_type} into the header_types table."""
     conn.executemany(
@@ -1157,17 +1177,16 @@ def save_duplicate_files(conn: 'sqlite3.Connection', results: dict) -> None:
     since group membership genuinely changes between runs (a file that WAS
     a duplicate last time may not be any more) and a stale row claiming an
     outdated duplicate count would be a real correctness problem, not just
-    cosmetic staleness."""
-    clear_duplicate_files(conn)
-    if not results:
-        return
-    conn.executemany(
-        'INSERT INTO duplicate_files (ui_path, md5, size, group_size) '
-        'VALUES (?, ?, ?, ?)',
-        [(ui_path, v['md5'], v['size'], v['group_size'])
-         for ui_path, v in results.items()],
-    )
-    conn.commit()
+    cosmetic staleness. One transaction: if the save fails, the earlier
+    results stay."""
+    with conn:
+        conn.execute('DELETE FROM duplicate_files')
+        conn.executemany(
+            'INSERT INTO duplicate_files (ui_path, md5, size, group_size) '
+            'VALUES (?, ?, ?, ?)',
+            [(ui_path, v['md5'], v['size'], v['group_size'])
+             for ui_path, v in results.items()],
+        )
 
 
 def load_duplicate_files(conn: 'sqlite3.Connection') -> dict:
@@ -1193,12 +1212,6 @@ def load_possible_duplicates(conn: 'sqlite3.Connection') -> dict:
             "WHERE md5 LIKE 'possible:%'"):
         results[ui_path] = {'md5': md5, 'size': size, 'group_size': group_size}
     return results
-
-
-def clear_duplicate_files(conn: 'sqlite3.Connection') -> None:
-    """Delete all duplicate_files rows (used before a full rescan)."""
-    conn.execute('DELETE FROM duplicate_files')
-    conn.commit()
 
 
 def count_duplicate_groups(conn: 'sqlite3.Connection') -> int:
@@ -1900,7 +1913,7 @@ def replace_embedded_media_hits(conn: 'sqlite3.Connection', containers, hits: li
             part = containers[i:i + 500]
             conn.execute('DELETE FROM embedded_media_hits WHERE source_ui_path IN (%s)'
                          % ','.join('?' * len(part)), part)
-    save_embedded_media_hits(conn, hits)
+        save_embedded_media_hits(conn, hits)
 
 
 # ── File Browser <-> Artifact Report cross-reference ────────────────────────

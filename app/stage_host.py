@@ -681,6 +681,7 @@ def _child_main(conn, settings: dict) -> None:
     except Exception:
         pass
     import process_stages
+    from db_utils import ResultsNotSaved
     _apply_settings(settings)
     send(('ready',))
 
@@ -699,6 +700,8 @@ def _child_main(conn, settings: dict) -> None:
                                              lambda key, items: send(('part', cid, key, items)))))
         except process_stages.StageSkipped as exc:
             send(('skipped', cid, str(exc)))
+        except ResultsNotSaved as exc:
+            send(('error', cid, str(exc)))
         except BaseException as exc:
             where = traceback.extract_tb(exc.__traceback__)
             at = ' <- '.join(f'{os.path.basename(f.filename)}:{f.lineno} {f.name}'

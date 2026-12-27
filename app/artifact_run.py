@@ -240,7 +240,8 @@ class ArtifactRunnerWorker(QThread):
                            if getattr(module, 'device_wide', False) else None)
             return start_run_log(case_conn, f'artifact_{script_name}',
                                  parser_version=version, coverage_fingerprint=fingerprint)
-        except Exception:
+        except Exception as exc:
+            self.log.emit(f"  This run could not be recorded in the case ({exc}).")
             return None
 
     def _report_error(self, case_conn, run_id, error):
@@ -271,8 +272,9 @@ class ArtifactRunnerWorker(QThread):
         if run_id is not None:
             try:
                 complete_run_log(case_conn, run_id, processed=count, output_rows=count)
-            except Exception:
-                pass
+            except Exception as exc:
+                self.log.emit(f"  The run could not be recorded as complete ({exc}); "
+                              "run this report again.")
 
     def _write_page_rows(self, case_conn, script_name, module, rows):
         """A cache pages report's rows: the page check (window's web views),

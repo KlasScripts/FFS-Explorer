@@ -132,7 +132,10 @@ def _header_dialog(main, case, cancelled):
         _adapter=None, header_scan_done=_Sig(), header_scan_tier_done=_Sig(),
         _chk_nested=_Chk(False), _cancel_all=False, _status_label=_Label(),
         continued=0)
-    attrs['_on_header_done'] = PD._on_header_done
+    for name in ('_on_header_done', '_record_header_scan', '_on_stage_failed'):
+        attrs[name] = getattr(PD, name)
+    attrs['_stage_failures'] = []
+    attrs['_record_no_header_tier'] = staticmethod(PD._record_no_header_tier)
     attrs['_continue_after_nested'] = lambda self: setattr(self, 'continued', self.continued + 1)
     attrs['_stage_checkbox'] = lambda self, st: _Chk()
     return type('FakePD', (), attrs)()
@@ -150,6 +153,8 @@ def test_stopped_header_scan_leaves_no_tier_complete(main, tmp_path, monkeypatch
         save_case_setting(db, 'header_scan_tier', '1')
         save_case_setting(db, 'header_scan_complete_tier', '1')
     d = _header_dialog(main, case, cancelled=True)
+    with closing(_open_results_db(case)) as db:
+        d._record_no_header_tier(db)       # _start_header_scan, before it clears
     d._on_header_done({'a': 'Picture'})
     assert _settings(case) == {'header_scan_tier': '0', 'header_scan_complete_tier': '0',
                                'header_scan_stopped': '1'}

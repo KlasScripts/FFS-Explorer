@@ -416,6 +416,11 @@ File order, top to bottom:
   `FFS_VERSION`: the release zip is named with it
   (`ffs-explorer-windows-v0.50.21.zip`; the exe names stay fixed) and it
   ships as `_internal/version.txt` for the window title (`app/version.py`).
+- `.github/workflows/checks.yml` runs on every push: the tests on Windows and
+  macOS (`scripts/run_tests.py`, each file in its own process; the same
+  command works locally), `ruff check .` (`ruff.toml`) and
+  `scripts/check_claude_md.py`. A test may only fail if it is listed with
+  its reason in `tests/known_failures.txt`.
 - It must bundle `app/ccl_segb` (vendored) and the config seeds.
 - Every `app/` module and everything an `artifacts/` script imports is
   added to `hiddenimports` from the source (`scripts/frozen_imports.py`):
@@ -512,6 +517,10 @@ are then turned into GitHub issues and deleted from the inbox. Use `gh`.
   (when the examiner did something) are local with an explicit offset.
 - **Tab state:** preserved per `_on_center_tab_changed`; the shared preview
   panel needs a per-tab resync (`ASSUMPTIONS.md` A-57).
+- **A save that must succeed** goes inside `db_utils.must_save("what")`: an
+  error becomes `ResultsNotSaved` and the stage fails with the reason. Never
+  `except: pass` around a write; record "complete" or "scanned" only after
+  the results are saved. Tests: `tests/test_failed_saves.py`.
 - **Escalate, never silently truncate or discard:** say when a list is
   capped; label low-confidence items with the reason.
 - **Validation:** check against ground truth, not the tool's own citations.

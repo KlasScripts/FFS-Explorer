@@ -39,7 +39,7 @@ import nested_archive
 import off_window
 import startup_log
 import webkit_cache
-from db_utils import (_open_cache_db, _open_results_db,
+from db_utils import (_open_cache_db, _open_results_db, must_save,
                       save_blob, load_blob,
                       save_header_types, load_header_types,
                       save_media_metadata, save_duplicate_files,
@@ -105,10 +105,12 @@ def _copy_metadata(ui_metadata: dict) -> dict:
 
 def _save_header_types_now(case_dir, types: dict, what: str) -> None:
     """Header types saved by the thread that found them, never by the
-    window (A-101: a save grows with the case). Every path that sets
-    header types (the header scan, a single-file rescan, gzip types of
-    unpacked archives) saves here before telling the window, which only
-    merges them into _header_type_overrides (_apply_header_types)."""
+    window (A-101: a save grows with the case). A single-file rescan and
+    the gzip types of unpacked archives save here before telling the
+    window, which only merges them into _header_type_overrides
+    (_apply_header_types). A failure is only logged: neither is a stage
+    recorded as complete, and gzip types are worked out again
+    (_gzip_archive_types). The header scan itself uses must_save."""
     if not types or not case_dir:
         return
     try:
@@ -641,11 +643,8 @@ EMBEDDED_MEDIA_COMPLETE_KEY = 'embedded_media_complete'
 def _set_embedded_media_complete(case_dir, complete: bool) -> None:
     """case_settings 'embedded_media_complete': '1' only once a sweep has
     reached its last file; cleared when a sweep starts."""
-    try:
-        with closing(_open_results_db(case_dir)) as db:
-            save_case_setting(db, EMBEDDED_MEDIA_COMPLETE_KEY, '1' if complete else '0')
-    except Exception:
-        pass
+    with must_save('the embedded-media sweep record'), closing(_open_results_db(case_dir)) as db:
+        save_case_setting(db, EMBEDDED_MEDIA_COMPLETE_KEY, '1' if complete else '0')
 
 
 def embedded_media_on_record(case_dir) -> bool:
@@ -742,7 +741,7 @@ def header_scan(zip_path, case_dir, ui_metadata, ffs_adapter, *, delta=None, tie
                 progress=None, cancel_check=None) -> tuple[dict, int]:
     """Read the headers of *tier*'s candidates and save the types found
     ({ui_path: type}). Returns (types, copies read once). *progress*
-    (files remaining) is first given the full count."""
+    (files remaining) is first given the full count. Raises ResultsNotSaved."""
     # Metadata only here (z.getinfo(), never a data read) -- the local .zcd
     # central-directory cache covers this without opening the main archive
     # raw at all; deliberately no raw-zipfile fallback when it isn't built
@@ -762,7 +761,9 @@ def header_scan(zip_path, case_dir, ui_metadata, ffs_adapter, *, delta=None, tie
     results = _scan_headers_once_per_copy(zip_path, candidates, copies,
                                           progress_cb=_paced_remaining(progress),
                                           cancel_check=cancel_check)
-    _save_header_types_now(case_dir, results, 'header scan')
+    if results and case_dir:
+        with must_save('the file types found'), closing(_open_cache_db(case_dir)) as db:
+            save_header_types(db, results)
     return results, len(copies)
 
 
@@ -880,8 +881,9 @@ def unpack_archives(zip_path, case_dir, candidates, ui_metadata, ffs_adapter, *,
                 err += 1
                 try:
                     nested_archive.record_failure(db, ui_path, msg)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    startup_log.message('WARNING', 'unpacking: a failed archive could not be '
+                                                   f'recorded ({type(exc).__name__})')
                 if item_error:
                     item_error(ui_path, msg or 'unknown error')
                 _log_unpack_error(case_dir, ui_path, msg or 'unknown error')
@@ -1181,23 +1183,23 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
     last_save = time.monotonic()
 
     def _save():
-        # Hits before the registry: after a crash between the two, the
-        # file is just scanned again (hits are INSERT OR IGNORE).
+        # Hits before the registry: after a crash or a failed save between
+        # the two, the file is just scanned again. A failed save of hits
+        # must end the sweep here: a registry entry for a file whose hits
+        # were not saved makes every later run skip it.
         if not case_dir:
             return
         if pending_rows or pending_registry:
-            try:
-                with closing(_open_results_db(case_dir)) as db:
-                    # every file scanned now: its old hits are replaced
-                    replace_embedded_media_hits(
-                        db, [p for p, _v, _n in pending_registry], pending_rows)
-                    sources = [(r['source_ui_path'], r.get('source_url'),
-                                r.get('content_type_hint'))
-                               for r in pending_rows if r.get('source_kind') == 'cache']
-                    if sources:
-                        save_cache_record_sources(db, sources)
-            except Exception:
-                pass
+            with (must_save('the embedded media found'),
+                  closing(_open_results_db(case_dir)) as db):
+                # every file scanned now: its old hits are replaced
+                replace_embedded_media_hits(
+                    db, [p for p, _v, _n in pending_registry], pending_rows)
+                sources = [(r['source_ui_path'], r.get('source_url'),
+                            r.get('content_type_hint'))
+                           for r in pending_rows if r.get('source_kind') == 'cache']
+                if sources:
+                    save_cache_record_sources(db, sources)
         if pending_carved:
             try:
                 import sqlite_recovery
@@ -1206,41 +1208,41 @@ def embedded_media_sweep(zip_path, case_dir, ui_metadata, overrides, ffs_adapter
             except Exception as exc:
                 startup_log.message('WARNING', f'embedded media: carved records not kept ({exc})')
         if pending_registry:
-            try:
-                with closing(_open_cache_db(case_dir)) as db:
-                    save_processing_registry_entries(db, 'embedded_media_scan', pending_registry)
-            except Exception:
-                pass
+            with (must_save('the list of files swept'),
+                  closing(_open_cache_db(case_dir)) as db):
+                save_processing_registry_entries(db, 'embedded_media_scan', pending_registry)
         pending_rows.clear()
         pending_registry.clear()
         pending_carved.clear()
 
     done = 0
     pace = off_window.Pace()
-    for ui_path, new_rows, kept in run_sweep_jobs(jobs, cancel_check):
-        done += 1
-        if kept:
-            pending_carved.extend(kept)
-        if new_rows is not None:
-            # None = the file couldn't be read: not recorded, so the
-            # next run retries it rather than skipping it for good.
-            pending_rows.extend(new_rows)
-            pending_registry.append((ui_path, current_version, len(new_rows)))
-            n_hits += len(new_rows)
-            for hit_row in new_rows:
-                bucket = ('recovered' if hit_row['recovered'] else 'live') + '_' + \
-                         ('pictures' if hit_row['media_kind'] == 'image' else 'videos')
-                counts[bucket] += 1
-        # The size tells the examiner "this one's just big" (direct
-        # request, 2026-09-23). With several processes this names the
-        # file just finished, not one still running.
-        if progress and pace.due(done, total):
-            progress(done, total, ui_path,
-                     ui_metadata.get(ui_path, {}).get('size', 0), dict(counts))
-        # Saved as it goes, so a crash or kill keeps what is done.
-        if len(pending_registry) >= 200 or time.monotonic() - last_save > 15:
-            _save()
-            last_save = time.monotonic()
+    # closed on a failed save too, so its worker processes end
+    with closing(run_sweep_jobs(jobs, cancel_check)) as swept:
+        for ui_path, new_rows, kept in swept:
+            done += 1
+            if kept:
+                pending_carved.extend(kept)
+            if new_rows is not None:
+                # None = the file couldn't be read: not recorded, so the
+                # next run retries it rather than skipping it for good.
+                pending_rows.extend(new_rows)
+                pending_registry.append((ui_path, current_version, len(new_rows)))
+                n_hits += len(new_rows)
+                for hit_row in new_rows:
+                    bucket = ('recovered' if hit_row['recovered'] else 'live') + '_' + \
+                             ('pictures' if hit_row['media_kind'] == 'image' else 'videos')
+                    counts[bucket] += 1
+            # The size tells the examiner "this one's just big" (direct
+            # request, 2026-09-23). With several processes this names the
+            # file just finished, not one still running.
+            if progress and pace.due(done, total):
+                progress(done, total, ui_path,
+                         ui_metadata.get(ui_path, {}).get('size', 0), dict(counts))
+            # Saved as it goes, so a crash or kill keeps what is done.
+            if len(pending_registry) >= 200 or time.monotonic() - last_save > 15:
+                _save()
+                last_save = time.monotonic()
     _save()
 
     complete = not cancel_check()
@@ -1315,11 +1317,8 @@ def media_metadata(zip_path, case_dir, ui_metadata, ffs_adapter, overrides, loca
         local_candidates = local_media_metadata_candidates(case_dir, overrides) if case_dir else []
     run_id = None
     if run_type and case_dir:
-        try:
-            with closing(_open_results_db(case_dir)) as db:
-                run_id = start_run_log(db, run_type, parser_version=media_metadata_scan.STAGE_RULE)
-        except Exception:
-            pass
+        with must_save('the start of this run'), closing(_open_results_db(case_dir)) as db:
+            run_id = start_run_log(db, run_type, parser_version=media_metadata_scan.STAGE_RULE)
     infos = _cd_cache_load(zip_path, case_dir) if case_dir else None
     z = CachedZipView(zip_path, infos) if infos is not None else None
     zip_candidates = _collect_media_metadata_candidates(
@@ -1334,17 +1333,11 @@ def media_metadata(zip_path, case_dir, ui_metadata, ffs_adapter, overrides, loca
             zip_path, zip_candidates, local_candidates,
             progress_cb=_paced_remaining(progress), cancel_check=cancel_check)
         if results and case_dir:
-            try:
-                with closing(_open_cache_db(case_dir)) as cache_db:
-                    save_media_metadata(cache_db, results)
-            except Exception:
-                pass
+            with must_save('the metadata found'), closing(_open_cache_db(case_dir)) as cache_db:
+                save_media_metadata(cache_db, results)
     if run_id is not None and not cancel_check():
-        try:
-            with closing(_open_results_db(case_dir)) as db:
-                complete_run_log(db, run_id, processed=len(results), output_rows=len(results))
-        except Exception:
-            pass
+        with must_save('the end of this run'), closing(_open_results_db(case_dir)) as db:
+            complete_run_log(db, run_id, processed=len(results), output_rows=len(results))
     return results
 
 
@@ -1363,12 +1356,8 @@ def duplicates(zip_path, case_dir, ui_metadata, ffs_adapter, *, run_type=RUN_TYP
     infos = _cd_cache_load(zip_path, case_dir) if case_dir else None
     if infos is None:
         raise StageSkipped("local archive cache not available")
-    run_id = None
-    try:
-        with closing(_open_results_db(case_dir)) as results_db:
-            run_id = start_run_log(results_db, run_type)
-    except Exception:
-        pass
+    with must_save('the start of this run'), closing(_open_results_db(case_dir)) as results_db:
+        run_id = start_run_log(results_db, run_type)
     z = CachedZipView(zip_path, infos)
     candidates = _collect_duplicate_candidates(ffs_adapter, _copy_metadata(ui_metadata), z)
     # Files unpacked from nested archives join the same grouping (A-74).
@@ -1393,30 +1382,22 @@ def duplicates(zip_path, case_dir, ui_metadata, ffs_adapter, *, run_type=RUN_TYP
     # replaces the whole table, and before 2026-11-20 a cancel replaced a
     # full earlier run with the few groups confirmed so far.
     if complete:
-        try:
-            with closing(_open_cache_db(case_dir)) as cache_db:
-                save_duplicate_files(cache_db, results)
-        except Exception:
-            pass
-    try:
-        with closing(_open_results_db(case_dir)) as results_db:
-            if run_id is None:
-                run_id = start_run_log(results_db, run_type)
-            if complete:
-                notes, saved = f"{n_confirmed} group(s)", len(results)
-                if n_possible:
-                    notes += (f"; {n_possible} possible group(s) (same size + CRC32) not read: "
-                              "no picture or video in them")
-            else:
-                notes, saved = "cancelled before finishing; nothing saved", 0
-            results_db.execute('UPDATE run_log SET total=?, notes=? WHERE id=?',
-                               (saved, notes, run_id))
-            complete_run_log(results_db, run_id, processed=saved, output_rows=saved)
-            if not complete:
-                results_db.execute('UPDATE run_log SET complete=0 WHERE id=?', (run_id,))
-                results_db.commit()
-    except Exception:
-        pass
+        with must_save('the duplicates found'), closing(_open_cache_db(case_dir)) as cache_db:
+            save_duplicate_files(cache_db, results)
+    if complete:
+        notes, saved = f"{n_confirmed} group(s)", len(results)
+        if n_possible:
+            notes += (f"; {n_possible} possible group(s) (same size + CRC32) not read: "
+                      "no picture or video in them")
+    else:
+        notes, saved = "cancelled before finishing; nothing saved", 0
+    with must_save('the end of this run'), closing(_open_results_db(case_dir)) as results_db:
+        results_db.execute('UPDATE run_log SET total=?, notes=? WHERE id=?',
+                           (saved, notes, run_id))
+        complete_run_log(results_db, run_id, processed=saved, output_rows=saved)
+        if not complete:
+            results_db.execute('UPDATE run_log SET complete=0 WHERE id=?', (run_id,))
+            results_db.commit()
     return results, complete, len(md5s)
 
 

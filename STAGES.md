@@ -67,6 +67,10 @@ stays responsive; if that process cannot start they run in the window's
 process as before, and a stage whose process ends mid-run is reported as
 not finished.
 
+A stage whose results can't be saved (a full disk) stops with the reason and is
+not recorded as complete; the other stages go on. Run it again once the cause
+is fixed.
+
 | Stage | What it does |
 |---|---|
 | Check data integrity | Computes the SHA-256 of the zip and compares it with the value recorded at capture (Cellebrite `.ufd`, GrayKey `.pdf` report, next to the zip). A mismatch means the data changed since acquisition. |

@@ -8,6 +8,7 @@ import startup_log
 import traceback
 import zlib
 from adapters import FfsAdapter
+from db_utils import ResultsNotSaved
 from process_stages import _resolve_file_candidates, _save_header_types_now
 from zip_cd_cache import CachedZipView, load as _cd_cache_load
 from PySide6.QtCore import QThread, Signal
@@ -50,6 +51,8 @@ class _StageThread(QThread):
                               cancel_check or self.isInterruptionRequested)
         except (stage_host.StageFailed, process_stages.StageSkipped):
             raise
+        except ResultsNotSaved as exc:
+            raise stage_host.StageFailed(str(exc)) from exc
         except Exception as exc:
             tb = traceback.extract_tb(exc.__traceback__)[-3:]
             at = ' <- '.join(f'{os.path.basename(f.filename)}:{f.lineno} {f.name}'

@@ -2,7 +2,7 @@
 import header_scan
 import os
 from contextlib import closing
-from db_utils import _open_cache_db, _open_results_db, processing_registry_entry, replace_embedded_media_hits, save_cache_record_sources, save_processing_registry_entries
+from db_utils import ResultsNotSaved, _open_cache_db, _open_results_db, must_save, processing_registry_entry, replace_embedded_media_hits, save_cache_record_sources, save_processing_registry_entries
 from keyword_search import format_byte_size
 from process_stages import _build_cached_zip_view
 from PySide6.QtCore import QThread, Signal
@@ -125,24 +125,24 @@ class SingleFileEmbeddedMediaWorker(QThread):
             counts[bucket] += 1
 
         if self._case_dir:
+            # Hits first: a file is only recorded as scanned once they are
+            # saved, or the next sweep would skip it.
             try:
-                with closing(_open_results_db(self._case_dir)) as db:
+                with (must_save('the embedded media found'),
+                      closing(_open_results_db(self._case_dir)) as db):
                     replace_embedded_media_hits(db, [self._ui_path], rows)
                     sources = [(r['source_ui_path'], r.get('source_url'), r.get('content_type_hint'))
                                for r in rows if r.get('source_kind') == 'cache']
                     if sources:
                         save_cache_record_sources(db, sources)
-            except Exception:
-                pass
-
-        if self._case_dir:
-            try:
-                with closing(_open_cache_db(self._case_dir)) as db:
+                with (must_save('the record of this scan'),
+                      closing(_open_cache_db(self._case_dir)) as db):
                     save_processing_registry_entries(
                         db, 'embedded_media_scan',
                         [(self._ui_path, current_version, len(rows))])
-            except Exception:
-                pass
+            except ResultsNotSaved as exc:
+                self.finished_scan.emit({'error': str(exc)})
+                return
 
         self.finished_scan.emit({
             'container_type': kind, 'total_hits': len(rows), **counts,

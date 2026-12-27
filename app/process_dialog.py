@@ -10,7 +10,7 @@ import startup_log
 from app_prefs import _apply_worker_processes, _format_tool_ts_local, _worker_setting_text
 from bg_pools import _BG_POOL
 from contextlib import closing
-from db_utils import _open_cache_db, _open_results_db, clear_header_types, complete_run_log, count_duplicate_groups, load_case_setting, load_header_types, load_last_run, load_nested_archives, load_run_history, save_case_setting, start_run_log
+from db_utils import ResultsNotSaved, _open_cache_db, _open_results_db, clear_header_types, complete_run_log, count_duplicate_groups, load_case_setting, load_header_types, load_last_run, load_nested_archives, load_run_history, must_save, save_case_setting, start_run_log
 from dialog_helpers import ERROR_COLOR
 from file_types import _get_file_type
 from header_scan_helpers import HEADER_SCAN_STOPPED_KEY, _HEADER_SCAN_TIER_LABELS, _classify_header_scan_results, _confirm_tier3, _header_scan_staleness, _save_header_scan_count, _save_ignore_list_used, _show_scan_folders_dialog
@@ -1074,11 +1074,14 @@ class ProcessDialog(QDialog):
         if host is not None:
             host.close_later()
 
-    def _on_stage_failed(self, stage: str, text: str) -> None:
-        """A stage ended without its result (its process ended, or it
-        raised): said in the status line now and kept for the end of the
-        run, never shown as a normal finish."""
-        line = f"{stage} did not finish: {text}. What it saved before is kept; run it again."
+    def _on_stage_failed(self, stage: str, text: str, kept: bool = True) -> None:
+        """A stage ended without its result (its process ended, it raised,
+        or its results could not be saved): said in the status line now and
+        kept for the end of the run, never shown as a normal finish.
+        *kept*: False for the header scan, which clears its earlier results
+        first."""
+        line = (f"{stage} did not finish: {text}. "
+                + ("What it saved before is kept; run it again." if kept else "Run it again."))
         self._stage_failures.append(line)
         self._status_label.setText(line)
 
@@ -1285,6 +1288,7 @@ class ProcessDialog(QDialog):
             self._finish_waiting_for_integrity()
             return
         matched = digest in self._expected_hashes
+        recorded = True
         if self._case_dir:
             try:
                 with closing(_open_results_db(self._case_dir)) as db:
@@ -1294,8 +1298,11 @@ class ProcessDialog(QDialog):
                               f"{'match' if matched else 'MISMATCH'}")
                     complete_run_log(db, run_id, processed=1,
                                      output_rows=1 if matched else 0)
-            except Exception:
-                pass
+            except Exception as exc:
+                recorded = False
+                self._stage_failures.append(
+                    f"The integrity check result ({'match' if matched else 'MISMATCH'}) could not "
+                    f"be recorded in the case ({type(exc).__name__}). Run it again.")
         if matched:
             self._integrity_label.setText(
                 "Integrity check passed — SHA256 matches the capture record.")
@@ -1310,7 +1317,7 @@ class ProcessDialog(QDialog):
             self._integrity_label.setText(
                 "⚠ Integrity check FAILED — archive hash does not match the "
                 "capture record.")
-        self._chk_integrity.setChecked(False)
+        self._chk_integrity.setChecked(not recorded)
         self._refresh_stats()
         self._finish_waiting_for_integrity()
 
@@ -1325,20 +1332,26 @@ class ProcessDialog(QDialog):
         self._run_id: int | None = None
 
         if self._case_dir:
+            # No tier is on record from here until the scan has finished and
+            # saved: the earlier results are cleared next, and if this run
+            # fails (a full disk) there may be no second chance to say so.
             try:
-                with closing(_open_cache_db(self._case_dir)) as cache_db:
-                    clear_header_types(cache_db)
-            except Exception:
-                pass
+                with must_save('the start of this run'):
+                    with closing(_open_results_db(self._case_dir)) as results_db:
+                        self._record_no_header_tier(results_db)
+                        self._run_id = start_run_log(results_db, self._RUN_TYPE,
+                                                     total=self._candidate_count or 0)
+                    with closing(_open_cache_db(self._case_dir)) as cache_db:
+                        clear_header_types(cache_db)
+            except ResultsNotSaved as exc:
+                self._on_stage_failed("The header scan", str(exc))
+                self.header_scan_tier_done.emit(0)
+                if self._chk_nested.isChecked():
+                    self._show_archive_selection()
+                else:
+                    self._continue_after_nested()
+                return
         self.header_types_cleared.emit()
-
-        if self._case_dir:
-            try:
-                with closing(_open_results_db(self._case_dir)) as results_db:
-                    self._run_id = start_run_log(results_db, self._RUN_TYPE,
-                                                 total=self._candidate_count or 0)
-            except Exception:
-                pass
 
         self._status_label.setText("Starting header scan…")
         # None if the background count hasn't arrived: the worker's first
@@ -1353,7 +1366,7 @@ class ProcessDialog(QDialog):
             host=self._host,
         )
         self._scan_worker.stage_failed.connect(
-            lambda t: self._on_stage_failed("The header scan", t))
+            lambda t: self._on_stage_failed("The header scan", t, kept=False))
         self._scan_worker.progress.connect(self._on_header_progress)
         self._scan_worker.done.connect(self._on_header_done)
         self._scan_worker.start()
@@ -1366,63 +1379,52 @@ class ProcessDialog(QDialog):
             if remaining > 0 else "Finishing header scan…"
         )
 
+    @staticmethod
+    def _record_no_header_tier(results_db) -> None:
+        """No header scan is complete for this case; the banner says it
+        stopped."""
+        save_case_setting(results_db, 'header_scan_complete_tier', '0')
+        save_case_setting(results_db, 'header_scan_tier', '0')
+        save_case_setting(results_db, HEADER_SCAN_STOPPED_KEY, '1')
+
+    def _record_header_scan(self, n_total: int, n_found: int) -> None:
+        """A finished header scan: the tier it reached (the complete tier
+        last, so a save that fails partway leaves none), then its run-log
+        entry. Both tier keys get the same value here: this is a real
+        completion (_load_current_header_tier says how they can differ)."""
+        tier = self._pending_upgrade_tier
+        with closing(_open_results_db(self._case_dir)) as results_db:
+            if tier > 0:
+                # what the tier covered: _header_scan_staleness says why
+                _save_header_scan_count(results_db, tier, self._tier_counts,
+                                        self._ui_metadata, self._adapter)
+                save_case_setting(results_db, HEADER_SCAN_STOPPED_KEY, '0')
+                save_case_setting(results_db, 'header_scan_tier', str(tier))
+                save_case_setting(results_db, 'header_scan_complete_tier', str(tier))
+            if self._run_id is not None:
+                copies = getattr(self._scan_worker, 'copies_read_once', 0)
+                complete_run_log(
+                    results_db, self._run_id, processed=n_total, output_rows=n_found,
+                    notes=(f"{copies:,} files proven identical to another copy "
+                           f"(same GrayKey SHA-256 or inode, size and CRC-32) were "
+                           f"read once; each copy has the same result") if copies else None)
+
     def _on_header_done(self, results: dict):
         n_found   = len(results)
         n_total   = self._candidate_count or 0
         # a failed scan counts as cancelled: its tier is not reached
         cancelled = self._scan_cancelled or bool(getattr(self._scan_worker, 'failed_text', ''))
 
-        if self._case_dir:
+        # The types were saved by the worker (process_stages.header_scan). A
+        # cancelled or failed scan leaves no tier on record, as
+        # _start_header_scan left it: the earlier results are gone.
+        if self._case_dir and not cancelled:
             try:
-                # the types were saved by the worker (_save_header_types_now)
-                if self._run_id is not None and not cancelled:
-                    with closing(_open_results_db(self._case_dir)) as results_db:
-                        copies = getattr(self._scan_worker, 'copies_read_once', 0)
-                        complete_run_log(
-                            results_db, self._run_id, processed=n_total, output_rows=n_found,
-                            notes=(f"{copies:,} files proven identical to another copy "
-                                   f"(same GrayKey SHA-256 or inode, size and CRC-32) were "
-                                   f"read once; each copy has the same result") if copies else None)
-                # Persisted here (not left to the main window) since
-                # ProcessDialog already owns this exact connection/case_dir
-                # at this point — deliberately NOT nested inside the
-                # run_id/complete_run_log block above: a missing run_id
-                # (start_run_log itself failing) is a separate, unrelated
-                # bookkeeping concern from whether the tier upgrade itself
-                # actually completed. A cancelled run does NOT count as
-                # reaching the upgrade tier, only a real completion does —
-                # this scan DOES support real cancellation (unlike the
-                # creation-time path), which is exactly why 'cancelled' is
-                # checked here at all before writing either key. Both keys
-                # get the same value here because this point IS genuine
-                # completion for THIS dialog's own run — see
-                # _load_current_header_tier's own comment on why the two
-                # keys can otherwise diverge (the creation-time path's
-                # optimistic write happens far earlier, before its scan
-                # even starts).
-                if cancelled:
-                    # _start_header_scan cleared the earlier results before
-                    # this scan began, so no tier is complete any more: the
-                    # old one must not stay on record over results that are
-                    # partly gone (2026-12-12). The banner says so.
-                    with closing(_open_results_db(self._case_dir)) as results_db:
-                        save_case_setting(results_db, 'header_scan_tier', '0')
-                        save_case_setting(results_db, 'header_scan_complete_tier', '0')
-                        save_case_setting(results_db, HEADER_SCAN_STOPPED_KEY, '1')
-                elif self._pending_upgrade_tier > 0:
-                    with closing(_open_results_db(self._case_dir)) as results_db:
-                        save_case_setting(results_db, HEADER_SCAN_STOPPED_KEY, '0')
-                        save_case_setting(results_db, 'header_scan_tier',
-                                          str(self._pending_upgrade_tier))
-                        save_case_setting(results_db, 'header_scan_complete_tier',
-                                          str(self._pending_upgrade_tier))
-                        # See _header_scan_staleness's own docstring for
-                        # why this snapshot is stored at all.
-                        _save_header_scan_count(
-                            results_db, self._pending_upgrade_tier, self._tier_counts,
-                            self._ui_metadata, self._adapter)
-            except Exception:
-                pass
+                with must_save('the end of this run'):
+                    self._record_header_scan(n_total, n_found)
+            except ResultsNotSaved as exc:
+                cancelled = True
+                self._on_stage_failed("The header scan", str(exc), kept=False)
 
         self.header_scan_done.emit(results)
         if cancelled:
@@ -1670,7 +1672,8 @@ class ProcessDialog(QDialog):
                 chk.setChecked(True)
             if ticked:
                 msg += f" Re-ticked for the {new:,} newly unpacked archive(s): {', '.join(ticked)}."
-        self._status_label.setText(msg)
+        if not self._nested_worker.failed_text:      # else _on_stage_failed said so
+            self._status_label.setText(msg)
         self.nested_extraction_done.emit()
         self._continue_after_nested()
 
@@ -2007,11 +2010,12 @@ class ProcessDialog(QDialog):
             if remaining > 0 else "Finishing media metadata scan…")
 
     def _on_media_metadata_done(self, results: dict):
-        # Already saved by the worker.
-        self._status_label.setText(
-            f"Media metadata scan done — {len(results):,} file(s) yielded "
-            "EXIF/video metadata.")
-        self.media_metadata_scan_done.emit(results)
+        # Already saved by the worker; a failed run said so (_on_stage_failed).
+        if not self._media_metadata_worker.failed_text:
+            self._status_label.setText(
+                f"Media metadata scan done — {len(results):,} file(s) yielded "
+                "EXIF/video metadata.")
+            self.media_metadata_scan_done.emit(results)
         self._continue_after_media_metadata()
 
     def _continue_after_media_metadata(self):
@@ -2102,7 +2106,10 @@ class ProcessDialog(QDialog):
     def _on_dedup_done(self, results: dict, complete: bool):
         # Saved, logged and counted by the worker.
         n_groups = getattr(getattr(self, '_dedup_worker', None), 'n_groups', 0)
-        if not complete:
+        if getattr(getattr(self, '_dedup_worker', None), 'failed_text', ''):
+            self._dedup_text(
+                "Duplicate detection did not finish — the previous results, if any, are kept.")
+        elif not complete:
             # not saved (DuplicateDetectionWorker.run): earlier results stay
             self._dedup_text(
                 "Duplicate detection cancelled — nothing saved; the previous "

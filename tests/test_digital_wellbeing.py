@@ -1,5 +1,4 @@
 """Google and Samsung Digital Wellbeing reports: joins, type names, log kinds."""
-import importlib.util
 import os
 import sqlite3
 

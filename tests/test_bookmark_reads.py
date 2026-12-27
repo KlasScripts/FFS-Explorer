@@ -1,7 +1,6 @@
 """B-86: the window reads bookmarks and seen files as one row, not one row
 at a time (each step gives up Python's lock), with the same results."""
 import os
-import sqlite3
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

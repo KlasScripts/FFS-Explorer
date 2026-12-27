@@ -11,7 +11,6 @@ import os
 import sqlite3
 import tempfile
 
-import pytest
 
 from sqlite_carve import build_page_map, locate_offset, identify_structure, locate_live_row
 

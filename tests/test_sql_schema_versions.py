@@ -118,7 +118,6 @@ def test_google_digital_wellbeing_older_events_schema(tmp_path):
 
 
 def test_safari_favicons_without_icon_info(tmp_path):
-    import importlib
     db = _db(tmp_path / 'f', """
         CREATE TABLE page_url (url TEXT, uuid TEXT);
         INSERT INTO page_url VALUES ('https://www.google.com/search?q=cats', 'U1');

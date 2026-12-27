@@ -7,7 +7,6 @@ must be a true prefix of one, and nothing may be recovered under
 secure_delete."""
 import hashlib
 import io
-import os
 import random
 import sqlite3
 import tempfile

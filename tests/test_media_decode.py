@@ -9,7 +9,6 @@ the red half on top. Measured on real data (IOS17): 139/139 HEIC photos and
 synthetic test here (PyAV can't easily write a display matrix)."""
 import io
 import os
-import sqlite3
 
 import pytest
 

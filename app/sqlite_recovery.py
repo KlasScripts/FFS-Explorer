@@ -83,6 +83,7 @@ import struct
 from dataclasses import dataclass, field
 
 import sqlite_carve as sc
+from artifact_runner import text_plausible
 import sqlite_reader
 
 RECOVERY_VERSION = 15
@@ -246,7 +247,7 @@ def _type_allowed(t: int, affinity: str) -> bool:
     if t in (10, 11):
         return False
     is_int, is_real = t in (1, 2, 3, 4, 5, 6, 8, 9), t == 7
-    is_text, is_blob = t >= 13 and t % 2 == 1, t >= 12 and t % 2 == 0
+    is_text = t >= 13 and t % 2 == 1
     if affinity in ('INTEGER', 'REAL'):
         return is_int or is_real
     if affinity == 'TEXT':
@@ -809,7 +810,7 @@ class FileRecovery:
             if empty(list(values) + [None] * (ncols - len(values))):
                 return False
             for i, v in enumerate(values):
-                if isinstance(v, str) and not sc._text_plausible(v):
+                if isinstance(v, str) and not text_plausible(v):
                     return False
                 if i != id_idx and i < ncols and odd(v) and not learned('odd')[i]:
                     return False
@@ -1098,7 +1099,7 @@ class FileRecovery:
                 return
             if read < ncols and read < 2:
                 return                       # one cut-off value proves nothing
-            if any(isinstance(v, str) and not sc._text_plausible(v) for v in values):
+            if any(isinstance(v, str) and not text_plausible(v) for v in values):
                 skipped['implausible_text'] += 1
                 return
             if not shape_ok(values):
@@ -1269,7 +1270,7 @@ class FileRecovery:
                     if truncated or len(values) != ncols:
                         continue
                     if not all(isinstance(values[i], str) and len(values[i]) >= 1
-                               and sc._text_plausible(values[i]) for i in text_cols):
+                               and text_plausible(values[i]) for i in text_cols):
                         continue
                     seen_body.add(body_start)
                     out.append({'header_offset': offset, 'values': list(values), 'truncated': False,

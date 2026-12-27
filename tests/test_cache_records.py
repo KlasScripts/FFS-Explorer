@@ -2,7 +2,6 @@
 Text tab. Records are built byte by byte in the format chrome_cache parses:
 header (magic, version, key length, key hash, reserved), key, body, EOF
 marker, then the HTTP headers stream."""
-import os
 import struct
 
 import chrome_cache as cc

@@ -1980,7 +1980,7 @@ class MediaViewerMixin:
         # immediately -- model population needs no decode wait, see that
         # method's own docstring -- so this is passed through rather than
         # set directly here.
-        sort_desc = (f" from the embedded-media sweep"
+        sort_desc = (" from the embedded-media sweep"
                     + (f" — {recovered:,} recovered from deleted content"
                        if recovered else ""))
         # Reset the Picture/Video/Graphics toggle — see

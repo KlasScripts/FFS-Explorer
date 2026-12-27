@@ -285,7 +285,6 @@ def test_only_accepted_groups_are_read_the_rest_are_possible():
     is read and confirmed; a declined group is never read, its trusted-inode
     members are confirmed with no read, the rest are 'possible' duplicates
     that load_duplicate_files leaves out."""
-    import sqlite3
     import zlib
     import duplicate_scan as ds
     from db_utils import _open_cache_db, load_duplicate_files, load_possible_duplicates, save_duplicate_files

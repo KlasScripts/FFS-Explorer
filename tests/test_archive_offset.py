@@ -1,6 +1,5 @@
 """Archive offset (archive_offset.py): the device's likely UTC offset from
 the zip's DOS time (local wall clock) vs its UT mtime (UTC). Display only."""
-import calendar
 import json
 import struct
 import time

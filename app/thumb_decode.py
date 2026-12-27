@@ -184,7 +184,6 @@ def unpack(res) -> tuple[QImage | None, str | None, bytes]:
 def _open_where(where):
     kind = where[0]
     if kind == 'slice':
-        import video_decode
         from archive_slice import _LazyZipSlice
         return _LazyZipSlice(where[1], where[2], where[3]), where[3]
     if kind == 'file':

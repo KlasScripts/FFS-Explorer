@@ -5,7 +5,6 @@ byte-for-byte unchanged. The hot journal is made the real way: a child
 process changes the database inside an open transaction, the files are
 copied mid-transaction, and the child dies without committing."""
 import hashlib
-import os
 import sqlite3
 import subprocess
 import sys

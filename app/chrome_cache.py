@@ -341,7 +341,7 @@ def _format_sparse_text(raw: bytes) -> str:
         f"File size:        {len(raw):,} bytes",
         f"Chunks:           {sp.get('chunks', 0):,}",
         f"Cached content:   {coverage}",
-        f"CRC-32 check:     " + ("all chunks match" if not sp.get('bad_crc')
+        "CRC-32 check:     " + ("all chunks match" if not sp.get('bad_crc')
                                  else f"{sp['bad_crc']} chunk(s) FAILED (data kept)"),
     ]
     if sp.get('parse_error'):

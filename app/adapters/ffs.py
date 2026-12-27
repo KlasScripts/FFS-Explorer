@@ -928,7 +928,6 @@ class FfsAdapter:
         platforms rather than trying to pick one — the format alone is
         genuinely ambiguous between iOS/Android, and a non-matching
         prefix is harmless (it just never matches any real path)."""
-        import scan_rules
         if self.format == self.FORMAT_ZIP_EXTRAS:
             return list(getter('android'))
         ios = [self.prefix_shortcut(p) for p in getter('ios')]

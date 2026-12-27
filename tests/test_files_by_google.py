@@ -1,6 +1,5 @@
 """Files by Google reports: opens, Safe folder, sessions, thumbs."""
 import hashlib
-import importlib.util
 import io
 import os
 import sqlite3

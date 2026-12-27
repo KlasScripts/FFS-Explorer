@@ -6,8 +6,6 @@ were dropped: IOS17 AddressBookImages, three earlier contact photos of
 live rows). Ground truth: real SQLite in WAL mode, every version it wrote
 logged; two tables with the same column count, so a record given to the
 wrong table shows."""
-import os
-import shutil
 import sqlite3
 
 import sqlite_reader as sr

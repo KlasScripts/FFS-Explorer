@@ -3,7 +3,6 @@ values whose meaning is not established are labelled so (artifacts/ios/carplay.p
 import datetime
 import importlib.util
 import os
-import plistlib
 import sys
 
 ROOT = os.path.join(os.path.dirname(__file__), '..')

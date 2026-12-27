@@ -1721,29 +1721,6 @@ def _confidence_gate(fields: dict, notnull_cols: set[str],
     return notnull_violations, timestamp_issues
 
 
-# A genuine TEXT value (URL, name, JSON, whatever a real column holds) is
-# printable text -- it does not contain a long run of literal NUL bytes.
-# header_signature's own body decode (decode_body) has no length check
-# against real content: it reads exactly as many bytes as the matched
-# header's own serial-type size claims, so a match landing in a stretch of
-# zeroed/reused free space decodes "successfully" as TEXT of whatever
-# length the header happened to claim, with the actual bytes being mostly
-# zero. Unlike notnull_columns/_timestamp_plausible (which flag a
-# candidate for a stronger caution label but still surface it -- this
-# project's standing escalate-don't-discard rule), this one is treated as
-# an outright rejection in recover_deleted_rows: NUL-byte-dominated
-# "text" is not a plausibility judgment about content MEANING (the kind
-# of guess this project deliberately avoids elsewhere, e.g. app_intelligence.py's
-# removed known_real_store), it is a mechanical fact about whether the
-# bytes are text at all.
-#
-# Promoted to artifact_runner.text_plausible 2026-09-19 (a second real
-# caller emerged -- leveldb_viewer.py's own record-preview rendering
-# needed the identical check) -- kept as a same-named local alias so
-# every existing call site in this file needed no change.
-from artifact_runner import text_plausible as _text_plausible
-
-
 def carve_wal_history_for_table(wal: bytes, page_size: int, leaf_pages: set[int],
                                 current_rowids: set[int]) -> list[dict]:
     """Decode every historical WAL frame image for any page number in
@@ -1913,7 +1890,7 @@ def recover_deleted_rows(paths: dict, table: str, field_notes: dict = None,
                 return []
             fr = sqlite_recovery.for_connection(raw, wal, journal, conn)
             records, _rnotes = fr.records(t)
-            cols, id_col = t.columns, t.id_col
+            cols = t.columns
             out, content_seen = [], set()
             for r in records:
                 values = list(r['values'])

@@ -4,9 +4,6 @@ chunks instead of being killed, the last search hits are added in slices,
 and a report sort runs off the window thread."""
 import os
 import time
-from contextlib import closing
-
-import pytest
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -530,7 +527,6 @@ def test_background_file_sort_gives_the_same_order():
     stale (2026-11-21: 1.56 million rows held the window for seconds)."""
     import random
     import time as _t
-    from operator import itemgetter
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance() or QApplication([])
@@ -572,7 +568,7 @@ def test_background_file_sort_gives_the_same_order():
     model.sort(2, Qt.SortOrder.AscendingOrder)
     busy.clear()
     deadline = _t.monotonic() + 60
-    while len(busy) < 2 and _t.monotonic() < deadline:
+    while busy[-1:] != [False] and _t.monotonic() < deadline:      # the newer sort is in
         app.processEvents()
         _t.sleep(0.01)
     for _ in range(50):

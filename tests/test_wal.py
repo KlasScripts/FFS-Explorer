@@ -7,7 +7,6 @@ import sqlite3
 import struct
 import tempfile
 
-import pytest
 
 from sqlite_carve import build_page_map, locate_wal_offset, identify_wal_structure
 

@@ -2,7 +2,6 @@
 main archive, and indexed so Process Case stages after unpacking can read them
 (they don't exist in the main zip)."""
 import os
-import sqlite3
 import zipfile
 
 import nested_archive

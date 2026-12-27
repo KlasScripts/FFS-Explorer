@@ -13,7 +13,6 @@ worked out from its own state give what the window's versions give.
   sent to another process before and after its first use.
 - The re-tick rules name the stages in the dialog's order.
 """
-import os
 import pickle
 import zipfile
 from contextlib import closing

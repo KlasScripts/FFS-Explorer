@@ -6,12 +6,9 @@ cached map is repaired on open from the app registry's App Group GUIDs and
 from re-reading the missing plists."""
 import os
 import plistlib
-from contextlib import closing
 
-import db_utils
-import ffs_metadata as M
 import zip_cd_cache as zc
-from adapters.ffs import FfsAdapter, _build_guid_bundle_map, _mcm_identifier_at
+from adapters.ffs import _build_guid_bundle_map, _mcm_identifier_at
 from test_zip_offsets import _write_zip
 
 META = '.com.apple.mobile_container_manager.metadata.plist'

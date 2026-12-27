@@ -4,7 +4,6 @@ lists saved from sets sorted (2026-11-28)."""
 import os
 import subprocess
 import sys
-import zipfile
 
 APP = os.path.join(os.path.dirname(__file__), '..', 'app')
 

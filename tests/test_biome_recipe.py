@@ -4,7 +4,6 @@ where it came from, so Record hex needs no declaration (owner, 2026-12-19:
 reports follow the recipe, never hand-coded)."""
 import ast
 import glob
-import io
 import os
 import zipfile
 

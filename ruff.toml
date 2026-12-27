@@ -1,0 +1,22 @@
+# Code checks run by GitHub on every push (.github/workflows/checks.yml).
+#   venv/bin/ruff check .
+# E9 = code that cannot run, F = names that do not exist, and imports and
+# variables nothing uses.
+target-version = "py312"
+# Third-party code kept as it was published
+extend-exclude = ["app/ccl_*", "app/csstore.py", "native", "resources"]
+
+[lint]
+select = ["E9", "F"]
+
+[lint.per-file-ignores]
+# The import is what the package offers
+"app/adapters/__init__.py" = ["F401"]
+# These files' own source is their version: any edit, even removing an
+# unused import, makes every existing case run that work again (parsers:
+# shows "newer parser version"). Clean them up with the next real change.
+"app/embedded_media_scan.py" = ["F401"]
+"artifacts/**" = ["F401", "F841"]
+# "app = QApplication(...)" keeps the object alive
+"tests/**" = ["F841"]
+"scripts/**" = ["F841"]

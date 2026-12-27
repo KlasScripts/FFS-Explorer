@@ -9,7 +9,6 @@ the stage and the hash and the later stages started anyway, and duplicate
 detection was never told to stop."""
 import importlib.util
 import os
-import sys
 
 import pytest
 

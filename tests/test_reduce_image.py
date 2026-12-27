@@ -401,3 +401,11 @@ def test_files_the_app_reads_by_name_stay(tmp_path, monkeypatch):
     small, _report = _reduce(_image(tmp_path), tmp_path / 'out', '--others', '0')
     names = set(zipfile.ZipFile(small).namelist())
     assert set(stay) <= names and not set(go) & names
+
+
+def test_androids_binary_xml_is_known(tmp_path):
+    path = tmp_path / 'a.zip'
+    with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('data/system/packages.xml', b'ABX\0' + b'\x01\x02' * 50_000)
+    with open(path, 'rb') as f:
+        assert reduce_image.kind_of(f, reduce_image.read_directory(f)[0], 'packages.xml') == 'known'

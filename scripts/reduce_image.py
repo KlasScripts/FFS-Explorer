@@ -93,7 +93,7 @@ KEEP_NAMES = frozenset((
 PICTURES = frozenset('jpg jpeg png heic heif gif webp bmp tif tiff dng avif ktx cr2 nef'.split())
 VIDEOS = frozenset('mp4 mov m4v 3gp 3g2 avi mkv webm mts mpg mpeg'.split())
 SOUNDS = frozenset('mp3 m4a aac wav caf amr ogg opus flac aiff aif m4r m4b m4p'.split())
-PROGRAMS = frozenset('apk apks xapk so dex odex vdex oat art jar dylib car metallib'.split())
+PROGRAMS = frozenset('apk apks xapk apex so dex odex vdex oat art jar dylib car metallib'.split())
 DATABASES = frozenset('db sqlite sqlite3 sqlitedb storedata realm wal shm journal ldb log '
                       'edb sst'.split())
 EOCD, EOCD64, LOC64 = b'PK\x05\x06', b'PK\x06\x06', b'PK\x06\x07'
@@ -225,7 +225,7 @@ def kind_of(f, e: Entry, name: str) -> str:
         return 'sound'
     if b.startswith((b'\x7fELF', b'dex\n', b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe')):
         return 'program'
-    if (b.startswith((b'bplist', b'\x1f\x8b', b'PK', b'<?xml', b'%PDF')) or b'SEGB' in b
+    if (b.startswith((b'ABX\0', b'bplist', b'\x1f\x8b', b'PK', b'<?xml', b'%PDF')) or b'SEGB' in b
             or 'biome' in e.name.lower() or READ_BY_NAME.search(e.name)):
         return 'known'
     if b and all(32 <= c < 127 or c in (9, 10, 13) for c in b):

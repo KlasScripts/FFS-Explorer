@@ -278,7 +278,7 @@ def test_an_app_with_many_folders_keeps_a_few_from_different_ones():
 
 def test_the_download_holds_the_image_as_it_is_and_says_what_was_removed(tmp_path):
     small, _report = _reduce(_image(tmp_path), tmp_path / 'out')
-    with zipfile.ZipFile(str(small)[:-4] + '_DOWNLOAD.zip') as z:
+    with zipfile.ZipFile(str(small)[:-4] + '_UNZIP_BEFORE_USE.zip') as z:
         assert z.read(small.name) == small.read_bytes()
         ends = {n.replace(small.stem, '') for n in z.namelist()}
         text = z.read(small.stem + '_README.txt').decode()

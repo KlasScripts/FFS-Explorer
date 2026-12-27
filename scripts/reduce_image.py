@@ -3,7 +3,7 @@ everything the app reads stays; app programs, the system and most media go.
 
     venv/bin/python scripts/reduce_image.py IMAGE.zip                (shows the saving only)
     venv/bin/python scripts/reduce_image.py IMAGE.zip --out DIR --test-data "Josh Hickman iOS 17"
-                                                  (writes DIR/IMAGE_REDUCED_TEST_IMAGE.zip and ..._DOWNLOAD.zip)
+                                                  (writes DIR/IMAGE_REDUCED_TEST_IMAGE.zip and ..._UNZIP_BEFORE_USE.zip)
 
 FOR TEST IMAGES (GROUND TRUTH DATA) ONLY, NEVER FOR A CASE: most of the
 phone's files are left out. So:
@@ -63,7 +63,7 @@ own reader must give the same metadata for each (--no-check leaves both
 out). Beside the copy, a .json of the
 same name says what the source was, the settings, and every file removed and why.
 
-IMAGE_REDUCED_TEST_IMAGE_DOWNLOAD.zip holds all of these and a README,
+IMAGE_REDUCED_TEST_IMAGE_UNZIP_BEFORE_USE.zip holds all of these and a README,
 compressed: extraction zips are not, so this is the one to share (GitHub
 takes files under 2 GiB). Unpack it and open the image inside."""
 import argparse
@@ -556,7 +556,7 @@ How to use it
 
 def write_download(base: str) -> int:
     """The image and the files that explain it, compressed, in one zip."""
-    out = base + '_DOWNLOAD.zip'
+    out = base + '_UNZIP_BEFORE_USE.zip'
     with zipfile.ZipFile(out + '.part', 'w', zipfile.ZIP_DEFLATED) as z:
         z.comment = MARK
         for end in ('_README.txt', '_APPS.txt', '.json', '.zip'):
@@ -643,7 +643,7 @@ def main() -> int:
     with open(base + '_README.txt', 'w', encoding='utf-8') as out:
         out.write(readme(args, entries, reasons))
     size = write_download(base)
-    print(f'  to share: {base}_DOWNLOAD.zip ({gb(size).strip()}), '
+    print(f'  to share: {base}_UNZIP_BEFORE_USE.zip ({gb(size).strip()}), '
           + ('fits GitHub' if size < GITHUB_LIMIT else 'TOO LARGE for GitHub (2 GiB): use --only'))
     return 0
 

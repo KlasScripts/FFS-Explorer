@@ -144,4 +144,4 @@ def test_stage_process_below_normal_priority(host, tmp_path):
     if sys.platform == 'win32':
         assert nice == psutil.BELOW_NORMAL_PRIORITY_CLASS
     else:
-        assert nice > 0
+        assert nice > psutil.Process().nice()     # not 0: a GitHub Mac runs at -10

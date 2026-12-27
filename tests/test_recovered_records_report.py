@@ -135,6 +135,7 @@ def test_derived_lookup_of_the_local_users_ids(tmp_path):
     table is added to the row."""
     db = str(tmp_path / 'm.db')
     c = sqlite3.connect(db, isolation_level=None)
+    c.execute('pragma secure_delete=off')          # on by default in some builds (Ubuntu's)
     c.execute('create table member(id integer primary key, me integer, name text)')
     c.executemany('insert into member values(?,?,?)', [(1, 0, 'a'), (2, 1, 'b'), (3, 0, 'c')])
     c.execute('create table msg(id integer primary key, sender integer, body text)')

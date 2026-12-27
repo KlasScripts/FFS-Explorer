@@ -82,7 +82,7 @@ def hot_journal_db(folder: str, name: str = 'Favicons',
     code = (
         "import sqlite3, shutil, os\n"
         f"c = sqlite3.connect({src!r}, isolation_level=None)\n"
-        "c.execute('PRAGMA cache_size=5'); c.execute('begin')\n"
+        "c.execute('PRAGMA cache_size=5'); c.execute('PRAGMA secure_delete=off'); c.execute('begin')\n"
         f"c.execute({change!r})\n"
         f"shutil.copy({src!r}, {out!r})\n"
         f"shutil.copy({src + '-journal'!r}, {out + '-journal'!r})\n"
@@ -101,8 +101,11 @@ def deleted_rows_db(folder: str, name: str = 'chat.db', secure_delete: bool = Fa
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, name)
     c = sqlite3.connect(path, isolation_level=None)
-    if secure_delete:
-        c.execute('pragma secure_delete=on')
+    # Set either way: some builds (Ubuntu's) have it on by default. No disk
+    # sync: each insert is its own transaction, and 3000 of them took over
+    # three minutes on Windows; the file's bytes are the same.
+    c.execute(f"pragma secure_delete={'on' if secure_delete else 'off'}")
+    c.execute('pragma synchronous=off')
     c.execute('create table chat(id integer primary key, sender text, body text, ts integer)')
     rows = {i: f'body of chat line {i:04d} ' + 'y' * (i % 50) for i in range(1, n + 1)}
     for i, b in rows.items():

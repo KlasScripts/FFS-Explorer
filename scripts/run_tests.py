@@ -43,7 +43,9 @@ def run_file(path: str, timeout: float) -> tuple:
     started = time.monotonic()
     env = dict(os.environ, QT_QPA_PLATFORM=os.environ.get('QT_QPA_PLATFORM', 'offscreen'),
                PYTHONUTF8='1')
-    cmd = [sys.executable, '-m', 'pytest', '-q', '-rfEp', '-p', 'no:cacheprovider', path]
+    cmd = [sys.executable, '-m', 'pytest', '-q', '-rfEp', '-p', 'no:cacheprovider',
+           # a hang: every thread's stack in the output, before the file is ended
+           '-o', f'faulthandler_timeout={max(timeout - 10, 1):.0f}', path]
     try:
         done = subprocess.run(cmd, cwd=ROOT, env=env, timeout=timeout, text=True,
                               encoding='utf-8', errors='replace', check=False,

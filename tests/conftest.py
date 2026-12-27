@@ -28,6 +28,18 @@ except ImportError:          # a run without PySide6: the Qt-free tests still go
     _QT_APP = None
 
 
+# A computer with no case folder set (a new machine, GitHub) opens
+# Preferences over the first window and waits for a click, so every test
+# with a real window hung there. Only those tests' first show is answered:
+# nothing is written to the settings of the person running the tests.
+@pytest.fixture(autouse=True)
+def _no_first_run_preferences(monkeypatch):
+    if _QT_APP is None:
+        return
+    from PySide6.QtWidgets import QMainWindow
+    monkeypatch.setattr(QMainWindow, '_prefs_checked', True, raising=False)
+
+
 @pytest.fixture
 def basic_db_raw(tmp_path) -> bytes:
     """A small, real SQLite file covering the specific real edge cases

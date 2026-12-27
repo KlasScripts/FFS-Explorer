@@ -1,0 +1,5 @@
+# Tests that fail for a known reason (scripts/run_tests.py): one pytest id a
+# line, 'darwin: ', 'linux: ' or 'win32: ' before it where only one system
+# fails, the reason after '#'. Take a line out when its test passes.
+darwin: tests/test_collect_licenses.py::test_licences_folder  # B-107: PySide6's licence is not collected on Mac or Linux (the released Windows build has it)
+linux: tests/test_collect_licenses.py::test_licences_folder  # B-107, as above

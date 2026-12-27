@@ -35,6 +35,7 @@ from db_utils import (_open_results_db, save_device_info, load_device_info,
                       upsert_device_info_field)
 import stage_timing
 import os_coverage
+import reduced_image
 from hex_viewer import HexViewerMixin
 from media_viewer import MediaViewerMixin
 from keyword_search import KeywordSearchMixin
@@ -2319,8 +2320,11 @@ class FastZipBrowser(QMainWindow, HexViewerMixin, MediaViewerMixin, KeywordSearc
         self._os_coverage_menu = ((os_coverage.short_warning(platform, version), coverage)
                                   if coverage else None)
         missing = _gk_missing_ut_warning(self._missing_ut_count())
+        reduced = reduced_image.is_reduced(self.zip_path)
         self._os_coverage_shown = "\n".join(x for x in (missing, coverage) if x) or None
-        if missing:
+        if reduced:      # above every other warning: this is not an extraction
+            self._set_header_banner(banner, reduced_image.SHORT, reduced_image.FULL, "#d32f2f")
+        elif missing:
             self._set_header_banner(banner, _gk_missing_ut_short(self._missing_ut_count()),
                                     missing, "#e07b00")
         else:

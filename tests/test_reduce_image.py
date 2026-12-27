@@ -409,3 +409,27 @@ def test_androids_binary_xml_is_known(tmp_path):
         z.writestr('data/system/packages.xml', b'ABX\0' + b'\x01\x02' * 50_000)
     with open(path, 'rb') as f:
         assert reduce_image.kind_of(f, reduce_image.read_directory(f)[0], 'packages.xml') == 'known'
+
+
+def test_an_android_image_keeps_the_phones_own_records(tmp_path):
+    blob = b'\x01\x02' * 50_000                  # nothing says what it is
+    stay = {'Dump/data/system_ce/0/usagestats/0/daily/%d' % i: blob for i in range(4)}
+    stay |= {'Dump/data/system_ce/0/snapshots/%d.jpg' % i: JPG + bytes([i]) for i in range(9)}
+    stay |= {'Dump/data/tombstones/tombstone_0%d.pb' % i: blob for i in range(4)}
+    stay |= {'Dump/data/system/packages.xml': b'ABX\0' + blob,
+             'Dump/data/misc/apexdata/com.android.tethering/netstats/uid.1-2': blob,
+             'Dump/data/misc/apexdata/com.android.tethering/netstats/uid.2-3': blob,
+             'Dump/data/data/org.example.chat/databases/chat.db': SQL + blob,
+             'Dump/data/media/0/DCIM/Camera/1.jpg': JPG}
+    go = {'Dump/data/data/org.example.chat/files/lib.apex': blob, 'Dump/data/app/~~a==/b/base.apk': b'PK',
+          'Dump/system/framework/framework.jar': b'PK', 'Dump/data/data/com.spotify.music/databases/a.db': SQL}
+    some = {'Dump/data/data/org.example.chat/cache/%d' % i: blob for i in range(4)}
+    path = tmp_path / 'IMAGE.zip'
+    with zipfile.ZipFile(path, 'w') as z:
+        for n, d in {**stay, **go, **some}.items():
+            info = zipfile.ZipInfo(n, (2024, 7, 28, 1, 2, 4))
+            info.extra = b'UT\x05\x00\x01\x01\x02\x03\x04'     # by this and Dump/ the app knows it
+            z.writestr(info, d)
+    small, _report = _reduce(path, tmp_path / 'out')
+    names = set(zipfile.ZipFile(small).namelist())
+    assert set(stay) <= names and not set(go) & names and len(set(some) & names) == 2

@@ -51,8 +51,8 @@ What is removed, by the first rule that fits:
               first --others of each folder, AREA times as many of each app
   large       any other file over --large MB, never a database, plist or stream
 Databases with their -wal and -journal files, Biome streams (SEGB), plists,
-archives, text, every small file and what the app reads by name
-(READ_BY_NAME) stay.
+archives, text, every small file, Android's own records (RECORDS) and what
+the app reads by name (READ_BY_NAME) stay.
 
 The format stays: a GrayKey image gives a GrayKey one, a Cellebrite image a
 Cellebrite one. Everything the zip holds about a kept file stays as it is:
@@ -116,6 +116,9 @@ MAPS = re.compile(r'/maptiles/|/geoservices/|/offlinedata/|/maps/tiles|/offline_
 # shared folder is whose), a Chromium cache's index, thumbnails, key stores.
 READ_BY_NAME = re.compile(r'\.csstore$|\.ithmb$|/mmkv/|/(cache|cache_data|gpucache)/(index|data_[0-3])$'
                           r'|/index-dir/the-real-index$', re.I)
+# Android's own records (usage history, battery, network use, crashes): files
+# whose first bytes say nothing, so none is left out as unknown.
+RECORDS = re.compile(r'^data/(system(_ce|_de)?|misc(_ce|_de)?|tombstones)/', re.I)
 SMALL_UNKNOWN = 64 * 1024        # below this a file without a known name is just kept
 
 
@@ -398,6 +401,8 @@ def choose(f, entries: list, path: str, args) -> tuple:
         kind = kind_of(f, e, name)
         if kind == 'program':
             reasons[i] = 'program'
+        elif android and RECORDS.match(low):
+            continue                        # also the pictures of recently used apps
         elif kind in ('picture', 'video', 'sound'):
             media[(low.rpartition('/')[0], kind)].append(i)
         elif kind not in EVIDENCE and e.size > args.large * 1_000_000:

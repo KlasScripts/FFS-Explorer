@@ -37,6 +37,7 @@ FILES = {
     'metadata2/metadata.msgpack': b'\x80',
 }
 FILES.update({U + f'Library/Caches/tiles/{i}': b'\x01\x02' + os.urandom(70_000) for i in range(4)})
+FILES[U + 'Library/Caches/com.apple.geod/MapTiles/MapTiles.sqlitedb'] = SQL + b't' * 999
 FILES.update({U + f'Library/Notes/{i}': b'a note ' * 10_000 for i in range(4)})       # text: all stay
 FILES.update({U + f'Library/Biome/streams/{i}': b'\x01' * 52 + b'SEGB' + os.urandom(70_000) for i in range(4)})
 FILES.update({f'filesystem2/db/diagnostics/Persist/00{i:x}.tracev3': b'log' for i in range(9, 12)})
@@ -89,6 +90,7 @@ def test_user_data_stays_and_the_rest_is_listed(tmp_path, streamed):
         'filesystem2/db/timezone/zoneinfo/x': 'system',
         U + 'Library/lib.dylib': 'program',
         U + 'Library/model.bin': 'large',
+        U + 'Library/Caches/com.apple.geod/MapTiles/MapTiles.sqlitedb': 'maps',
         U + 'Library/Caches/tiles/2': 'unknown',
         U + 'Library/Caches/tiles/3': 'unknown',
         'filesystem2/db/diagnostics/Persist/009.tracev3': 'logs',
@@ -194,6 +196,8 @@ def test_graykey_stays_graykey_with_all_it_stores(tmp_path):
     files, stored = _graykey_image(image)
     small, report = _reduce(image, tmp_path / 'out')
     assert {r['why'] for r in report['removed']} == {'system'} and len(report['removed']) == 2
+    same, _ = _reduce(image, tmp_path / 'stored', '--as-stored')
+    assert all(stored[n] in same.read_bytes() for n in files if n.endswith(('sms.db', 'n.sqlite')))
     kept = [n for n in files if n.endswith(('sms.db', 'n.sqlite'))]
     raw = small.read_bytes()
     with zipfile.ZipFile(image) as a, zipfile.ZipFile(small) as b:
@@ -203,7 +207,11 @@ def test_graykey_stays_graykey_with_all_it_stores(tmp_path):
             assert b.read(n) == files[n]
             assert b.getinfo(n).extra == a.getinfo(n).extra
             assert graykey._parse_entry(b.getinfo(n)) == graykey._parse_entry(a.getinfo(n))
-            assert stored[n] in raw                 # local header fields, data and trailer
+            data = len(files[n])
+            head, trailer = stored[n].split(files[n])
+            assert head in raw                      # all four times, owner, xattrs
+            assert trailer[-36:] in raw             # the hash after the data
+            assert b.getinfo(n).compress_type == 8 and b.getinfo(n).compress_size < data
         meta = graykey._parse_entry(b.getinfo(kept[1]))
         assert meta['uid'] == 501 and meta['inode'] == 1002 and meta['sha256'] and meta['xattr']
 
@@ -263,3 +271,136 @@ def test_the_app_shows_it(tmp_path):
             _set_header_banner=lambda banner, short, full, color: shown.append(short))
         main.FastZipBrowser._update_os_coverage_banner(window, fields=[])
     assert shown == [reduced_image.SHORT]
+
+
+def test_an_app_with_many_folders_keeps_a_few_from_different_ones():
+    folders = {(f'mobile/containers/data/application/a/{n}', 'picture'): [10 * n, 10 * n + 1]
+               for n in range(9)}
+    folders['mobile/media/dcim/100apple', 'picture'] = [990, 991, 992]
+    gone = reduce_image.beyond_limit(folders, 1)
+    kept = {i for found in folders.values() for i in found} - gone
+    assert kept == {0, 10, 20, 30, 40, 990}
+
+
+@pytest.mark.parametrize('wide', [False, True])
+def test_compressing_a_file_with_zip64_sizes(tmp_path, wide):
+    path = tmp_path / 'a.zip'
+    with zipfile.ZipFile(path, 'w') as z:
+        with z.open('x.db', 'w', force_zip64=wide) as f:
+            f.write(SQL + b'a' * 5000)
+    with open(path, 'rb') as f:
+        entries = reduce_image.read_directory(f)
+        reduce_image.write_reduced(f, entries, entries, str(tmp_path / 'b.zip'))
+    with zipfile.ZipFile(tmp_path / 'b.zip') as z:
+        assert z.read('x.db') == SQL + b'a' * 5000 and z.getinfo('x.db').compress_size < 200
+    assert subprocess.run([sys.executable, '-m', 'zipfile', '-t', str(tmp_path / 'b.zip')]).returncode == 0
+
+
+# ── an app is whole or not there ────────────────────────────────────────────
+
+def _app(guid: str, app: str) -> dict:
+    import plistlib
+    home = U + f'Containers/Data/Application/{guid}/'
+    return {home + '.com.apple.mobile_container_manager.metadata.plist':
+            plistlib.dumps({'MCMMetadataIdentifier': app}),
+            **{home + f'Library/Caches/{i}.jpg': JPG + bytes([i]) for i in range(9)},
+            home + 'Documents/big.bin': b'm' * 2_000_000,
+            home + 'Documents/MapTiles/x': b'\x01' * 70_000}
+
+
+def test_an_app_keeps_its_evidence_and_the_list_says_what_is_left_out(tmp_path, monkeypatch):
+    chat = _app('0' * 8 + '-0000-0000-0000-000000000000', 'org.example.chat')
+    home = next(iter(chat)).rpartition('/')[0]
+    evidence = {home + '/Documents/chat.db': SQL + b'c' * 3_000_000, home + '/a.plist': b'bplist00',
+                home + '/Library/Caches/note': b'small'}
+    monkeypatch.setattr(sys.modules[__name__], 'FILES', {**FILES, **chat, **evidence})
+    small, _report = _reduce(_image(tmp_path), tmp_path / 'out')
+    names = set(zipfile.ZipFile(small).namelist())
+    assert set(evidence) <= names and len([n for n in names if n.startswith(home) and '.jpg' in n]) == 2
+    line = next(x for x in (tmp_path / 'out' / 'IMAGE_REDUCED_TEST_IMAGE_APPS.txt')
+                .read_text('utf-8').splitlines() if 'org.example.chat' in x)
+    assert '7 media' in line and '1 maps' in line and '1 large' in line
+
+
+def test_apps_stay_whole_or_go_whole_and_are_listed(tmp_path, monkeypatch):
+    guids = ['0' * 8 + f'-0000-0000-0000-00000000000{i}' for i in range(2)]
+    chat, music = _app(guids[0], 'org.example.chat'), _app(guids[1], 'com.example.music')
+    monkeypatch.setattr(sys.modules[__name__], 'FILES', {**FILES, **chat, **music})
+    small, report = _reduce(_image(tmp_path), tmp_path / 'out', '--apps-whole', '--remove-app',
+                            '*example.music')
+    names = set(zipfile.ZipFile(small).namelist())
+    assert set(chat) <= names and not set(music) & names
+    assert {r['path'] for r in report['removed'] if r['why'] == 'app'} == set(music)
+    here, gone = (tmp_path / 'out' / 'IMAGE_REDUCED_TEST_IMAGE_APPS.txt').read_text('utf-8').split(
+        'APPS REMOVED COMPLETELY')
+    assert 'org.example.chat' in here and 'com.example.music' in gone
+    assert 'example.music' not in here
+
+
+def test_android_packages_are_apps(tmp_path):
+    ui = ['data/data/a.b/x', 'data/user_de/0/a.b/y', 'data/media/0/Android/data/a.b/z',
+          'data/media/0/DCIM/1.jpg', 'data/system/packages.xml']
+    owners, _names = reduce_image.apps_of(None, [None] * 5, ui)
+    assert owners == ['a.b', 'a.b', 'a.b', None, None]
+
+
+def test_a_copy_with_one_group_of_apps(tmp_path, monkeypatch):
+    ids = ['org.whispersystems.signal', 'com.google.chrome.ios', 'com.apple.mobilesafari', 'org.example.game']
+    homes = {a: _app('0' * 8 + f'-0000-0000-0000-00000000000{i}', a) for i, a in enumerate(ids)}
+    monkeypatch.setattr(sys.modules[__name__], 'FILES', {**FILES, **{n: d for h in homes.values() for n, d in h.items()}})
+    image = _image(tmp_path)
+    for group, there in (('messaging', {ids[0], ids[2]}), ('others', {ids[2], ids[3]})):
+        out = tmp_path / group
+        subprocess.run([sys.executable, os.path.join(ROOT, 'scripts', 'reduce_image.py'), str(image),
+                        '--out', str(out), '--only', group, '--apps-whole', '--test-data', 'x',
+                        '--confirm', reduce_image.CONFIRM], check=True, capture_output=True)
+        names = set(zipfile.ZipFile(out / f'IMAGE_{group.upper()}_REDUCED_TEST_IMAGE.zip').namelist())
+        assert {a for a, home in homes.items() if set(home) <= names} == there
+        assert {a for a, home in homes.items() if set(home) & names} == there
+        assert U + 'Library/SMS/sms.db' in names
+
+
+@pytest.mark.parametrize('app, group', [
+    ('group.com.apple.notes', 'phone'), ('com.apple.CarPlaySessionService', 'phone'),
+    ('group.co.babypenguin', 'messaging'), ('243LU875E5.groups.com.apple.podcasts', 'phone'),
+    ('com.android.providers.telephony', 'phone'), ('group.net.whatsapp.WhatsApp.shared', 'messaging'),
+    ('com.android.chrome', 'browsers'), ('com.google.Gmail', 'mail'), ('com.burbn.instagram', 'social'),
+    ('com.facebook.Messenger', 'messaging'), ('com.spotify.client', 'others')])
+def test_the_group_of_an_app(app, group):
+    assert reduce_image.group_of(app) == group
+
+
+def test_cellebrites_blank_sizes_are_compressed(tmp_path):
+    """Its local header has only a placeholder; sizes follow the data."""
+    path, data = tmp_path / 'a.zip', SQL + b'a' * 5000
+    with open(path, 'wb') as raw, zipfile.ZipFile(_Pipe(raw), 'w') as z:
+        with z.open('x.db', 'w', force_zip64=True) as f:
+            f.write(data)
+    with open(path, 'rb') as f:
+        head = f.read(30)
+        assert head[18:26] == b'\xff' * 8
+        entries = reduce_image.read_directory(f)
+        reduce_image.write_reduced(f, entries, entries, str(tmp_path / 'b.zip'))
+    with zipfile.ZipFile(tmp_path / 'b.zip') as z:
+        assert z.read('x.db') == data and z.getinfo('x.db').compress_size < 200
+
+
+@pytest.mark.parametrize('app, plays_only', [
+    ('com.spotify.client', True), ('group.com.spotify.music', True), ('com.apple.Music', True),
+    ('group.com.apple.Music', True), ('com.netflix.Netflix', True), ('com.netflix.mediaclient', True),
+    ('com.audible.iphone', True), ('com.google.ios.youtube', False), ('com.zhiliaoapp.musically', False),
+    ('com.apple.MusicKit.x', False), ('com.apple.podcasts', False), ('org.example.unknown', False)])
+def test_only_apps_that_just_play_media_go_unasked(app, plays_only):
+    assert bool(reduce_image.MEDIA_APPS.search(app)) == plays_only
+
+
+def test_an_unsupported_app_stays_and_a_media_app_goes(tmp_path, monkeypatch):
+    guid = '0' * 8 + '-0000-0000-0000-00000000000'
+    game, music = _app(guid + '0', 'org.example.unknown'), _app(guid + '1', 'com.spotify.client')
+    monkeypatch.setattr(sys.modules[__name__], 'FILES', {**FILES, **game, **music})
+    image = _image(tmp_path)
+    small, _report = _reduce(image, tmp_path / 'out', '--apps-whole')
+    names = set(zipfile.ZipFile(small).namelist())
+    assert set(game) <= names and not set(music) & names
+    small, _report = _reduce(image, tmp_path / 'all', '--apps-whole', '--media-apps')
+    assert set(music) <= set(zipfile.ZipFile(small).namelist())

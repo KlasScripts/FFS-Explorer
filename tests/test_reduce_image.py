@@ -388,3 +388,16 @@ def test_an_unsupported_app_stays_and_a_media_app_goes(tmp_path, monkeypatch):
     assert set(game) <= names and not set(music) & names
     small, _report = _reduce(image, tmp_path / 'all', '--apps-whole', '--media-apps')
     assert set(music) <= set(zipfile.ZipFile(small).namelist())
+
+
+def test_files_the_app_reads_by_name_stay(tmp_path, monkeypatch):
+    home = U + 'Containers/Data/Application/A/Library/Caches/'
+    stay = {home + n: b'\x01\x02' * 50_000 for n in
+            ('com.apple.LaunchServices-5019-v2.csstore', 'Cache/index', 'Cache/data_1', 'Cache/data_2',
+             'Cache/data_3', 'thumbs/3324.ithmb', 'thumbs/4531.ithmb', 'mmkv/mmkv.default')}
+    stay[home + 'OfflineData/RegionDatabase/offline.db'] = SQL
+    go = {home + 'MapTiles/MapTiles.sqlitedb': SQL, home + 'OfflineData/index': b'\x01' * 70_000}
+    monkeypatch.setattr(sys.modules[__name__], 'FILES', {**FILES, **stay, **go})
+    small, _report = _reduce(_image(tmp_path), tmp_path / 'out', '--others', '0')
+    names = set(zipfile.ZipFile(small).namelist())
+    assert set(stay) <= names and not set(go) & names

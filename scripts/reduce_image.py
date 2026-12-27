@@ -38,7 +38,8 @@ What is removed, by the first rule that fits:
               each with its reason): app installs, Apple's downloads, ...
               Small files that name the device or an app stay (KEEP_NAMES).
   program     program code (.apk, .so, .dex, ...)
-  maps        map pictures and routing data an app downloaded (MAPS)
+  maps        map pictures and routing data an app downloaded (MAPS), not a
+              database beside them unless it holds the tiles
   media       pictures, video and sound beyond the first few of each folder
               (--pictures, --videos, --sounds) and AREA times as many of
               each app, or of each place such as DCIM; known by their first
@@ -50,7 +51,8 @@ What is removed, by the first rule that fits:
               first --others of each folder, AREA times as many of each app
   large       any other file over --large MB, never a database, plist or stream
 Databases with their -wal and -journal files, Biome streams (SEGB), plists,
-archives, text and every small file stay.
+archives, text, every small file and what the app reads by name
+(READ_BY_NAME) stay.
 
 The format stays: a GrayKey image gives a GrayKey one, a Cellebrite image a
 Cellebrite one. Everything the zip holds about a kept file stays as it is:
@@ -110,6 +112,10 @@ REMOVED = {
 }
 EVIDENCE = ('database', 'known')     # never left out, whatever the size
 MAPS = re.compile(r'/maptiles/|/geoservices/|/offlinedata/|/maps/tiles|/offline_?maps?/', re.I)
+# Files the app reads whose first bytes say nothing: Apple's app registry (which
+# shared folder is whose), a Chromium cache's index, thumbnails, key stores.
+READ_BY_NAME = re.compile(r'\.csstore$|\.ithmb$|/mmkv/|/(cache|cache_data|gpucache)/(index|data_[0-3])$'
+                          r'|/index-dir/the-real-index$', re.I)
 SMALL_UNKNOWN = 64 * 1024        # below this a file without a known name is just kept
 
 
@@ -220,7 +226,7 @@ def kind_of(f, e: Entry, name: str) -> str:
     if b.startswith((b'\x7fELF', b'dex\n', b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe')):
         return 'program'
     if (b.startswith((b'bplist', b'\x1f\x8b', b'PK', b'<?xml', b'%PDF')) or b'SEGB' in b
-            or 'biome' in e.name.lower()):
+            or 'biome' in e.name.lower() or READ_BY_NAME.search(e.name)):
         return 'known'
     if b and all(32 <= c < 127 or c in (9, 10, 13) for c in b):
         return 'text'
@@ -383,7 +389,7 @@ def choose(f, entries: list, path: str, args) -> tuple:
             continue
         if p is None:                       # the extraction's own files
             continue
-        if MAPS.search('/' + low):
+        if MAPS.search('/' + low) and ('tile' in name or kind_of(f, entries[i], name) != 'database'):
             reasons[i] = 'maps'
             continue
         if name.endswith('.tracev3'):

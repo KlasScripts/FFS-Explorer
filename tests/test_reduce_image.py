@@ -388,19 +388,3 @@ def test_an_unsupported_app_stays_and_a_media_app_goes(tmp_path, monkeypatch):
     assert set(game) <= names and not set(music) & names
     small, _report = _reduce(image, tmp_path / 'all', '--apps-whole', '--media-apps')
     assert set(music) <= set(zipfile.ZipFile(small).namelist())
-
-
-@pytest.mark.parametrize('method', [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
-def test_the_app_names_containers_from_compressed_plists_too(tmp_path, method):
-    """A zip packed again by another tool (found 2026-12-27)."""
-    from adapters.ffs import _build_guid_bundle_map
-    guid = '0' * 8 + '-0000-0000-0000-000000000000'
-    path = tmp_path / 'a.zip'
-    with zipfile.ZipFile(path, 'w', method) as z:
-        for n, d in _app(guid, 'org.example.chat').items():
-            z.writestr(n, d)
-    with zipfile.ZipFile(path) as z:
-        failures = []
-        assert _build_guid_bundle_map(str(path), frozenset(z.namelist()), z=z,
-                                      failures=failures) == {guid: 'org.example.chat'}
-    assert not failures

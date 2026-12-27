@@ -28,7 +28,6 @@ import re
 import struct
 import time
 import zipfile
-import zlib
 from concurrent.futures import ThreadPoolExecutor
 from itertools import batched
 
@@ -141,21 +140,15 @@ def _detect_system_prefix(zip_names: frozenset) -> str:
 # ── GUID → bundle-ID mapping ─────────────────────────────────────────────────
 
 def _mcm_identifier_at(rf, data_offset: int, file_size: int,
-                       header_offset: int, packed_size: int | None = None) -> tuple[str | None, str]:
+                       header_offset: int) -> tuple[str | None, str]:
     """Read one MCM metadata plist and return (MCMMetadataIdentifier, '')
     or (None, reason). If the plist doesn't parse at the derived offset,
     the entry's own local header is read and the plist retried at the
     offset it gives: before v0.45.0 a wrong derived offset made valid
-    plists fail silently and their container lost its name. *packed_size* is
-    the stored length of a deflated plist, None for one that isn't: a zip
-    packed again by another tool deflates them, and read as they lay every
-    container lost its name (2026-12-27)."""
+    plists fail silently and their container lost its name."""
     def _parse(off):
         rf.seek(off)
-        data = rf.read(file_size if packed_size is None else packed_size)
-        if packed_size is not None:
-            data = zlib.decompress(data, -15)
-        return plistlib.loads(data).get("MCMMetadataIdentifier")
+        return plistlib.loads(rf.read(file_size)).get("MCMMetadataIdentifier")
     try:
         bid = _parse(data_offset)
         if bid:
@@ -235,10 +228,9 @@ def _build_guid_bundle_map(zip_path: str, zip_names: frozenset,
     if not meta_files:
         return {}
 
-    # Collect (guid, data_offset, file_size, header_offset, packed size or
-    # None, name) using the
+    # Collect (guid, data_offset, file_size, header_offset, name) using the
     # already-open ZipFile (or open one temporarily if z was not supplied).
-    entries: list[tuple[str, int, int, int, int | None, str]] = []
+    entries: list[tuple[str, int, int, int, str]] = []
     _close = z is None
     _z = zipfile.ZipFile(zip_path, 'r') if _close else z
     assert _z is not None
@@ -263,9 +255,7 @@ def _build_guid_bundle_map(zip_path: str, zip_names: frozenset,
             data_offset = offsets.get(info.filename)
             if data_offset is not None:
                 entries.append((guid_by_filename[info.filename], data_offset,
-                                info.file_size, info.header_offset,
-                                info.compress_size if info.compress_type == zipfile.ZIP_DEFLATED
-                                else None, info.filename))
+                                info.file_size, info.header_offset, info.filename))
             elif failures is not None:
                 failures.append((info.filename, 'no data offset'))
     finally:
@@ -279,8 +269,8 @@ def _build_guid_bundle_map(zip_path: str, zip_names: frozenset,
         result: dict = {}
         failed: list = []
 
-        def _one(rf, guid, data_offset, file_size, header_offset, packed_size, name):
-            bid, reason = _mcm_identifier_at(rf, data_offset, file_size, header_offset, packed_size)
+        def _one(rf, guid, data_offset, file_size, header_offset, name):
+            bid, reason = _mcm_identifier_at(rf, data_offset, file_size, header_offset)
             if bid:
                 result[guid] = bid
             else:
@@ -295,13 +285,13 @@ def _build_guid_bundle_map(zip_path: str, zip_names: frozenset,
             # retry each remaining entry with its own open, so one failure
             # can't drop a whole batch of containers.
             for e in batch:
-                if e[0] in result or any(f[0] == e[-1] for f in failed):
+                if e[0] in result or any(f[0] == e[4] for f in failed):
                     continue
                 try:
                     with open(zip_path, 'rb') as rf:
                         _one(rf, *e)
                 except OSError as err:
-                    failed.append((e[-1], f'could not open the zip ({err})'))
+                    failed.append((e[4], f'could not open the zip ({err})'))
         return result, failed
 
     n = min(8, len(entries))

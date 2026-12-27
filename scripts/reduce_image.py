@@ -57,8 +57,8 @@ Cellebrite one. Everything the zip holds about a kept file stays as it is:
 dates, GrayKey's extra fields (owner, inode, extended attributes, hashes) in
 both places it stores them and its trailer after the data. Cellebrite's
 metadata.msgpack is kept whole; the app ignores what it says of files are not there. The bytes of a kept file are the image's own, packed as the
-image packs them: tools (this app's keyword search too) read a file straight
-from the zip and may skip or misread a compressed one. Then every file is read back against its CRC, and the app's
+image packs them: extractions are not compressed, and tools read a file
+straight from the zip. Then every file is read back against its CRC, and the app's
 own reader must give the same metadata for each (--no-check leaves both
 out). Beside the copy, a .json of the
 same name says what the source was, the settings, and every file removed and why.

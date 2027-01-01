@@ -36,7 +36,7 @@ timestamp_fields = {"closed_time": "s"}
 timeline_fields = {
     "closed_time": {
         "meaning": "A Safari tab was closed (BrowserState.db last_viewed_time of a closed tab)",
-        "event_name": "Tab closed",
+        "app_name": "Safari", "event_name": "Tab closed",
         "detail": ["title", "url"],
         "caution": "Closing time in one iOS 27.2 test; not checked on other iOS versions.",
     },

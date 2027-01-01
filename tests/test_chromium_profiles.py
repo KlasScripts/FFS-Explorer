@@ -21,6 +21,11 @@ def test_reports_are_made_per_browser_with_their_deleted_reports():
     deleted = mods['chrome_deleted_history__brave']
     assert deleted.deleted_of == 'chrome_web_history__brave' and deleted.app_group_label == 'Brave'
     assert mods['chrome_sessions__opera'].chromium_profile == 'app_opera'
+    for key, browser in (('brave', 'Brave'), ('edge', 'Edge'), ('opera', 'Opera'), ('samsung', 'Samsung Internet')):
+        made = {name: mod for name, mod in mods.items() if name.endswith(f'__{key}')}
+        apps = {spec['app_name'] for mod in made.values() for spec in (getattr(mod, 'timeline_fields', None) or {}).values()}
+        assert apps and all(app.startswith(browser) for app in apps), apps
+    assert mods['chrome_web_history'].timeline_fields['timestamp']['app_name'] == 'Chrome'   # the original is kept
     assert 'chrome_web_history__brave__brave' not in mods          # made once, from the Chrome report
 
 

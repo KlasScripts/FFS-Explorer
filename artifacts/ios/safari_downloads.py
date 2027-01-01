@@ -26,13 +26,13 @@ timestamp_fields = {"date_added": "s", "date_finished": "s"}
 timeline_fields = {
     "date_added": {
         "meaning": "Safari fetched a file for download (Downloads.plist DateAdded)",
-        "event_name": "Download fetched",
+        "app_name": "Safari", "event_name": "Download fetched",
         "detail": ["url"],
         "caution": "Before the user chose to keep it: the confirmation came 22 s later in the test.",
     },
     "date_finished": {
         "meaning": "Safari finished a download (Downloads.plist DateFinished)",
-        "event_name": "Download finished",
+        "app_name": "Safari", "event_name": "Download finished",
         "detail": ["saved_path"],
         "caution": "Seconds after the user tapped Download in one test; a large file takes longer.",
     },

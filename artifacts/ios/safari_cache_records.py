@@ -28,7 +28,7 @@ timestamp_fields = {"cached": "s"}
 timeline_fields = {
     "cached": {
         "meaning": "Safari's network layer stored a response in Cache.db",
-        "event_name": "Cached by Safari",
+        "app_name": "Safari", "event_name": "Cached by Safari",
         "detail": ["url"],
         "caution": "A fetch by Safari, not proof the user opened the URL.",
     },

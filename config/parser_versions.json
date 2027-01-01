@@ -131,24 +131,32 @@
       "version": 4
     },
     "android:chrome_cookies_deleted__brave": {
-      "changelog": {},
-      "hash": "36ee9f144eea59aa",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "4a3bbe627c655c05",
+      "version": 3
     },
     "android:chrome_cookies_deleted__edge": {
-      "changelog": {},
-      "hash": "5127b3018cb6bcb2",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "99bb91b230a3d95c",
+      "version": 3
     },
     "android:chrome_cookies_deleted__opera": {
-      "changelog": {},
-      "hash": "59d1d687f35ea57d",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "7e5b2c3337c66ec6",
+      "version": 3
     },
     "android:chrome_cookies_deleted__samsung": {
-      "changelog": {},
-      "hash": "1b1cfc25e9b41f24",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "5ce1dac3124d9032",
+      "version": 3
     },
     "android:chrome_deleted_history": {
       "changelog": {
@@ -159,24 +167,32 @@
       "version": 4
     },
     "android:chrome_deleted_history__brave": {
-      "changelog": {},
-      "hash": "4b0d7b158cd41f5a",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "2be905a4f65872cc",
+      "version": 3
     },
     "android:chrome_deleted_history__edge": {
-      "changelog": {},
-      "hash": "6d0bb9d0276e88a6",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "004487ef19b099c8",
+      "version": 3
     },
     "android:chrome_deleted_history__opera": {
-      "changelog": {},
-      "hash": "3c4238170b828b00",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "817ffe5fc9c0fb43",
+      "version": 3
     },
     "android:chrome_deleted_history__samsung": {
-      "changelog": {},
-      "hash": "cf21420199d1427c",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "21a74cab45addc39",
+      "version": 3
     },
     "android:chrome_deleted_history_urls": {
       "changelog": {
@@ -186,24 +202,32 @@
       "version": 2
     },
     "android:chrome_deleted_history_urls__brave": {
-      "changelog": {},
-      "hash": "d69a98b31eb421df",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "a22db17f70c7ebd5",
+      "version": 3
     },
     "android:chrome_deleted_history_urls__edge": {
-      "changelog": {},
-      "hash": "2200c236e3c2ccd2",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "afeb6d269dc850e2",
+      "version": 3
     },
     "android:chrome_deleted_history_urls__opera": {
-      "changelog": {},
-      "hash": "dfe23d0e34cd3e11",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "7d36388f23ab4b71",
+      "version": 3
     },
     "android:chrome_deleted_history_urls__samsung": {
-      "changelog": {},
-      "hash": "ad25fd87c3f03f82",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "0363eeb78ead6f96",
+      "version": 3
     },
     "android:chrome_deleted_ukm_urls": {
       "changelog": {
@@ -215,24 +239,32 @@
       "version": 4
     },
     "android:chrome_deleted_ukm_urls__brave": {
-      "changelog": {},
-      "hash": "91128ac542c6bcda",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "92cd163e9e961fcf",
+      "version": 3
     },
     "android:chrome_deleted_ukm_urls__edge": {
-      "changelog": {},
-      "hash": "e087da7284fb2379",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "69c4d9d79a6e078d",
+      "version": 3
     },
     "android:chrome_deleted_ukm_urls__opera": {
-      "changelog": {},
-      "hash": "e813560106ce0077",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "cb695d100bb5b034",
+      "version": 3
     },
     "android:chrome_deleted_ukm_urls__samsung": {
-      "changelog": {},
-      "hash": "c1b539b05167fc34",
-      "version": 2
+      "changelog": {
+        "3": "The Timeline names this browser as the app, not Chrome. Rows unchanged."
+      },
+      "hash": "5fdfa709f4a09542",
+      "version": 3
     },
     "android:chrome_downloads": {
       "changelog": {
@@ -1009,10 +1041,11 @@
     "ios:biome_app_focus": {
       "changelog": {
         "4": "Timeline: each time column now says what it means (on the Timeline) or why it is not an event (expiry, record stamp, an older column name). Report rows unchanged.",
-        "5": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log."
+        "5": "Reads Biome through the shared recipe (segb_records.biome_report_rows): rows unchanged on iOS 17, CTF23 and iOS 18; the record's offset is the standard raw_offset (hidden) and Record hex comes with every row. Deleted-segment records are counted in the run log.",
+        "6": "The Timeline names the app in its App column. Rows unchanged."
       },
-      "hash": "c0347c9873676dc4",
-      "version": 5
+      "hash": "b25964347aff290b",
+      "version": 6
     },
     "ios:biome_photos": {
       "changelog": {
@@ -1162,27 +1195,33 @@
     },
     "ios:safari_bookmarks": {
       "changelog": {
-        "5": "SQLite recipe: the bookmarks query (folder title joined) is declared, with optional-column markers. Report rows unchanged on the test images."
+        "5": "SQLite recipe: the bookmarks query (folder title joined) is declared, with optional-column markers. Report rows unchanged on the test images.",
+        "6": "The Timeline names the app in its App column. Rows unchanged."
       },
-      "hash": "7528a591d063879f",
-      "version": 5
+      "hash": "b419a30b761e207b",
+      "version": 6
     },
     "ios:safari_cache_media": {
-      "changelog": {},
-      "hash": "7fb058525ca4e427",
-      "version": 5
+      "changelog": {
+        "6": "The Timeline names the app in its App column. Rows unchanged."
+      },
+      "hash": "f06020b9485ff3b6",
+      "version": 6
     },
     "ios:safari_cache_pages": {
-      "changelog": {},
-      "hash": "96388b2f8805333c",
-      "version": 7
+      "changelog": {
+        "8": "The Timeline names the app in its App column. Rows unchanged."
+      },
+      "hash": "992fa80a04e9c12f",
+      "version": 8
     },
     "ios:safari_cache_records": {
       "changelog": {
-        "2": "SQLite recipe: the query is declared, with optional-table markers for the blob and receiver-data tables; the decoded body is saved through the recipe's save_blob. Report rows unchanged on the test images."
+        "2": "SQLite recipe: the query is declared, with optional-table markers for the blob and receiver-data tables; the decoded body is saved through the recipe's save_blob. Report rows unchanged on the test images.",
+        "3": "The Timeline names the app in its App column. Rows unchanged."
       },
-      "hash": "aaad339b95b7bfa3",
-      "version": 2
+      "hash": "86fc309b91644550",
+      "version": 3
     },
     "ios:safari_deleted_bookmarks": {
       "changelog": {},
@@ -1203,18 +1242,20 @@
     },
     "ios:safari_downloads": {
       "changelog": {
-        "6": "plist recipe: the DownloadHistory columns are declared (old DownloadEntry* keys as alternatives); run() keeps reading the saved path. Report rows unchanged on the test images and on test plists."
+        "6": "plist recipe: the DownloadHistory columns are declared (old DownloadEntry* keys as alternatives); run() keeps reading the saved path. Report rows unchanged on the test images and on test plists.",
+        "7": "The Timeline names the app in its App column. Rows unchanged."
       },
-      "hash": "041e54ba9d5baa6e",
-      "version": 6
+      "hash": "8e6315ca0b66bf5f",
+      "version": 7
     },
     "ios:safari_favicons": {
       "changelog": {
         "1": "First version: page_url and rejected_resources rows, icon time and rejected time kept apart, Google search term and token time.",
-        "4": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; older schemas tested against the old script."
+        "4": "Declares its query (the SQLite recipe, sql_recipe): rows unchanged on the test images; older schemas tested against the old script.",
+        "5": "The Timeline names the app in its App column. Rows unchanged."
       },
-      "hash": "53a592718d73818e",
-      "version": 4
+      "hash": "30e50963679ef39a",
+      "version": 5
     },
     "ios:safari_history": {
       "changelog": {
@@ -1253,10 +1294,11 @@
     },
     "ios:safari_tabs": {
       "changelog": {
-        "6": "SQLite recipe: the SafariTabs.db and BrowserState.db queries are declared, with optional-column markers. Report rows unchanged on the test images."
+        "6": "SQLite recipe: the SafariTabs.db and BrowserState.db queries are declared, with optional-column markers. Report rows unchanged on the test images.",
+        "7": "The Timeline names the app in its App column. Rows unchanged."
       },
-      "hash": "f66dbf2c2acfd05c",
-      "version": 6
+      "hash": "023f759e402f3369",
+      "version": 7
     },
     "ios:sms_deleted": {
       "changelog": {

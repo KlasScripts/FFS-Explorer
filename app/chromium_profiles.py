@@ -91,6 +91,12 @@ def _renamed(text, label):
     return text
 
 
+def _timeline_fields(fields, label):
+    """The times a report declares, naming this browser as the app."""
+    return {column: {**spec, 'app_name': _renamed(spec.get('app_name'), label)}
+            for column, spec in fields.items()}
+
+
 def browser_module(script: str, mod, browser: dict):
     """The report *mod* (script name *script*) made for *browser*."""
     clone = types.ModuleType(f"{script}__{browser['key']}")
@@ -105,6 +111,8 @@ def browser_module(script: str, mod, browser: dict):
     for attr in ('files', 'optional_files'):
         if isinstance(getattr(mod, attr, None), dict):
             setattr(clone, attr, {k: profile_path(v, browser) for k, v in getattr(mod, attr).items()})
+    if getattr(mod, 'timeline_fields', None):
+        clone.timeline_fields = _timeline_fields(mod.timeline_fields, browser['label'])
     if getattr(mod, 'existence_check_paths', None):
         clone.existence_check_paths = [profile_path(p, browser) for p in mod.existence_check_paths]
     if isinstance(getattr(mod, 'description', None), str):
@@ -119,5 +127,7 @@ def browser_module(script: str, mod, browser: dict):
             entry['script'] = f"{entry['script']}__{browser['key']}"
             entry['name'] = _renamed(entry.get('name'), browser['label'])
             entry['app_group_label'] = browser['label']
+            if entry.get('timeline_fields'):
+                entry['timeline_fields'] = _timeline_fields(entry['timeline_fields'], browser['label'])
         clone.deleted_tables = tables
     return clone

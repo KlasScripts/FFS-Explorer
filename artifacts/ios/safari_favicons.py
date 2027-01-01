@@ -30,7 +30,7 @@ timestamp_fields = {"icon_saved": "cocoa_s", "icon_rejected": "cocoa_s",
 timeline_fields = {
     "icon_rejected": {
         "meaning": "Safari failed to get this page's icon (Favicons.db rejected_resources)",
-        "event_name": "Icon lookup failed",
+        "app_name": "Safari", "event_name": "Icon lookup failed",
         "detail": ["page_url"],
         "caution": "Within 5 s after the page visit in three checks; not a stored visit time.",
     },

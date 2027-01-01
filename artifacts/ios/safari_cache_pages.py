@@ -27,7 +27,7 @@ timestamp_fields = {"cached": "s"}
 timeline_fields = {
     "cached": {
         "meaning": "Safari stored this page in its web cache",
-        "event_name": "Cached page",
+        "app_name": "Safari", "event_name": "Cached page",
         "detail": ["title", "url"],
         "caution": "Loaded, not proof the user looked at it; ad frames are pages too.",
     },

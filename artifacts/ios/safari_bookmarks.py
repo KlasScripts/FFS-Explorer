@@ -22,7 +22,7 @@ timestamp_fields = {"date_added": "s"}
 timeline_fields = {
     "date_added": {
         "meaning": "A Safari bookmark was added (com.apple.Bookmark DateAdded)",
-        "event_name": "Bookmark added",
+        "app_name": "Safari", "event_name": "Bookmark added",
         "detail": ["title", "url"],
         "caution": "Checked once (iOS 27.2 Simulator). A synced bookmark may carry the date it was added on another device.",
     },

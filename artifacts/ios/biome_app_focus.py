@@ -16,7 +16,7 @@ timeline_skip = {'record_time': 'when Biome wrote the record, not the app event 
 timeline_fields = {
     "start_time": {
         "meaning": "Biome recorded a change in app focus",
-        "event_name": "App focus",
+        "app": "bundle_id", "event_name": "App focus",
         "detail": ["bundle_id", "action"],
     },
 }

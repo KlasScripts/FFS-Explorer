@@ -592,3 +592,48 @@ for _stream in PHOTOS_TYPES:
         "typedef": {"1": {"type": "str"}, "2": {"type": "bytes"}, "3": {"type": "int"}},
         "hints": {},
     }
+
+# BMShareSheetFeedback field names from BiomeLibrary.framework on macOS
+# 27.2.1 (iLEAPP biomeShareSheetFeedback.py). Engagement Type names:
+# 0 Unknown, 1 EngagementWithSuggestion, 2 EngagementWithNonSuggestion,
+# 3 Abandonment, 4 SPICall.
+SHARE_SHEET_FEEDBACK = "ShareSheet.Feedback"
+SHARE_SHEET_ENGAGEMENT = {
+    0: "Unknown",
+    1: "EngagementWithSuggestion",
+    2: "EngagementWithNonSuggestion",
+    3: "Abandonment",
+    4: "SPICall",
+}
+
+BUILTIN[SHARE_SHEET_FEEDBACK] = {
+    "labels": {
+        "2": "Target Bundle ID",
+        "3": "Extension Context UUID",
+        "4": "Attachments (archived)",
+        "5": "Location UUIDs",
+        "11": "Supported Bundle IDs",
+        "13": "Reason Type",
+        "14": "Reason",
+        "15": "Source Bundle ID",
+        "16": "Transport Bundle ID",
+        "17": "Visible Suggestions",
+        "20": "Engagement Type",
+        "21": "Index Selected",
+    },
+    "typedef": {
+        "2": {"type": "str", "name": ""},
+        "3": {"type": "str", "name": ""},
+        "4": {"type": "bytes", "name": ""},
+        "5": {"type": "str", "name": ""},
+        "11": {"type": "str", "name": ""},
+        "13": {"type": "str", "name": ""},
+        "14": {"type": "str", "name": ""},
+        "15": {"type": "str", "name": ""},
+        "16": {"type": "str", "name": ""},
+        "17": {"type": "double", "name": ""},
+        "20": {"type": "int", "name": ""},
+        "21": {"type": "int", "name": ""},
+    },
+    "hints": {},
+}

@@ -297,6 +297,10 @@
       "category": "Device & App Info",
       "label": "Apps"
     },
+    "biome_sharesheet_feedback": {
+      "category": "Usage & Activity",
+      "app": "Share Sheet"
+    },
     "device_info": {
       "category": "Device & App Info"
     },

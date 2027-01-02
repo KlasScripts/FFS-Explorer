@@ -1,5 +1,7 @@
 # FFS Explorer
 
+> **Alpha: still being tested.** Do not rely on it for casework. Check any result in another tool.
+
 A forensic viewer for GrayKey and Cellebrite UFED iOS and Android full file system zips. Browse without unpacking, then review the media, search, and read the artifact reports.
 
 ## Inspect a Cellebrite report package
